@@ -116,7 +116,9 @@ class CrosswalkClient(JwtRestClient):
 
         if not response.ok:
             raise CrosswalkApiError(
-                f"Error al enviar job de crosswalk: {response.status_code} — {response.text}"
+                f"Error al enviar job de crosswalk: {response.status_code} — {response.text}",
+                http_status=response.status_code,
+                detail=response.text,
             )
 
         job_data = response.json()
@@ -169,10 +171,14 @@ class CrosswalkClient(JwtRestClient):
 
             raise CrosswalkApiError(
                 f"Error inesperado al descargar resultado del job {job_id}: "
-                f"{response.status_code} — {response.text}"
+                f"{response.status_code} — {response.text}",
+                http_status=response.status_code,
+                job_id=job_id,
+                detail=response.text,
             )
 
         raise CrosswalkApiError(
             f"Timeout: el resultado del job {job_id} no estuvo disponible "
-            f"en {self.poll_timeout}s."
+            f"en {self.poll_timeout}s.",
+            job_id=job_id,
         )

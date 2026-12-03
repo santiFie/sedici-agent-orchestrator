@@ -1,0 +1,148 @@
+"""
+Construcción y registro de errores con el `ErrorContract` (D3, D4, D6, D10).
+
+Los nodos solo usan tres funciones:
+  - `build_error(code, node, message, **context)`: arma el contrato. La categoría
+    sale del catálogo y el `context` se valida contra el modelo del code.
+  - `report(err)`: el update del estado que registra el error. Un error terminal
+    va a `termination`; el resto queda abierto en `node_errors[node]`.
+  - `clear_error(node)`: el update que borra el error abierto de un nodo.
+
+`escalate` y `add_context` los usan los niveles que atienden un error (el
+`error_handler`, el agente de N1, el gate). `merge_node_errors` es el reducer de
+`State.node_errors`.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Mapping, Optional
+
+from core.errors.catalog import get_spec
+from core.errors.contract import CATEGORY_LEVEL, ErrorCategory, ErrorContract, Escalation
+from core.state import PipelineTermination
+
+
+def _validate_context(code: str, context: Mapping[str, Any]) -> dict[str, Any]:
+    """Valida el `context` contra el modelo del code y deja solo los campos con valor."""
+    model = get_spec(code).context_model
+    return model.model_validate(dict(context)).model_dump(mode="json", exclude_defaults=True)
+
+
+def build_error(code: str, node: str, message: str, **context: Any) -> ErrorContract:
+    """
+    Arma un `ErrorContract` a partir de un code del catálogo.
+
+    Raises:
+        ValueError: si el code no está en el catálogo.
+        pydantic.ValidationError: si el `context` no respeta el modelo del code.
+    """
+    spec = get_spec(code)
+    return ErrorContract(
+        node=node,
+        code=code,
+        category=spec.category,
+        message=message,
+        context=_validate_context(code, context),
+    )
+
+
+def add_context(err: ErrorContract, **extra: Any) -> ErrorContract:
+    """
+    Suma información al `context` de un error (regla 3 de P3: solo agregar).
+
+    Raises:
+        ValueError: si se intenta cambiar un campo que ya tiene valor.
+    """
+    changed = [key for key, value in extra.items() if key in err.context and err.context[key] != value]
+    if changed:
+        raise ValueError(f"El context de '{err.code}' no se puede sobrescribir: {', '.join(changed)}.")
+    context = _validate_context(err.code, {**err.context, **extra})
+    return err.model_copy(update={"context": context})
+
+
+def escalate(
+    err: ErrorContract,
+    to: ErrorCategory,
+    by: str,
+    reason: str,
+    **extra: Any,
+) -> ErrorContract:
+    """
+    Sube un error de nivel y registra el paso en `escalations` (D10).
+
+    Raises:
+        ValueError: si el nivel nuevo no es mayor que el actual (el escalamiento es monótono).
+    """
+    if CATEGORY_LEVEL[to] <= CATEGORY_LEVEL[err.category]:
+        raise ValueError(
+            f"Escalamiento inválido de '{err.code}': {err.category.value} → {to.value}."
+        )
+    if extra:
+        err = add_context(err, **extra)
+    step = Escalation(from_category=err.category, to_category=to, by=by, reason=reason)
+    return err.model_copy(update={"category": to, "escalations": (*err.escalations, step)})
+
+
+def termination_from_error(err: ErrorContract) -> PipelineTermination:
+    """
+    Finalización fatal causada por un error terminal (D4). Conserva el code del error.
+
+    Raises:
+        ValueError: si el error no es terminal (fatal o unresolved).
+    """
+    # Import local: termination_node todavía es el dueño de PHASE_OF (pasa a los perfiles en F2)
+    from core.nodes.termination_node import phase_of
+
+    if not err.is_terminal:
+        raise ValueError(f"El error '{err.code}' ({err.category.value}) no es terminal.")
+    return PipelineTermination(
+        kind="fatal",
+        code=err.code,
+        phase=phase_of(err.node),
+        node=err.node,
+        message=err.message,
+        cause=err,
+    )
+
+
+def close_unresolved(err: ErrorContract, by: str) -> PipelineTermination:
+    """Cierra como `unresolved` un error que llegó abierto al final de su fase (D2, D4)."""
+    return termination_from_error(
+        escalate(err, ErrorCategory.UNRESOLVED, by=by, reason="phase_ended_open")
+    )
+
+
+def report(err: ErrorContract) -> dict[str, Any]:
+    """
+    Update del estado que registra un error.
+
+    - Terminal (`fatal`/`unresolved`) → `termination`, que el gate de la fase lee.
+    - Cualquier otro → `node_errors[err.node]`: queda abierto hasta que se resuelva.
+    """
+    if err.is_terminal:
+        return {"termination": termination_from_error(err)}
+    return {"node_errors": {err.node: err}}
+
+
+def clear_error(node: str) -> dict[str, Any]:
+    """Update del estado que borra el error abierto de un nodo."""
+    return {"node_errors": {node: None}}
+
+
+def merge_node_errors(
+    current: Optional[Mapping[str, ErrorContract]],
+    update: Optional[Mapping[str, Optional[ErrorContract]]],
+) -> dict[str, ErrorContract]:
+    """
+    Reducer de `State.node_errors` (D6).
+
+    Combina por clave: un valor `None` borra el error de ese nodo y cualquier
+    otro lo agrega o lo reemplaza. Así cada nodo toca solo su propia clave.
+    """
+    merged = dict(current or {})
+    for node, err in (update or {}).items():
+        if err is None:
+            merged.pop(node, None)
+        else:
+            merged[node] = err
+    return merged

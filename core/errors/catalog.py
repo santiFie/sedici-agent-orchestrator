@@ -1,0 +1,246 @@
+"""
+Catálogo central de codes de error (D3, D29).
+
+Cada code declara:
+  - `category`: su nivel de entrada en el escalamiento. `build_error` la deduce
+    del code, así que un nodo nunca elige la categoría a mano.
+  - `description`: qué significa, para el operador y la documentación.
+  - `context_model`: el modelo del `context` (D25).
+  - `review`: cómo se revisa en un `ErrorReview`, si se revisa (D14). Las
+    opciones indican su intención (D21).
+
+Solo entran **errores**. Las finalizaciones que son decisiones (`human_abort`
+como `DSPACE_TARGET_ABORTED` o `IMPORT_REJECTED`, y `empty_batch`) siguen siendo
+codes de `PipelineTermination` (D4).
+"""
+
+from __future__ import annotations
+
+from types import MappingProxyType
+from typing import Literal, Mapping, Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from core.errors.context import (
+    CrosswalkConfigContext,
+    CrosswalkJobContext,
+    DedupContext,
+    DspaceProcessContext,
+    DspaceTargetContext,
+    ErrorContext,
+    InputCsvContext,
+    MinioContext,
+    PathContext,
+    PdfBatchContext,
+    SafContext,
+)
+from core.errors.contract import ErrorCategory
+from core.errors.intent import RETRY, TERMINATE, Intent, resume_at
+
+
+class ReviewSpec(BaseModel):
+    """Cómo se presenta un code en un `ErrorReview`: texto fijo, severidad y opciones."""
+
+    model_config = ConfigDict(frozen=True)
+
+    title: str
+    severity: Literal["info", "warning", "error"] = "error"
+    options: Mapping[str, Intent] = Field(min_length=1)  # id de opción → intención
+    presenter: str = "key_value"  # familia de presentador (F4)
+
+
+class ErrorCodeSpec(BaseModel):
+    """Entrada del catálogo."""
+
+    model_config = ConfigDict(frozen=True)
+
+    category: ErrorCategory
+    description: str
+    context_model: type[ErrorContext] = ErrorContext
+    review: Optional[ReviewSpec] = None
+
+
+# Revisión de un error transitorio que agotó sus reintentos (D30)
+_RETRY_LATER_REVIEW = ReviewSpec(
+    title="El servicio no responde",
+    severity="warning",
+    options={"retry_later": RETRY, "abort": TERMINATE},
+)
+
+# El destino de la importación se revalida siempre desde ValidateDspaceTarget (D21)
+_DSPACE_TARGET = resume_at("dspace_target")
+
+
+_CODES: dict[str, ErrorCodeSpec] = {
+    # ------------------------------------------------------------------
+    # Ingest
+    # ------------------------------------------------------------------
+    "MINIO_BUCKET_NOT_FOUND": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="El bucket de MinIO indicado no existe.",
+        context_model=MinioContext,
+    ),
+    "MINIO_LIST_FAILED": ErrorCodeSpec(
+        category=ErrorCategory.TRANSIENT,
+        description="No se pudo listar el contenido del bucket de MinIO.",
+        context_model=MinioContext,
+        review=_RETRY_LATER_REVIEW,
+    ),
+    "PDF_ALL_FAILED": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="No se pudo extraer ningún PDF del lote; todos quedaron en cuarentena.",
+        context_model=PdfBatchContext,
+    ),
+    "SOURCE_CSV_MISSING": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="No existe el CSV de origen que hay que curar.",
+        context_model=PathContext,
+    ),
+    "INPUT_CSV_MISSING": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="No existe uno de los CSV de entrada.",
+        context_model=InputCsvContext,
+    ),
+    "INPUT_CSV_EMPTY": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="Uno de los CSV de entrada está vacío.",
+        context_model=InputCsvContext,
+    ),
+    "INPUT_CSV_UNREADABLE": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="Uno de los CSV de entrada no se puede leer.",
+        context_model=InputCsvContext,
+    ),
+    "INPUT_CSV_MISSING_COLUMNS": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="A uno de los CSV de entrada le faltan columnas obligatorias.",
+        context_model=InputCsvContext,
+    ),
+    # ------------------------------------------------------------------
+    # CrosswalkDedup
+    # ------------------------------------------------------------------
+    "CROSSWALK_CONFIG_INVALID": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="El config de crosswalk generado sigue siendo inválido después de los reintentos con feedback.",
+        context_model=CrosswalkConfigContext,
+    ),
+    "CROSSWALK_SERVICE_UNAVAILABLE": ErrorCodeSpec(
+        category=ErrorCategory.TRANSIENT,
+        description="El servicio de crosswalk no responde.",
+        context_model=CrosswalkJobContext,
+        review=_RETRY_LATER_REVIEW,
+    ),
+    "CROSSWALK_JOB_FAILED": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="El servicio de crosswalk rechazó o no pudo completar el job.",
+        context_model=CrosswalkJobContext,
+    ),
+    "SANITIZER_INPUT_UNREADABLE": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="El sanitizer no pudo leer el CSV genérico.",
+        context_model=PathContext,
+    ),
+    "DEDUP_SERVICE_UNAVAILABLE": ErrorCodeSpec(
+        category=ErrorCategory.TRANSIENT,
+        description="El servicio de deduplicación no responde.",
+        context_model=DedupContext,
+        review=_RETRY_LATER_REVIEW,
+    ),
+    "DEDUP_JOB_TIMEOUT": ErrorCodeSpec(
+        category=ErrorCategory.TRANSIENT,
+        description="El job de deduplicación no terminó dentro del tiempo de espera.",
+        context_model=DedupContext,
+        review=_RETRY_LATER_REVIEW,
+    ),
+    "DEDUP_DATA_REJECTED": ErrorCodeSpec(
+        category=ErrorCategory.AGENT_RECOVERABLE,
+        description="El deduplicador rechazó los datos del lote.",
+        context_model=DedupContext,
+        review=ReviewSpec(
+            title="El deduplicador rechazó los datos",
+            options={"accept_proposal": RETRY, "provide_manual_csv": RETRY, "abort": TERMINATE},
+            presenter="dedup_recovery",
+        ),
+    ),
+    "DEDUP_OUTPUT_WRITE_FAILED": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="No se pudo escribir el resultado de la deduplicación.",
+        context_model=DedupContext,
+    ),
+    "GENERIC_CSV_MISSING": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="No existe el CSV genérico que hay que enriquecer.",
+        context_model=PathContext,
+    ),
+    # ------------------------------------------------------------------
+    # Export
+    # ------------------------------------------------------------------
+    "SAF_GENERATION_FAILED": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="No se pudo generar el paquete SAF.",
+        context_model=SafContext,
+    ),
+    "DSPACE_AUTH_REJECTED": ErrorCodeSpec(
+        category=ErrorCategory.HUMAN_RECOVERABLE,
+        description="DSpace rechazó las credenciales o los permisos.",
+        context_model=DspaceTargetContext,
+        review=ReviewSpec(
+            title="DSpace rechazó las credenciales",
+            options={"retry": _DSPACE_TARGET, "abort": TERMINATE},
+        ),
+    ),
+    "DSPACE_COLLECTION_NOT_FOUND": ErrorCodeSpec(
+        category=ErrorCategory.HUMAN_RECOVERABLE,
+        description="La colección destino no existe en DSpace.",
+        context_model=DspaceTargetContext,
+        review=ReviewSpec(
+            title="La colección destino no existe",
+            options={"change_collection": _DSPACE_TARGET, "abort": TERMINATE},
+        ),
+    ),
+    "DSPACE_COLLECTION_INVALID": ErrorCodeSpec(
+        category=ErrorCategory.HUMAN_RECOVERABLE,
+        description="El identificador de la colección destino no es un UUID válido.",
+        context_model=DspaceTargetContext,
+        review=ReviewSpec(
+            title="La colección destino no es válida",
+            options={"change_collection": _DSPACE_TARGET, "abort": TERMINATE},
+        ),
+    ),
+    "DSPACE_UNAVAILABLE": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="DSpace no responde (50X o sin conexión).",
+        context_model=DspaceTargetContext,
+    ),
+    "DRY_RUN_FAILED": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="El dry-run de la importación terminó con errores.",
+        context_model=DspaceProcessContext,
+    ),
+    "IMPORT_FAILED": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="La importación definitiva falló sin efectos confirmados en DSpace.",
+        context_model=DspaceProcessContext,
+    ),
+    "IMPORT_OUTCOME_UNKNOWN": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="No se sabe si la importación definitiva tuvo efectos en DSpace.",
+        context_model=DspaceProcessContext,
+    ),
+}
+
+# Vista de solo lectura: el catálogo no se modifica en tiempo de ejecución
+ERROR_CODES: Mapping[str, ErrorCodeSpec] = MappingProxyType(_CODES)
+
+
+def get_spec(code: str) -> ErrorCodeSpec:
+    """
+    Devuelve la entrada del catálogo de un code.
+
+    Raises:
+        ValueError: si el code no está en el catálogo (D3).
+    """
+    try:
+        return ERROR_CODES[code]
+    except KeyError:
+        raise ValueError(f"Code de error desconocido: '{code}'. Agregalo a core/errors/catalog.py.") from None

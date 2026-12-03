@@ -58,6 +58,11 @@ PHASE_OF: dict[str, str] = {
 _UNKNOWN_PHASE = "Unknown"
 
 
+def phase_of(node: str) -> str:
+    """Fase a la que pertenece un nodo, o "Unknown" si no está registrado."""
+    return PHASE_OF.get(node, _UNKNOWN_PHASE)
+
+
 def build_termination(
     kind: str,
     code: str,
@@ -108,7 +113,7 @@ def finalize_pipeline(state: dict) -> dict[str, Any]:
         termination = build_termination(
             kind="fatal",
             code="UNRESOLVED_NODE_ERROR",
-            phase=PHASE_OF.get(node, _UNKNOWN_PHASE),
+            phase=phase_of(node),
             node=node,
             message="; ".join(f"{name}: {msg}" for name, msg in pending.items()),
         )

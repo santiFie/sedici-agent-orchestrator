@@ -27,8 +27,26 @@ _DEFAULT_BASE_URL = "http://localhost:8000"
 
 
 class JwtRestClientError(Exception):
-    """Excepción base para errores de los clientes REST JWT."""
-    pass
+    """
+    Excepción base para errores de los clientes REST JWT.
+
+    Además del mensaje, lleva datos estructurados opcionales para el `context`
+    del `ErrorContract` (D25): el status HTTP, el id del job y el texto crudo
+    del servicio. El mensaje (`str(exc)`) no cambia.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        http_status: Optional[int] = None,
+        job_id: Optional[int] = None,
+        detail: Optional[str] = None,
+    ) -> None:
+        super().__init__(message)
+        self.http_status = http_status
+        self.job_id = job_id
+        self.detail = detail
 
 
 class JwtRestClient(ABC):
@@ -112,7 +130,8 @@ class JwtRestClient(ABC):
 
         if not response.ok:
             raise self.error_class(
-                f"Error de autenticación: {response.status_code} — {response.text}"
+                f"Error de autenticación: {response.status_code} — {response.text}",
+                http_status=response.status_code,
             )
 
         access_token = response.json().get("access")

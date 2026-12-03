@@ -120,7 +120,9 @@ class DeduplicatorClient(JwtRestClient):
 
         if not response.ok:
             raise DeduplicatorApiError(
-                f"Error al enviar deduplicación: {response.status_code} — {response.text}"
+                f"Error al enviar deduplicación: {response.status_code} — {response.text}",
+                http_status=response.status_code,
+                detail=response.text,
             )
 
         job_data = response.json()
@@ -148,7 +150,10 @@ class DeduplicatorClient(JwtRestClient):
             if not response.ok:
                 raise DeduplicatorApiError(
                     f"Error al consultar estado del job {job_id}: "
-                    f"{response.status_code} — {response.text}"
+                    f"{response.status_code} — {response.text}",
+                    http_status=response.status_code,
+                    job_id=job_id,
+                    detail=response.text,
                 )
 
             job_data = response.json()
@@ -166,16 +171,20 @@ class DeduplicatorClient(JwtRestClient):
             if status == _STATUS_FAILED:
                 raise DeduplicatorApiError(
                     f"El proceso de deduplicación {job_id} falló en el servidor: "
-                    f"{job_data.get('observations')}"
+                    f"{job_data.get('observations')}",
+                    job_id=job_id,
+                    detail=str(job_data.get("observations")),
                 )
 
             if status == _STATUS_CANCELLED:
                 raise DeduplicatorApiError(
-                    f"El proceso de deduplicación {job_id} fue cancelado."
+                    f"El proceso de deduplicación {job_id} fue cancelado.",
+                    job_id=job_id,
                 )
 
         raise DeduplicatorApiError(
-            f"Timeout de espera del job {job_id} ({self.poll_timeout}s)."
+            f"Timeout de espera del job {job_id} ({self.poll_timeout}s).",
+            job_id=job_id,
         )
 
     def _download_results(self, job_id: int) -> bytes:
@@ -185,7 +194,10 @@ class DeduplicatorClient(JwtRestClient):
 
         if not response.ok:
             raise DeduplicatorApiError(
-                f"Error al descargar resultados: {response.status_code} — {response.text}"
+                f"Error al descargar resultados: {response.status_code} — {response.text}",
+                http_status=response.status_code,
+                job_id=job_id,
+                detail=response.text,
             )
 
         return response.content

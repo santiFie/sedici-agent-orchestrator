@@ -1,0 +1,332 @@
+"""
+Tests unitarios del núcleo del contrato de error (H4, fase F1).
+
+Verifican, sin grafo de pipeline ni servicios:
+  - el catálogo central (D3, D29) y las intenciones de sus opciones (D21, D30);
+  - `build_error`, `add_context` y `escalate` (D10, D25);
+  - `report`, `clear_error` y el reducer `merge_node_errors` (D4, D6);
+  - que un `ErrorContract` sobrevive al checkpointer de LangGraph;
+  - los atributos estructurados de las excepciones de los clientes (D25).
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Optional, TypedDict
+from unittest.mock import MagicMock, patch
+
+import pytest
+import requests
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, StateGraph
+from pydantic import ValidationError
+
+from core.clients.deduplicator_client import DeduplicatorApiError, DeduplicatorClient
+from core.errors.catalog import ERROR_CODES, ErrorCodeSpec, get_spec
+from core.errors.context import MAX_DETAIL_CHARS, sanitize_detail
+from core.errors.contract import CATEGORY_LEVEL, ErrorCategory, ErrorContract
+from core.errors.intent import RETRY, Intent, IntentKind, resume_at
+from core.errors.report import (
+    add_context,
+    build_error,
+    clear_error,
+    close_unresolved,
+    escalate,
+    merge_node_errors,
+    report,
+)
+from core.nodes.termination_node import PHASE_OF
+
+
+# ---------------------------------------------------------------------------
+# Catálogo
+# ---------------------------------------------------------------------------
+
+class TestCatalog:
+
+    def test_unknown_code_raises(self):
+        with pytest.raises(ValueError, match="desconocido"):
+            get_spec("NO_EXISTE")
+
+    def test_catalog_is_read_only(self):
+        with pytest.raises(TypeError):
+            ERROR_CODES["NUEVO"] = ERROR_CODES["DRY_RUN_FAILED"]  # type: ignore[index]
+
+    @pytest.mark.parametrize("code", sorted(ERROR_CODES))
+    def test_every_spec_has_description_and_valid_category(self, code: str):
+        spec = ERROR_CODES[code]
+        assert isinstance(spec, ErrorCodeSpec)
+        assert spec.description
+        # unresolved solo lo asigna el gate: ningún code entra con esa categoría (D2)
+        assert spec.category is not ErrorCategory.UNRESOLVED
+
+    @pytest.mark.parametrize(
+        "code", sorted(c for c, s in ERROR_CODES.items() if s.category is ErrorCategory.TRANSIENT)
+    )
+    def test_transient_codes_offer_retry_later(self, code: str):
+        """D30: un transitorio agotado pasa al humano con "reintentar más tarde"."""
+        review = ERROR_CODES[code].review
+        assert review is not None
+        assert review.options["retry_later"] == RETRY
+
+    @pytest.mark.parametrize(
+        "code", sorted(c for c, s in ERROR_CODES.items() if s.review is not None)
+    )
+    def test_every_review_can_terminate(self, code: str):
+        """El operador siempre puede cancelar la importación del lote."""
+        intents = ERROR_CODES[code].review.options.values()
+        assert any(intent.kind is IntentKind.TERMINATE for intent in intents)
+
+    def test_fatal_codes_have_no_review(self):
+        """Un fatal va directo a termination: nunca llega a un ErrorReview (D4)."""
+        for code, spec in ERROR_CODES.items():
+            if spec.category is ErrorCategory.FATAL:
+                assert spec.review is None, code
+
+    def test_dspace_target_options_resume_at_validation(self):
+        """D21: corregir el destino revalida desde ValidateDspaceTarget, falle quien falle."""
+        for code in ("DSPACE_AUTH_REJECTED", "DSPACE_COLLECTION_NOT_FOUND", "DSPACE_COLLECTION_INVALID"):
+            options = ERROR_CODES[code].review.options
+            assert all(
+                intent == resume_at("dspace_target")
+                for option_id, intent in options.items() if option_id != "abort"
+            )
+
+    def test_auth_error_does_not_offer_change_collection(self):
+        """D14: cada code ofrece solo las opciones que tienen sentido para él."""
+        assert "change_collection" not in ERROR_CODES["DSPACE_AUTH_REJECTED"].review.options
+
+
+class TestIntent:
+
+    def test_resume_at_requires_point(self):
+        with pytest.raises(ValidationError):
+            Intent(kind=IntentKind.RESUME_AT)
+
+    def test_other_intents_reject_point(self):
+        with pytest.raises(ValidationError):
+            Intent(kind=IntentKind.RETRY, point="x")
+
+
+# ---------------------------------------------------------------------------
+# build_error y context
+# ---------------------------------------------------------------------------
+
+class TestBuildError:
+
+    def test_category_comes_from_catalog(self):
+        err = build_error("DEDUP_DATA_REJECTED", "Deduplicate", "Rechazado", detail="columna dc.title vacía")
+        assert err.category is ErrorCategory.AGENT_RECOVERABLE
+        assert err.node == "Deduplicate"
+        assert err.context == {"detail": "columna dc.title vacía"}
+        assert err.escalations == ()
+
+    def test_context_extra_fields_are_rejected(self):
+        with pytest.raises(ValidationError):
+            build_error("DSPACE_COLLECTION_NOT_FOUND", "ValidateDspaceTarget", "x", collection="c", foo=1)
+
+    def test_context_required_fields_are_enforced(self):
+        with pytest.raises(ValidationError):
+            build_error("DSPACE_COLLECTION_NOT_FOUND", "ValidateDspaceTarget", "x")
+
+    def test_context_keeps_only_set_fields(self):
+        err = build_error("DEDUP_SERVICE_UNAVAILABLE", "Deduplicate", "x", job_id=7)
+        assert err.context == {"job_id": 7}
+
+    def test_detail_is_truncated(self):
+        err = build_error("DRY_RUN_FAILED", "DryRunImport", "x", collection="c", detail="a" * 5000)
+        assert len(err.context["detail"]) <= MAX_DETAIL_CHARS + 5
+
+    def test_pdf_sample_is_limited(self):
+        sample = [{"object": f"f{i}.pdf", "error": "corrupto"} for i in range(6)]
+        with pytest.raises(ValidationError):
+            build_error("PDF_ALL_FAILED", "PDFIngest", "x", bucket="b", total=6, failed=6, sample=sample)
+
+    def test_contract_is_immutable(self):
+        err = build_error("DRY_RUN_FAILED", "DryRunImport", "x", collection="c")
+        with pytest.raises(ValidationError):
+            err.code = "OTRO"  # type: ignore[misc]
+
+
+class TestSanitizeDetail:
+
+    def test_removes_bearer_token(self):
+        assert "abc.def" not in sanitize_detail("Authorization: Bearer abc.def")
+
+    def test_removes_json_secrets(self):
+        text = sanitize_detail('{"access": "tok123", "refresh": "r", "detail": "ok"}')
+        assert "tok123" not in text and '"detail": "ok"' in text
+
+    def test_removes_emails(self):
+        assert "admin@sedici.unlp.edu.ar" not in sanitize_detail("usuario admin@sedici.unlp.edu.ar rechazado")
+
+
+# ---------------------------------------------------------------------------
+# add_context y escalate
+# ---------------------------------------------------------------------------
+
+class TestEscalation:
+
+    def _dedup_error(self) -> ErrorContract:
+        return build_error("DEDUP_DATA_REJECTED", "Deduplicate", "Rechazado", detail="d")
+
+    def test_add_context_appends(self):
+        err = add_context(self._dedup_error(), auto_repair_errors=["sin cambios"])
+        assert err.context == {"detail": "d", "auto_repair_errors": ["sin cambios"]}
+
+    def test_add_context_cannot_overwrite(self):
+        with pytest.raises(ValueError, match="sobrescribir"):
+            add_context(self._dedup_error(), detail="otro")
+
+    def test_add_context_is_validated(self):
+        with pytest.raises(ValidationError):
+            add_context(self._dedup_error(), campo_inexistente=1)
+
+    def test_escalate_records_step_and_context(self):
+        err = escalate(
+            self._dedup_error(), ErrorCategory.HUMAN_RECOVERABLE,
+            by="DedupRecoveryNode", reason="agent_failed", recovery_decision={"action": "abort"},
+        )
+        assert err.category is ErrorCategory.HUMAN_RECOVERABLE
+        assert err.code == "DEDUP_DATA_REJECTED"  # el code se conserva
+        assert err.context["recovery_decision"] == {"action": "abort"}
+        (step,) = err.escalations
+        assert (step.from_category, step.to_category, step.by, step.reason) == (
+            ErrorCategory.AGENT_RECOVERABLE, ErrorCategory.HUMAN_RECOVERABLE, "DedupRecoveryNode", "agent_failed",
+        )
+
+    def test_escalate_is_monotonic(self):
+        err = escalate(self._dedup_error(), ErrorCategory.HUMAN_RECOVERABLE, by="x", reason="r")
+        with pytest.raises(ValueError, match="inválido"):
+            escalate(err, ErrorCategory.AGENT_RECOVERABLE, by="x", reason="r")
+        with pytest.raises(ValueError):
+            escalate(err, ErrorCategory.HUMAN_RECOVERABLE, by="x", reason="r")
+
+    def test_transient_exhausted_goes_to_human(self):
+        """D30: el error_handler sube un transitorio agotado a human_recoverable."""
+        err = build_error("DEDUP_SERVICE_UNAVAILABLE", "Deduplicate", "Sin conexión")
+        err = escalate(err, ErrorCategory.HUMAN_RECOVERABLE, by="error_handler", reason="retries_exhausted")
+        assert err.category is ErrorCategory.HUMAN_RECOVERABLE
+        assert err.escalations[0].from_category is ErrorCategory.TRANSIENT
+
+    def test_category_levels_cover_all_categories(self):
+        assert set(CATEGORY_LEVEL) == set(ErrorCategory)
+
+
+# ---------------------------------------------------------------------------
+# report, clear_error y reducer
+# ---------------------------------------------------------------------------
+
+class TestReport:
+
+    def test_open_error_goes_to_node_errors(self):
+        err = build_error("DSPACE_AUTH_REJECTED", "ValidateDspaceTarget", "401", collection="c", http_status=401)
+        assert report(err) == {"node_errors": {"ValidateDspaceTarget": err}}
+
+    def test_fatal_error_goes_to_termination_with_cause(self):
+        err = build_error("DRY_RUN_FAILED", "DryRunImport", "FAILED", collection="c", process_id=3)
+        update = report(err)
+        assert set(update) == {"termination"}
+        termination = update["termination"]
+        assert termination["kind"] == "fatal"
+        assert termination["code"] == "DRY_RUN_FAILED"
+        assert termination["phase"] == PHASE_OF["DryRunImport"]
+        assert termination["node"] == "DryRunImport"
+        assert termination["cause"] is err
+
+    def test_close_unresolved_keeps_code(self):
+        """D4: un error abierto al final de la fase conserva su code."""
+        err = build_error("DEDUP_DATA_REJECTED", "Deduplicate", "Rechazado")
+        termination = close_unresolved(err, by="CrosswalkDedupGate")
+        assert termination["code"] == "DEDUP_DATA_REJECTED"
+        assert termination["cause"].category is ErrorCategory.UNRESOLVED
+        assert termination["cause"].escalations[-1].reason == "phase_ended_open"
+
+    def test_clear_error(self):
+        assert clear_error("Deduplicate") == {"node_errors": {"Deduplicate": None}}
+
+    def test_merge_node_errors(self):
+        a = build_error("DEDUP_DATA_REJECTED", "Deduplicate", "a")
+        b = build_error("DSPACE_AUTH_REJECTED", "DryRunImport", "b", collection="c")
+        merged = merge_node_errors({"Deduplicate": a}, {"DryRunImport": b})
+        assert merged == {"Deduplicate": a, "DryRunImport": b}
+        assert merge_node_errors(merged, {"Deduplicate": None}) == {"DryRunImport": b}
+        assert merge_node_errors(None, {"X": None}) == {}
+        assert merge_node_errors({"Deduplicate": a}, None) == {"Deduplicate": a}
+
+
+class _ReducerState(TypedDict, total=False):
+    node_errors: Annotated[dict[str, ErrorContract], merge_node_errors]
+    step: int
+
+
+def test_error_contract_survives_checkpointer():
+    """El contrato se guarda en el checkpoint y vuelve como ErrorContract, con el reducer aplicado."""
+    err = build_error("DSPACE_AUTH_REJECTED", "ValidateDspaceTarget", "401", collection="c", http_status=401)
+    other = build_error("DEDUP_DATA_REJECTED", "Deduplicate", "x")
+
+    builder = StateGraph(_ReducerState)
+    builder.add_node("fail_a", lambda s: report(other))
+    builder.add_node("fail_b", lambda s: report(err))
+    builder.add_node("resolve_a", lambda s: clear_error("Deduplicate"))
+    builder.add_edge(START, "fail_a")
+    builder.add_edge("fail_a", "fail_b")
+    builder.add_edge("fail_b", "resolve_a")
+    builder.add_edge("resolve_a", END)
+    graph = builder.compile(checkpointer=InMemorySaver())
+
+    config = {"configurable": {"thread_id": "t"}}
+    graph.invoke({"step": 0}, config)
+    stored = graph.get_state(config).values["node_errors"]
+
+    assert list(stored) == ["ValidateDspaceTarget"]
+    restored: Optional[ErrorContract] = stored["ValidateDspaceTarget"]
+    assert isinstance(restored, ErrorContract)
+    assert restored == err
+
+
+# ---------------------------------------------------------------------------
+# Excepciones de los clientes (D25)
+# ---------------------------------------------------------------------------
+
+class TestClientExceptionAttributes:
+
+    def test_defaults_keep_message(self):
+        exc = DeduplicatorApiError("mensaje")
+        assert str(exc) == "mensaje"
+        assert (exc.http_status, exc.job_id, exc.detail) == (None, None, None)
+
+    def test_failed_job_carries_job_id_and_observations(self):
+        client = DeduplicatorClient(base_url="http://localhost:8000", poll_interval=0.01)
+        resp = MagicMock(spec=requests.Response)
+        resp.ok = True
+        resp.json.return_value = {"status": "FAILED", "progress": 25.0, "observations": "columna vacía"}
+
+        with patch.object(client._session, "get", return_value=resp):
+            with pytest.raises(DeduplicatorApiError) as info:
+                client._wait_for_job(job_id=88)
+
+        assert info.value.job_id == 88
+        assert info.value.detail == "columna vacía"
+        assert "falló en el servidor" in str(info.value)
+
+    def test_http_error_carries_status(self):
+        client = DeduplicatorClient(base_url="http://localhost:8000")
+        resp = MagicMock(spec=requests.Response)
+        resp.ok = False
+        resp.status_code = 404
+        resp.text = "no encontrado"
+
+        with patch.object(client._session, "get", return_value=resp):
+            with pytest.raises(DeduplicatorApiError) as info:
+                client._download_results(job_id=5)
+
+        assert (info.value.http_status, info.value.job_id, info.value.detail) == (404, 5, "no encontrado")
+
+    def test_exception_attributes_fit_context_model(self):
+        """Los atributos de la excepción entran directo en el context del code."""
+        exc = DeduplicatorApiError("x", http_status=500, job_id=3, detail="boom")
+        err = build_error(
+            "DEDUP_SERVICE_UNAVAILABLE", "Deduplicate", str(exc),
+            http_status=exc.http_status, job_id=exc.job_id, detail=exc.detail,
+        )
+        assert err.context == {"http_status": 500, "job_id": 3, "detail": "boom"}

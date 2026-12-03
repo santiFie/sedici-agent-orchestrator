@@ -16,6 +16,8 @@ except ImportError:
 from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
 
+from core.errors.contract import ErrorContract
+
 
 # Ruta por defecto para configuraciones de crosswalk
 DEFAULT_CONFIGS_DIR = os.path.abspath(
@@ -37,6 +39,7 @@ class PipelineTermination(TypedDict):
     phase: str     # Fase que terminó: "Ingest", "CrosswalkDedup" o "Export"
     node: str      # Nodo que originó la finalización
     message: str   # Texto legible para el operador
+    cause: NotRequired[ErrorContract]  # Error que causó una finalización "fatal" (D4)
 
 
 class DspaceTargetError(TypedDict):
