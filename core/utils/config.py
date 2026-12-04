@@ -136,6 +136,12 @@ class Config:
     DOWNLOADS_DIR: str = os.path.join(MINIO_MCP_DIR, "Downloads")
     MINIO_ROOT_USER: str = os.getenv("MINIO_ROOT_USER", "admin")
     MINIO_ROOT_PASSWORD: str = os.getenv("MINIO_ROOT_PASSWORD", "admin123456")
+    MINIO_ENDPOINT: str = os.getenv("MINIO_ENDPOINT", "localhost:9003")  # host:puerto de la API S3 de MinIO
+    MINIO_SECURE: bool = os.getenv("MINIO_SECURE", "false").lower() in ("1", "true", "yes")
+    # Timeouts del cliente (H5). El SDK trae 300 s de conexión y de lectura, con 5 reintentos
+    MINIO_CONNECT_TIMEOUT: float = float(os.getenv("MINIO_CONNECT_TIMEOUT", "5"))
+    MINIO_READ_TIMEOUT: float = float(os.getenv("MINIO_READ_TIMEOUT", "60"))
+    MINIO_MAX_RETRIES: int = int(os.getenv("MINIO_MAX_RETRIES", "2"))
 
     # ==================== CROSSWALK CONFIG ====================
     CROSSWALK_API_USERNAME: str = os.getenv("CROSSWALK_API_USERNAME", "")

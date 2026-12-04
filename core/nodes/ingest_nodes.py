@@ -18,7 +18,9 @@ import logging
 import os
 from typing import Any
 
+import certifi
 import httpx
+import urllib3
 from minio import Minio
 
 from core.errors.context import MAX_SAMPLE_ROWS
@@ -46,6 +48,30 @@ _EXTRACTOR_FORM = {
 # ---------------------------------------------------------------------------
 # Función de enrutamiento (usada como conditional_edge en el subgrafo)
 # ---------------------------------------------------------------------------
+
+def _build_minio_client() -> Minio:
+    """
+    Cliente de MinIO con timeouts y reintentos acotados (H5).
+
+    El SDK trae por defecto 300 s de timeout de conexión y de lectura y 5
+    reintentos: con MinIO caído, un solo `bucket_exists` tardaría minutos.
+    Se arma el mismo `PoolManager` del SDK con valores de `config`.
+    """
+    http_client = urllib3.PoolManager(
+        timeout=urllib3.Timeout(connect=config.MINIO_CONNECT_TIMEOUT, read=config.MINIO_READ_TIMEOUT),
+        maxsize=10,
+        cert_reqs="CERT_REQUIRED",
+        ca_certs=os.environ.get("SSL_CERT_FILE") or certifi.where(),
+        retries=urllib3.Retry(total=config.MINIO_MAX_RETRIES, backoff_factor=0.2, status_forcelist=[500, 502, 503, 504]),
+    )
+    return Minio(
+        config.MINIO_ENDPOINT,
+        access_key=config.MINIO_ROOT_USER,
+        secret_key=config.MINIO_ROOT_PASSWORD,
+        secure=config.MINIO_SECURE,
+        http_client=http_client,
+    )
+
 
 def route_input_source(state: State) -> str:
     """
@@ -110,15 +136,19 @@ async def pdf_ingest_node(state: State) -> dict[str, Any]:
     )
 
     # ── 1. Configurar MinIO Client ───────────────────────────────────────────
-    minio_client = Minio(
-        "localhost:9003",
-        access_key=config.MINIO_ROOT_USER,
-        secret_key=config.MINIO_ROOT_PASSWORD,
-        secure=False
-    )
+    minio_client = _build_minio_client()
 
-    # Verificar existencia del bucket
-    if not await asyncio.to_thread(minio_client.bucket_exists, minio_bucket):
+    # Verificar existencia del bucket. Un corte de red o un timeout acá es transitorio,
+    # no un bucket inexistente: queda como `MINIO_LIST_FAILED`
+    try:
+        bucket_exists = await asyncio.to_thread(minio_client.bucket_exists, minio_bucket)
+    except Exception as exc:
+        logger.error("[PDFIngest] Error al verificar el bucket en MinIO: %s", exc)
+        return report(build_error(
+            "MINIO_LIST_FAILED", _NODE, f"No se pudo verificar el bucket '{minio_bucket}': {exc}",
+            bucket=minio_bucket, prefix=minio_prefix, detail=str(exc),
+        ))
+    if not bucket_exists:
         message = f"El bucket '{minio_bucket}' no existe en MinIO."
         logger.error("[PDFIngest] %s", message)
         return report(build_error(

@@ -159,6 +159,35 @@ class TestPdfIngestNode:
         assert err.code == "MINIO_LIST_FAILED"
         assert "MinIO connection reset" in err.context["detail"]
 
+    @pytest.mark.asyncio
+    async def test_bucket_check_failure_is_a_transient_list_error(self, tmp_path):
+        """Un corte o timeout de MinIO al verificar el bucket no hace caer el run ni dice "bucket inexistente"."""
+        state = {"workspace_dir": str(tmp_path), "minio_bucket": "importacion"}
+
+        with patch("core.nodes.ingest_nodes.Minio") as mock_minio_cls:
+            mock_minio_cls.return_value.bucket_exists.side_effect = RuntimeError("Max retries exceeded")
+            result = await pdf_ingest_node(state)
+
+        err = result["node_errors"]["PDFIngest"]
+        assert err.code == "MINIO_LIST_FAILED"
+        assert "Max retries exceeded" in err.context["detail"]
+
+    def test_minio_client_uses_bounded_timeouts_and_configured_endpoint(self):
+        """H5/H9: el endpoint sale de `config` y el cliente no hereda los 300 s del SDK."""
+        from core.nodes.ingest_nodes import _build_minio_client
+
+        with patch("core.nodes.ingest_nodes.config") as cfg:
+            cfg.MINIO_ENDPOINT = "minio.test:9000"
+            cfg.MINIO_SECURE = False
+            cfg.MINIO_ROOT_USER, cfg.MINIO_ROOT_PASSWORD = "u", "p"
+            cfg.MINIO_CONNECT_TIMEOUT, cfg.MINIO_READ_TIMEOUT, cfg.MINIO_MAX_RETRIES = 5.0, 60.0, 2
+            client = _build_minio_client()
+
+        pool = client._http
+        assert client._base_url.host == "minio.test:9000"
+        assert (pool.connection_pool_kw["timeout"].connect_timeout, pool.connection_pool_kw["timeout"].read_timeout) == (5.0, 60.0)
+        assert pool.connection_pool_kw["retries"].total == 2
+
     @staticmethod
     def _minio_with(objects: list[str]) -> MagicMock:
         mock_minio = MagicMock()
