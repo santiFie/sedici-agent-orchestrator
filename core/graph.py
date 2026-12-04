@@ -103,8 +103,8 @@ legible y el nombre del nodo. Se usa en tests y scripts de evaluación
 para ejecutar el pipeline hasta un punto determinado via
 ``run_pipeline_until_step``.
 
-Los nodos de HITL (SeparatorRegexReview, DedupHumanReview, DspaceTargetReview,
-ApproveImport) no figuran: llaman a ``interrupt()``, que solo funciona dentro de
+Los nodos de HITL (SeparatorRegexReview, ApproveImport y los ErrorReview[<nodo>])
+no figuran: llaman a ``interrupt()``, que solo funciona dentro de
 un grafo compilado. Por eso, ejecutar paso a paso hasta ImportToDspace importa
 **sin pedir aprobación**; para validar sin importar, detenerse en DryRunImport.
 Del mismo modo, FinalizeSourceCrosswalkConfig usa un regex desconocido sin
@@ -202,9 +202,8 @@ def run_pipeline_until_step(state: dict, stop_after: str) -> dict[str, dict]:
                 results[node_name]["__error__"] = node_err
                 break
 
-            # Una finalización o un error del destino en DSpace también cortan:
-            # el paso a paso no puede resolver el HITL que los atendería (D23)
-            stop_reason = state.get("termination") or state.get("dspace_target_error")
+            # Una finalización también corta: el paso a paso no puede resolver el HITL que la atendería (D23)
+            stop_reason = state.get("termination")
             if stop_reason:
                 print(f"\n⛔ [run_pipeline_until_step] El nodo '{node_name}' detuvo el pipeline: {stop_reason}")
                 results[node_name]["__error__"] = str(stop_reason)

@@ -24,7 +24,8 @@ import core.agent.dedup_recovery.agent as agent_module
 import core.agent.dedup_recovery.handlers as handlers_module
 import core.nodes.source_to_generic.helpers as source_helpers
 import core.nodes.source_to_generic.node as source_module
-from core.agent.dedup_recovery.agent import dedup_human_review, dedup_recovery_node
+from core.agent.dedup_recovery.agent import DEDUP_REVIEW_OPTIONS, dedup_recovery_node, dedup_recovery_presenter
+from core.errors.review import ErrorReview
 from core.agent.dedup_recovery.models import RecoveryDecision, StrategyResult
 from core.nodes.source_to_generic.node import (
     SourceToGenericCrosswalkGenerator,
@@ -57,13 +58,13 @@ def _decision(**overrides) -> RecoveryDecision:
 
 
 # ---------------------------------------------------------------------------
-# DedupRecoveryNode → DedupHumanReview
+# DedupRecoveryNode → ErrorReview[Deduplicate]
 # ---------------------------------------------------------------------------
 
 @pytest.fixture
 def recovery_flow(monkeypatch):
     """
-    DedupRecoveryNode y DedupHumanReview reales. El LLM devolvería otra
+    DedupRecoveryNode y ErrorReview[Deduplicate] reales. El LLM devolvería otra
     decisión si se lo volviera a llamar; `executed` registra qué decisión se aplicó.
     """
     llm = MagicMock(side_effect=[
@@ -81,15 +82,17 @@ def recovery_flow(monkeypatch):
     monkeypatch.setattr(handlers_module, "persist_success_episode", MagicMock())
     monkeypatch.setattr(RecoveryDecision, "execute", fake_execute)
 
+    review = ErrorReview("Deduplicate", options=DEDUP_REVIEW_OPTIONS, presenters={"dedup_recovery": dedup_recovery_presenter})
     builder = StateGraph(State)
     builder.add_node("DedupRecoveryNode", dedup_recovery_node)
-    builder.add_node("DedupHumanReview", dedup_human_review)
+    builder.add_node(review.node_name, review, destinations=review.destinations())
+    builder.add_node("Deduplicate", lambda state: {})  # destino de RETRY; acá solo termina el flujo
     builder.add_edge(START, "DedupRecoveryNode")
     builder.add_conditional_edges("DedupRecoveryNode", route_post_recovery_attempt, {
-        "Deduplicate": END,
-        "DedupHumanReview": "DedupHumanReview",
+        "Deduplicate": "Deduplicate",
+        review.node_name: review.node_name,
     })
-    builder.add_edge("DedupHumanReview", END)
+    builder.add_edge("Deduplicate", END)
     graph = builder.compile(checkpointer=InMemorySaver())
     config = {"configurable": {"thread_id": "h3-dedup"}}
 
@@ -114,7 +117,7 @@ _DEDUP_STATE = {
 def test_accepted_proposal_is_the_one_the_operator_saw(recovery_flow):
     """Al reanudar no se vuelve a llamar al LLM y se aplica la propuesta mostrada."""
     payload = _interrupt(recovery_flow(_DEDUP_STATE))
-    assert payload["kind"] == "dedup_error_review"
+    assert payload["kind"] == "error_review"
     assert [o["id"] for o in payload["options"]] == ["accept_proposal", "provide_manual_csv", "abort"]
 
     result = recovery_flow(Command(resume={"option_id": "accept_proposal"}))
@@ -134,7 +137,7 @@ def test_abort_is_never_discarded(recovery_flow):
     assert recovery_flow.llm.call_count == 1
     assert recovery_flow.executed == []
     # Desde H4 el abort es una finalización human_abort, no un error abierto
-    assert (result["termination"]["kind"], result["termination"]["code"]) == ("human_abort", "DEDUP_ABORTED")
+    assert (result["termination"]["kind"], result["termination"]["code"]) == ("human_abort", "OPERATOR_ABORTED")
     assert "Deduplicate" not in result["node_errors"]
 
 
@@ -146,7 +149,7 @@ def test_missing_manual_csv_asks_again(recovery_flow, tmp_path):
         "option_id": "provide_manual_csv", "values": {"csv_path": str(tmp_path / "no_existe.csv")},
     })))
 
-    assert payload["kind"] == "dedup_error_review"
+    assert payload["kind"] == "error_review"
     assert "no existe" in payload["feedback"]
     assert recovery_flow.llm.call_count == 1
 
@@ -176,7 +179,6 @@ def test_manual_csv_replaces_the_generic_csv_in_state(recovery_flow, tmp_path):
 
     assert result["generic_source_csv_path"] == str(generic_csv)
     assert generic_csv.read_text(encoding="utf-8") == "id,date\n1,2020-06\n"
-    assert result["dedup_recovery_diagnosis"] == {"manual_csv_provided": str(manual_csv)}
     assert "Deduplicate" not in result["node_errors"]
     assert result["dedup_retry_count"] == 1
     assert recovery_flow.executed == []
@@ -218,14 +220,13 @@ def regex_flow(monkeypatch, tmp_path):
 
     builder = StateGraph(State)
     builder.add_node("GenerateSourceCrosswalkConfig", generate_source_crosswalk_config)
-    builder.add_node("SeparatorRegexReview", review_separator_regex)
+    builder.add_node("SeparatorRegexReview", review_separator_regex, destinations=review_separator_regex.destinations())
     builder.add_node("FinalizeSourceCrosswalkConfig", finalize_source_crosswalk_config)
     builder.add_edge(START, "GenerateSourceCrosswalkConfig")
     builder.add_conditional_edges("GenerateSourceCrosswalkConfig", route_post_source_crosswalk, {
         "SeparatorRegexReview": "SeparatorRegexReview",
         "MapSourceToGeneric": END,
     })
-    builder.add_edge("SeparatorRegexReview", "FinalizeSourceCrosswalkConfig")
     builder.add_edge("FinalizeSourceCrosswalkConfig", END)
     graph = builder.compile(checkpointer=InMemorySaver())
     config = {"configurable": {"thread_id": "h3-regex"}}

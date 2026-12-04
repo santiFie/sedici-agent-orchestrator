@@ -26,8 +26,6 @@ from core.agent.dedup_recovery.handlers import (
     HumanActionHandler,
     AcceptProposalHandler,
     ProvideManualCsvHandler,
-    AbortActionHandler,
-    ActionHandlerRegistry,
     RecoveryContext,
     persist_success_episode,
 )
@@ -56,8 +54,6 @@ __all__ = [
     "HumanActionHandler",
     "AcceptProposalHandler",
     "ProvideManualCsvHandler",
-    "AbortActionHandler",
-    "ActionHandlerRegistry",
     "RecoveryContext",
     "persist_success_episode",
     "apply_value_mapping",

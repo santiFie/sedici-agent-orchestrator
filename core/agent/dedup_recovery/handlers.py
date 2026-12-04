@@ -10,10 +10,9 @@ import shutil
 import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, ClassVar, Literal
+from typing import Any, Literal, Optional
 
 from core.agent.dedup_recovery.models import RecoveryDecision
-from core.errors.profiles import phase_of
 from core.errors.report import clear_error
 from core.memory.episodic_memory.models import (
     Episode,
@@ -21,7 +20,6 @@ from core.memory.episodic_memory.models import (
     EpisodePayload,
 )
 from core.memory.episodic_memory.store import EpisodicMemoryStore
-from core.nodes.termination_node import build_termination
 
 logger = logging.getLogger(__name__)
 
@@ -68,7 +66,7 @@ class RecoveryContext:
     """Contexto operativo provisto a los manejadores de respuestas HITL."""
 
     state: dict[str, Any]
-    decision: RecoveryDecision
+    decision: Optional[RecoveryDecision]
     error_msg: str
     source_name: str
     csv_path: str
@@ -102,7 +100,6 @@ class AcceptProposalHandler(HumanActionHandler):
             "dedup_retry_count": context.retry_count + 1,
             "applied_corrections": new_corrections,
             "dedup_error": None,
-            "dedup_recovery_diagnosis": context.decision.model_dump(),
         }
 
 
@@ -124,43 +121,4 @@ class ProvideManualCsvHandler(HumanActionHandler):
             **clear_error("Deduplicate"),
             "dedup_retry_count": context.retry_count + 1,
             "dedup_error": None,
-            "dedup_recovery_diagnosis": {"manual_csv_provided": manual_csv},
         }
-
-
-class AbortActionHandler(HumanActionHandler):
-    """
-    Cancela el lote: finalización `human_abort` (D4 de H4).
-
-    Antes de H4 el abort se dejaba como error abierto y terminaba como fatal
-    `UNRESOLVED_NODE_ERROR`; ahora es una decisión del operador, igual que en Export.
-    """
-
-    def handle(self, response: dict[str, Any], context: RecoveryContext) -> dict[str, Any]:
-        logger.warning("[AbortActionHandler] Importación abortada por decisión humana tras error.")
-        return {
-            **clear_error("Deduplicate"),
-            "termination": build_termination(
-                kind="human_abort",
-                code="DEDUP_ABORTED",
-                phase=phase_of("DedupHumanReview"),
-                node="DedupHumanReview",
-                message=f"El operador canceló la importación tras el error de deduplicación: {context.error_msg}",
-            ),
-        }
-
-
-class ActionHandlerRegistry:
-    """Registro y despachador de manejadores de acciones HITL."""
-
-    _handlers: ClassVar[dict[str, HumanActionHandler]] = {
-        "accept_proposal": AcceptProposalHandler(),
-        "provide_manual_csv": ProvideManualCsvHandler(),
-        "abort": AbortActionHandler(),
-    }
-    _default_handler: ClassVar[HumanActionHandler] = AbortActionHandler()
-
-    @classmethod
-    def get(cls, action: str) -> HumanActionHandler:
-        """Obtiene el manejador correspondiente a la acción o el de abortar si no coincide."""
-        return cls._handlers.get(action, cls._default_handler)

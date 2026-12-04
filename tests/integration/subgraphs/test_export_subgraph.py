@@ -214,8 +214,9 @@ class TestExportSubgraphTopology:
             "MetadataCorrections",
             "GenerateSafToImport",
             "ValidateDspaceTarget",
-            "DspaceTargetReview",
+            "ErrorReview[ValidateDspaceTarget]",
             "DryRunImport",
+            "ErrorReview[DryRunImport]",
             "ApproveImport",
             "ImportToDspace",
         }

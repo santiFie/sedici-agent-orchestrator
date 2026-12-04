@@ -1,0 +1,12 @@
+# Tests del contrato de error (H4)
+
+Tests unitarios del manejo de errores unificado con `ErrorContract` (`core/errors/`). No requieren Docker ni LLM. El diseño y las decisiones están en `docs/manejo_errores/plan_implementacion_h4.md`.
+
+- **Contrato y catálogo (`test_error_contract.py`):** el catálogo central de codes y las intenciones de sus opciones, `build_error` con el `context` tipado y saneado, `add_context` y `escalate` (escalamiento monótono), `report`, `clear_error` y el reducer de `node_errors`, que un `ErrorContract` sobrevive al checkpointer, y los atributos estructurados de las excepciones de los clientes.
+- **Escalamiento (`test_escalation.py`):** `is_transient`, los clasificadores por dominio, el registro de perfiles de nodo (cobertura de todos los nodos de los subgrafos), `resolve_intent`, el router de escalamiento y el `error_handler` de LangGraph en grafos compilados: transitorio resuelto y agotado, error de datos hacia el agente, agente sin presupuesto, error sin revisión, fatal e inesperado.
+- **Migración de nodos (`test_node_migration.py`):** la validación del config de crosswalk que antes se ignoraba, que una finalización corta cada subgrafo (PDFs, lote vacío, config inválido, SAF) y que el modo paso a paso combina `node_errors` como el reducer.
+- **Revisión humana (`test_review.py`):** `ErrorReview[<nodo>]`: opciones del catálogo, intención → destino (`retry_later`, `abort`, `change_collection`), escalamiento al entrar, errores de cableado y el presentador por defecto.
+
+```bash
+pytest tests/unit/errors -v
+```

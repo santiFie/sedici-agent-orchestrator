@@ -18,8 +18,11 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from core.nodes.dspace_target_node import build_review_request
-from core.nodes.import_node import build_approval_request
+from core.errors.report import build_error
+from core.errors.review import ErrorReview
+from core.nodes.dspace_target_node import CHANGE_COLLECTION
+from core.nodes.import_node import approve_import
+from core.state import ImportApproval
 from core.utils.hitl import (
     HitlOption,
     HitlRequest,
@@ -170,14 +173,21 @@ def test_ask_human_reasks_with_feedback_until_valid(ask_flow):
 
 _TARGET_STATE = {
     "dspace_collection": "123456789/5",
-    "dspace_target_error": {"kind": "invalid_collection", "node": "ValidateDspaceTarget", "message": "UUID inválido."},
+    "node_errors": {"ValidateDspaceTarget": build_error(
+        "DSPACE_COLLECTION_INVALID", "ValidateDspaceTarget", "UUID inválido.", collection="123456789/5",
+    )},
 }
-_APPROVAL_STATE = {"dspace_collection": VALID_COLLECTION, "saf_output_path": "/tmp/saf"}
+_APPROVAL_STATE = {
+    "import_approval": ImportApproval(
+        collection=VALID_COLLECTION, process_id="7", item_count=3, saf_path="/tmp/saf", log_summary="OK",
+    ),
+}
+_TARGET_REVIEW = ErrorReview("ValidateDspaceTarget", options=[CHANGE_COLLECTION])
 
 
 @pytest.mark.parametrize(
     "request_",
-    [build_review_request(_TARGET_STATE), build_approval_request(_APPROVAL_STATE)],
+    [_TARGET_REVIEW.build_request(_TARGET_STATE), approve_import.build_request(_APPROVAL_STATE)],
     ids=["dspace_target_review", "approve_import"],
 )
 def test_pipeline_hitls_follow_the_contract(request_):
@@ -186,12 +196,24 @@ def test_pipeline_hitls_follow_the_contract(request_):
 
     json.dumps(payload)
     assert HitlRequest.model_validate(payload).kind == request_.kind
-    assert all(isinstance(block, KeyValueBlock) for block in request_.evidence)
+
+
+def test_error_review_options_come_from_the_catalog():
+    """D14: una colección inválida ofrece cambiarla o cancelar, no "reintentar"."""
+    assert [o.id for o in _TARGET_REVIEW.build_request(_TARGET_STATE).options] == ["change_collection", "abort"]
+
+
+def test_approve_import_shows_the_dry_run_evidence():
+    """D26: el operador ve la evidencia del dry-run antes de la acción pivot."""
+    request_ = approve_import.build_request(_APPROVAL_STATE)
+    items = request_.evidence[0].items
+    assert (items["Ítems a importar"], items["Proceso del dry-run"]) == (3, "7")
+    assert request_.evidence[1].code == "OK"
 
 
 def test_change_collection_normalizes_the_uuid():
     """El UUID se valida en la respuesta y llega al estado en su forma canónica."""
-    request_ = build_review_request(_TARGET_STATE)
+    request_ = _TARGET_REVIEW.build_request(_TARGET_STATE)
 
     assert isinstance(
         validate_response(request_, {"option_id": "change_collection", "values": {"collection": "no-es-uuid"}}), str,

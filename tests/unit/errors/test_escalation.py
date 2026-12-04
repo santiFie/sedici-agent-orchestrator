@@ -146,7 +146,8 @@ class TestProfiles:
             for node in subgraph.nodes:
                 if node.startswith("__"):
                     continue
-                assert get_profile(node).phase == phase, node
+                # Los ErrorReview[<nodo>] toman la fase del nodo que revisan (D20)
+                assert get_profile(reviewed_node(node) or node).phase == phase, node
 
     def test_retry_only_for_external_nodes(self):
         for node, profile in NODE_PROFILES.items():

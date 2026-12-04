@@ -64,6 +64,7 @@ nav:
       - Agente de Recuperación Reactiva: unit/agent/README.md
       - Enriquecedores Bibliográficos: unit/enrichers/README.md
       - Memoria Episódica (CBR): unit/memory/README.md
+      - Contrato de Error (H4): unit/errors/README.md
   - Pruebas de Integración:
       - Arquitectura de Integración: integration/README.md
       - Subgrafos Modulares: integration/subgraphs/README.md

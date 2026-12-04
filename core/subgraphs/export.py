@@ -17,11 +17,15 @@ Topología:
   START → GenerateSediciTargetConfig → MapToSediciFormat → MetadataCorrections
        → GenerateSafToImport → ValidateDspaceTarget
   ValidateDspaceTarget ─┬─ ok ────────────────→ DryRunImport
-                        ├─ error del destino ─→ DspaceTargetReview ─┬─ retry / colección → ValidateDspaceTarget
-                        └─ termination ───────→ END                 └─ abort ────────────→ END
+                        ├─ error del destino ─→ ErrorReview[ValidateDspaceTarget] ─┬─ retry / colección → ValidateDspaceTarget
+                        └─ termination ───────→ END                                └─ abort ────────────→ END
   DryRunImport ─┬─ ok ─────→ ApproveImport ─┬─ aprueba → ImportToDspace → END
-                ├─ 401/403 → DspaceTargetReview └─ rechaza → END
-                └─ termination → END
+                ├─ 401/403 → ErrorReview[DryRunImport] (vuelve a ValidateDspaceTarget)
+                └─ termination → END        └─ rechaza → END
+
+Los routers de errores salen del registro de perfiles (`make_error_router`) y las
+revisiones (`ErrorReview`, `ApproveImport`) eligen su destino con `Command(goto)`
+según la intención de la opción (D21), así que no tienen aristas de salida.
 """
 
 from langgraph.graph import END, START, StateGraph
@@ -29,7 +33,8 @@ from langgraph.graph import END, START, StateGraph
 from core.errors.escalation import error_destinations, make_error_router
 from core.state import State
 from core.nodes.target_crosswalk_agent import generate_sedici_target_crosswalk_config
-from core.nodes.dspace_target_node import review_dspace_target, validate_dspace_target
+from core.errors.review import ErrorReview
+from core.nodes.dspace_target_node import CHANGE_COLLECTION, validate_dspace_target
 from core.nodes.import_node import approve_import, dry_run_import
 from core.nodes.pipeline_nodes import (
     generate_saf_to_import,
@@ -37,31 +42,6 @@ from core.nodes.pipeline_nodes import (
     map_to_sedici_format,
     metadata_corrections,
 )
-
-
-def route_dspace_check(next_node: str):
-    """
-    Router de ValidateDspaceTarget y DryRunImport.
-
-    Una finalización corta a END, un error del destino va al HITL de
-    DspaceTargetReview y, si no hay ninguno, se continúa a `next_node`.
-    """
-    def route(state: State) -> str:
-        if state.get("termination"):
-            return END
-        if state.get("dspace_target_error"):
-            return "DspaceTargetReview"
-        return next_node
-
-    return route
-
-
-def route_unless_terminated(next_node: str):
-    """Router de los HITL: una finalización (aborto) corta a END; si no, sigue a `next_node`."""
-    def route(state: State) -> str:
-        return END if state.get("termination") else next_node
-
-    return route
 
 
 async def build_export_subgraph(checkpointer=None):
@@ -83,10 +63,12 @@ async def build_export_subgraph(checkpointer=None):
     graph.add_node("MetadataCorrections",        metadata_corrections)
     graph.add_node("GenerateSafToImport",        generate_saf_to_import)
     graph.add_node("ValidateDspaceTarget",       validate_dspace_target)
-    graph.add_node("DspaceTargetReview",         review_dspace_target)
     graph.add_node("DryRunImport",               dry_run_import)
-    graph.add_node("ApproveImport",              approve_import)
+    graph.add_node("ApproveImport",              approve_import, destinations=approve_import.destinations())
     graph.add_node("ImportToDspace",             import_to_dspace)
+    for node in ("ValidateDspaceTarget", "DryRunImport"):
+        review = ErrorReview(node, options=[CHANGE_COLLECTION])
+        graph.add_node(review.node_name, review, destinations=review.destinations())
 
     graph.add_edge(START,                        "GenerateSediciTargetConfig")
     graph.add_edge("GenerateSediciTargetConfig", "MapToSediciFormat")
@@ -101,23 +83,13 @@ async def build_export_subgraph(checkpointer=None):
 
     graph.add_conditional_edges(
         "ValidateDspaceTarget",
-        route_dspace_check("DryRunImport"),
-        ["DryRunImport", "DspaceTargetReview", END],
-    )
-    graph.add_conditional_edges(
-        "DspaceTargetReview",
-        route_unless_terminated("ValidateDspaceTarget"),
-        ["ValidateDspaceTarget", END],
+        make_error_router("ValidateDspaceTarget", "DryRunImport"),
+        error_destinations("ValidateDspaceTarget", "DryRunImport"),
     )
     graph.add_conditional_edges(
         "DryRunImport",
-        route_dspace_check("ApproveImport"),
-        ["ApproveImport", "DspaceTargetReview", END],
-    )
-    graph.add_conditional_edges(
-        "ApproveImport",
-        route_unless_terminated("ImportToDspace"),
-        ["ImportToDspace", END],
+        make_error_router("DryRunImport", "ApproveImport"),
+        error_destinations("DryRunImport", "ApproveImport"),
     )
     graph.add_edge("ImportToDspace",             END)
 

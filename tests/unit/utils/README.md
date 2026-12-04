@@ -46,7 +46,7 @@ Evalúa `core/utils/hitl.py`, el formato común de todas las pausas para revisi�
 - **Payload autodescriptivo:** la pregunta (`HitlRequest`) es JSON-serializable y trae el JSON Schema de los campos de cada opción.
 - **Validación de la respuesta:** se rechazan las respuestas fuera de esquema (opción inexistente, campos faltantes, inválidos o fuera de la lista blanca).
 - **Nueva pregunta con feedback:** `ask_human` vuelve a pausar con el motivo del rechazo en lugar de romper el grafo (H8).
-- **HITL del pipeline:** `DspaceTargetReview` y `ApproveImport` cumplen el contrato, y el UUID de la colección se normaliza.
+- **HITL del pipeline:** `ErrorReview[ValidateDspaceTarget]` y `ApproveImport` cumplen el contrato, las opciones de un error salen del catálogo, `ApproveImport` muestra la evidencia del dry-run y el UUID de la colección se normaliza.
 
 ---
 

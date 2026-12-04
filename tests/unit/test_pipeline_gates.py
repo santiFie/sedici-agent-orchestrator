@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command
 
 import core.graph as graph_module
 import core.subgraphs.crosswalk_dedup as crosswalk_dedup_module
@@ -110,12 +111,19 @@ async def test_crosswalk_dedup_stops_after_unresolved_dedup_error(monkeypatch, t
 
     monkeypatch.setattr(crosswalk_dedup_module, "dedup_recovery_node", failed_recovery)
 
-    # El operador no resuelve el error (por ejemplo, aborta)
-    def unresolved_review(state: dict) -> dict:
-        calls.append("DedupHumanReview")
-        return {}
+    # El operador no resuelve el error: la revisión termina el subgrafo sin tocar el estado
+    class UnresolvedReview:
+        def __init__(self, node, **_):
+            self.node_name = f"ErrorReview[{node}]"
 
-    monkeypatch.setattr(crosswalk_dedup_module, "dedup_human_review", unresolved_review)
+        def destinations(self):
+            return (END,)
+
+        def __call__(self, state: dict) -> Command:
+            calls.append(self.node_name)
+            return Command(goto=END)
+
+    monkeypatch.setattr(crosswalk_dedup_module, "ErrorReview", UnresolvedReview)
 
     # Deduplicate real, con el cliente HTTP caído
     client = MagicMock()
@@ -137,7 +145,7 @@ async def test_crosswalk_dedup_stops_after_unresolved_dedup_error(monkeypatch, t
 
     assert calls == [
         "GenerateSourceCrosswalkConfig", "MapSourceToGeneric", "MapSediciToGeneric",
-        "PreDedupSanitizer", "DedupRecoveryNode", "DedupHumanReview",
+        "PreDedupSanitizer", "DedupRecoveryNode", "ErrorReview[Deduplicate]",
     ]
     assert client.detect_duplicates.call_count == 1
     assert "deduplicador no disponible" in result["node_errors"]["Deduplicate"].message

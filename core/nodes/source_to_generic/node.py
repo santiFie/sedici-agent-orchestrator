@@ -26,7 +26,7 @@ import json
 import logging
 import os
 import re
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_core.tools import tool, BaseTool
@@ -36,7 +36,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from core.utils.config import config
 from core.utils.get_local_model import FallbackLLM
-from core.utils.hitl import CodeBlock, HitlOption, HitlRequest, TableBlock, ask_human
+from core.errors.intent import CONTINUE, Intent
+from core.errors.profiles import get_profile, resolve_intent
+from core.errors.review import FunctionOption, HumanReview, OptionHandler
+from core.utils.hitl import CodeBlock, HitlOption, HitlRequest, TableBlock
 from core.utils.prompt_loader import load_agent_prompt
 from core.nodes.crosswalk_base.models import CrosswalkColumnMapping
 from core.errors.report import build_error, report
@@ -546,45 +549,85 @@ class RegexFields(BaseModel):
         return value
 
 
-@traceable(name="SeparatorRegexReview", run_type="chain")
-def review_separator_regex(state: dict[str, Any]) -> dict[str, Any]:
+class SeparatorSample(BaseModel):
+    """Un valor de muestra y cómo lo separa el regex propuesto."""
+
+    original: str
+    tokens: list[str]
+
+
+class SeparatorReview(BaseModel):
+    """Tema de SeparatorRegexReview: el regex que propuso el agente y sus muestras (D26)."""
+
+    proposed_regex: str
+    column: str
+    samples: list[SeparatorSample] = Field(default_factory=list)
+
+
+def _choose_regex(option_id: str):
+    """`apply` de una opción de SeparatorRegexReview: fija el separador final en el borrador."""
+    def apply(review: SeparatorReview, values: dict[str, Any], state: Mapping[str, Any]) -> dict[str, Any]:
+        draft = state["source_crosswalk_draft"]
+        final_regex = {"accept": review.proposed_regex, "edit": values.get("regex")}.get(option_id)
+        if final_regex:
+            separator_info = {"type": "regex", "value": final_regex}
+            print(f"[Fase 2b] Regex final tras HITL: {final_regex!r}")
+            save_custom_regex(final_regex)
+        else:
+            separator_info = {"type": "literal", "value": "||"}
+            print("[Fase 2b] Humano rechazó el regex; usando fallback '||'")
+        settings = build_separator_settings(separator_info, draft["settings"]["file_delimiter"])
+        return {"source_crosswalk_draft": {**draft, "settings": settings, "separator_review": None}}
+
+    return apply
+
+
+class SeparatorRegexReview(HumanReview[SeparatorReview]):
     """
     HITL: el operador valida el regex del separador que propuso el agente.
 
     La propuesta se lee del borrador guardado en el estado, así que la que se
     aplica es siempre la que vio el operador. Respuestas aceptadas en
-    `Command(resume=...)` (contrato de core/utils/hitl.py):
+    `Command(resume=...)` (contrato de core/utils/hitl.py), todas con intención
+    CONTINUE → FinalizeSourceCrosswalkConfig:
       - {"option_id": "accept"}: se usa el regex propuesto.
       - {"option_id": "edit", "values": {"regex": "<regex>"}}: se usa el regex del operador.
       - {"option_id": "reject"}: se usa el separador literal '||'.
 
     Un regex aceptado o editado se guarda en la base global de regex conocidos.
     """
-    draft = state["source_crosswalk_draft"]
-    review = draft["separator_review"] 
-    print("[HITL] Pausando para validación humana del regex...")
-    response = ask_human(build_regex_review_request(review))
 
-    if response.option_id == "accept":
-        final_regex: Optional[str] = review["proposed_regex"]
-    elif response.option_id == "edit":
-        final_regex = response.values["regex"]
-    else:
-        final_regex = None
+    def __init__(self) -> None:
+        super().__init__("SeparatorRegexReview")
+        self._handlers: list[OptionHandler[SeparatorReview]] = [
+            FunctionOption(HitlOption(id="accept", label="Usar el regex propuesto", intent="primary"), _choose_regex("accept")),
+            FunctionOption(HitlOption(id="edit", label="Usar otro regex", fields=RegexFields), _choose_regex("edit")),
+            FunctionOption(HitlOption(id="reject", label="Usar el separador literal '||'"), _choose_regex("reject")),
+        ]
 
-    if final_regex:
-        separator_info = {"type": "regex", "value": final_regex}
-        print(f"[Fase 2b] Regex final tras HITL: {final_regex!r}")
-        save_custom_regex(final_regex)
-    else:
-        separator_info = {"type": "literal", "value": "||"}
-        print("[Fase 2b] Humano rechazó el regex; usando fallback '||'")
+    def subject(self, state: Mapping[str, Any]) -> SeparatorReview:
+        return SeparatorReview.model_validate(state["source_crosswalk_draft"]["separator_review"])
 
-    settings = build_separator_settings(separator_info, draft["settings"]["file_delimiter"])
-    return {"source_crosswalk_draft": {**draft, "settings": settings, "separator_review": None}}
+    def request(self, subject: SeparatorReview, state: Mapping[str, Any], options: list[HitlOption]) -> HitlRequest:
+        return build_regex_review_request(subject, options)
+
+    def handlers(self, subject: SeparatorReview, state: Mapping[str, Any]) -> list[OptionHandler[SeparatorReview]]:
+        return self._handlers
+
+    def intent(self, option_id: str, subject: SeparatorReview) -> Intent:
+        return CONTINUE
+
+    def resolve(self, intent: Intent, state: Mapping[str, Any]) -> str:
+        return resolve_intent(self.node_name, intent)
+
+    def destinations(self) -> tuple[str, ...]:
+        return (get_profile(self.node_name).continue_to,)
 
 
-def build_regex_review_request(review: dict[str, Any]) -> HitlRequest:
+review_separator_regex = SeparatorRegexReview()
+
+
+def build_regex_review_request(review: SeparatorReview, options: list[HitlOption]) -> HitlRequest:
     """Arma la pregunta de SeparatorRegexReview a partir de la propuesta guardada."""
     return HitlRequest(
         kind="validate_regex",
@@ -592,22 +635,18 @@ def build_regex_review_request(review: dict[str, Any]) -> HitlRequest:
         title="Validar el separador de valores múltiples",
         summary=(
             f"El agente propuso un regex desconocido para separar los valores de la columna "
-            f"'{review['column']}'. Revisá cómo separa las muestras."
+            f"'{review.column}'. Revisá cómo separa las muestras."
         ),
         severity="warning",
         evidence=[
-            CodeBlock(title="Regex propuesto", code=review["proposed_regex"], language="regex"),
+            CodeBlock(title="Regex propuesto", code=review.proposed_regex, language="regex"),
             TableBlock(
                 title="Muestras separadas con el regex",
                 columns=["Valor original", "Valores separados"],
-                rows=[[sample["original"], " | ".join(sample["tokens"])] for sample in review["samples"]],
+                rows=[[sample.original, " | ".join(sample.tokens)] for sample in review.samples],
             ),
         ],
-        options=[
-            HitlOption(id="accept", label="Usar el regex propuesto", intent="primary"),
-            HitlOption(id="edit", label="Usar otro regex", fields=RegexFields),
-            HitlOption(id="reject", label="Usar el separador literal '||'"),
-        ],
+        options=options,
     )
 
 

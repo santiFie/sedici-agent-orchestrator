@@ -11,7 +11,7 @@ Encapsula los pasos 1 a 4 del pipeline:
   Paso 3a — PreDedupSanitizer             (sanitización sobre genéricos enriquecidos)
   Paso 3b — Deduplicate                   (detección de duplicados sobre genéricos enriquecidos)
   Paso 3c — DedupRecoveryNode             (recuperación reactiva de errores de deduplicación)
-  Paso 3d — DedupHumanReview              (HITL, si la recuperación no resolvió el error)
+  Paso 3d — ErrorReview[Deduplicate]      (HITL, si la recuperación no resolvió el error)
   Paso 4  — MetadataReconciliation        (filtrado y join con metadatos originales)
 
 Topología:
@@ -21,7 +21,7 @@ Topología:
 
   Regex desconocido:   GenerateSourceCrosswalkConfig → SeparatorRegexReview → FinalizeSourceCrosswalkConfig → MapSourceToGeneric
   Error de dedup:      Deduplicate → DedupRecoveryNode ─reparado→ Deduplicate
-                                            └─ no reparado → DedupHumanReview ─accept / CSV manual→ Deduplicate · abort→ END
+                                            └─ no reparado → ErrorReview[Deduplicate] ─accept / CSV manual→ Deduplicate · abort→ END
 
 Los HITL van en nodos propios: el LLM corre antes y su resultado queda en el
 checkpoint, así que al reanudar no se vuelve a ejecutar (H3).
@@ -49,7 +49,9 @@ from core.nodes.pipeline_nodes import (
     metadata_reconciliation,
 )
 from core.nodes.sanitizer_node import pre_dedup_sanitizer
-from core.agent.dedup_recovery.agent import dedup_human_review, dedup_recovery_node
+from core.agent.dedup_recovery.agent import DEDUP_REVIEW_OPTIONS, dedup_recovery_node, dedup_recovery_presenter
+from core.errors.profiles import review_node_name
+from core.errors.review import ErrorReview
 from core.subgraphs.enrichment import build_enrichment_subgraph
 
 
@@ -90,19 +92,7 @@ def route_post_recovery_attempt(state: State) -> str:
     """
     if not state.get("node_errors", {}).get("Deduplicate"):
         return "Deduplicate"
-    return "DedupHumanReview"
-
-
-def route_post_recovery(state: State) -> str:
-    """
-    Evalúa la decisión del operador en DedupHumanReview.
-    Si la anomalía fue subsanada, reintenta Deduplicate; caso contrario, finaliza.
-    """
-    if state.get("termination"):
-        return END
-    if not state.get("node_errors", {}).get("Deduplicate"):
-        return "Deduplicate"
-    return END
+    return review_node_name("Deduplicate")
 
 
 @traceable(name="BypassSourceCrosswalk", run_type="chain")
@@ -126,7 +116,8 @@ async def build_crosswalk_dedup_subgraph():
     graph = StateGraph(State)
 
     graph.add_node("GenerateSourceCrosswalkConfig", generate_source_crosswalk_config)
-    graph.add_node("SeparatorRegexReview",          review_separator_regex)
+    graph.add_node("SeparatorRegexReview",          review_separator_regex,
+                   destinations=review_separator_regex.destinations())
     graph.add_node("FinalizeSourceCrosswalkConfig", finalize_source_crosswalk_config)
     graph.add_node("MapSourceToGeneric",            map_source_to_generic)
     graph.add_node("BypassSourceCrosswalk",         bypass_source_crosswalk)
@@ -135,7 +126,10 @@ async def build_crosswalk_dedup_subgraph():
     graph.add_node("PreDedupSanitizer",             pre_dedup_sanitizer)
     graph.add_node("Deduplicate",                   deduplicate)
     graph.add_node("DedupRecoveryNode",             dedup_recovery_node)
-    graph.add_node("DedupHumanReview",              dedup_human_review)
+    dedup_review = ErrorReview(
+        "Deduplicate", options=DEDUP_REVIEW_OPTIONS, presenters={"dedup_recovery": dedup_recovery_presenter},
+    )
+    graph.add_node(dedup_review.node_name, dedup_review, destinations=dedup_review.destinations())
     graph.add_node("MetadataReconciliation",        metadata_reconciliation)
 
     # Rutas Condicionales para el flujo de la fuente
@@ -150,7 +144,6 @@ async def build_crosswalk_dedup_subgraph():
         "MapSourceToGeneric": "MapSourceToGeneric",
         END: END,
     })
-    graph.add_edge("SeparatorRegexReview",          "FinalizeSourceCrosswalkConfig")
     graph.add_conditional_edges(
         "FinalizeSourceCrosswalkConfig",
         make_error_router("FinalizeSourceCrosswalkConfig", "MapSourceToGeneric"),
@@ -188,23 +181,14 @@ async def build_crosswalk_dedup_subgraph():
         },
     )
 
-    # Borde condicional post-recuperación (reintento o revisión humana, en un nodo aparte: H3)
+    # Borde condicional post-recuperación (reintento o revisión humana, en un nodo aparte: H3).
+    # La revisión elige su destino con Command(goto) según la opción (D21): no tiene aristas de salida.
     graph.add_conditional_edges(
         "DedupRecoveryNode",
         route_post_recovery_attempt,
         {
-            "Deduplicate":      "Deduplicate",
-            "DedupHumanReview": "DedupHumanReview",
-        },
-    )
-
-    # Borde condicional post-revisión humana (reintento o abortar)
-    graph.add_conditional_edges(
-        "DedupHumanReview",
-        route_post_recovery,
-        {
-            "Deduplicate": "Deduplicate",
-            END:           END,
+            "Deduplicate":                    "Deduplicate",
+            review_node_name("Deduplicate"):  review_node_name("Deduplicate"),
         },
     )
 

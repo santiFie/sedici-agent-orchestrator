@@ -9,34 +9,39 @@ Decide autónomamente si aplicar la corrección (alta certeza y no ambigüedad)
 o derivar al operador, en dos nodos separados a propósito:
 
   DedupRecoveryNode ──reparado──→ Deduplicate
-        └── no reparado → DedupHumanReview (HITL) ──accept / CSV manual──→ Deduplicate
+        └── no reparado → ErrorReview[Deduplicate] (HITL) ──accept / CSV manual──→ Deduplicate
                                   └── abort → END
 
 Al reanudar un `interrupt()`, LangGraph re-ejecuta el nodo entero. Si el LLM y
 la autorreparación estuvieran en el mismo nodo que el `interrupt()`, cada
 reanudación pediría otra decisión al LLM: el operador podría terminar aplicando
 una propuesta que no vio, o su respuesta podría descartarse (H3). Por eso la
-decisión queda guardada en el estado y DedupHumanReview solo la lee.
+decisión queda guardada en el `context` del error (`recovery_decision`, D6) y
+ErrorReview[Deduplicate] solo la lee. Este módulo aporta las dos opciones propias
+de dedup (`accept_proposal`, `provide_manual_csv`) y el presentador de la evidencia.
 """
 
 from __future__ import annotations
 
 import logging
 import os
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langsmith import traceable
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from core.agent.dedup_recovery.handlers import (
-    ActionHandlerRegistry,
+    AcceptProposalHandler,
+    ProvideManualCsvHandler,
     RecoveryContext,
     persist_success_episode,
 )
 from core.agent.dedup_recovery.models import RecoveryDecision
 from core.agent.dedup_recovery.transaction import CsvTransaction
-from core.errors.report import clear_error
+from core.errors.contract import ErrorCategory, ErrorContract
+from core.errors.report import clear_error, escalate
+from core.errors.review import FunctionOption, OptionHandler, key_value_presenter
 from core.memory.episodic_memory.models import EpisodeQueryResult
 from core.memory.episodic_memory.retriever import (
     extract_error_context,
@@ -52,7 +57,6 @@ from core.utils.hitl import (
     KeyValueBlock,
     TableBlock,
     TextBlock,
-    ask_human,
 )
 from core.utils.prompt_loader import load_agent_prompt
 
@@ -147,7 +151,7 @@ def dedup_recovery_node(state: dict) -> dict[str, Any]:
       3. Si cumple criterios de autorreparación (is_auto_repairable), ejecuta la
          estrategia atómicamente bajo CsvTransaction y valida la integridad.
       4. Si no es autorreparable o la validación falla, guarda la decisión y los
-         errores de la autorreparación en el estado para DedupHumanReview.
+         errores de la autorreparación en el context del error para ErrorReview[Deduplicate].
 
     No llama a `interrupt()`: el LLM corre una sola vez y su decisión queda en el
     checkpoint (H3).
@@ -206,8 +210,6 @@ def dedup_recovery_node(state: dict) -> dict[str, Any]:
                     "dedup_retry_count": retry_count + 1,
                     "applied_corrections": new_corrections,
                     "dedup_error": None,
-                    "dedup_recovery_diagnosis": decision.model_dump(),
-                    "dedup_auto_repair_errors": [],
                 }
 
             tx.rollback()
@@ -220,12 +222,15 @@ def dedup_recovery_node(state: dict) -> dict[str, Any]:
                 repair_errors.append(result.error_message or f"La estrategia terminó con estado '{result.status}'.")
             repair_errors.extend(validation.errors)
 
-    # Opción B: El agente solicita supervisión humana o hubo un fallo en autorreparación
-    logger.info("[DedupRecoveryNode] Se deriva a revisión humana (DedupHumanReview).")
-    return {
-        "dedup_recovery_diagnosis": decision.model_dump(),
-        "dedup_auto_repair_errors": repair_errors,
-    }
+    # Opción B: El agente solicita supervisión humana o hubo un fallo en autorreparación.
+    # La decisión y los errores de la autorreparación se suman al context del error (D6, regla 3).
+    logger.info("[DedupRecoveryNode] Se deriva a revisión humana (ErrorReview[Deduplicate]).")
+    err = escalate(
+        state["node_errors"]["Deduplicate"], ErrorCategory.HUMAN_RECOVERABLE,
+        by="DedupRecoveryNode", reason="agent_failed",
+        recovery_decision=decision.model_dump(mode="json"), auto_repair_errors=repair_errors,
+    )
+    return {"node_errors": {"Deduplicate": err}}
 
 
 class ManualCsvFields(BaseModel):
@@ -243,39 +248,60 @@ class ManualCsvFields(BaseModel):
         return value
 
 
-@traceable(name="DedupHumanReview", run_type="chain")
-def dedup_human_review(state: dict) -> dict[str, Any]:
-    """
-    HITL: el operador decide qué hacer con la propuesta de DedupRecoveryNode.
+# ---------------------------------------------------------------------------
+# Revisión humana: opciones y presentador de ErrorReview[Deduplicate]
+# ---------------------------------------------------------------------------
 
-    La propuesta se lee del estado (`dedup_recovery_diagnosis`), así que la que
-    se aplica es siempre la que vio el operador. Respuestas aceptadas en
-    `Command(resume=...)` (contrato de core/utils/hitl.py):
-      - {"option_id": "accept_proposal"}: se aplica la propuesta del agente.
-      - {"option_id": "provide_manual_csv", "values": {"csv_path": "<ruta>"}}: se usa un CSV corregido a mano.
-      - {"option_id": "abort"}: se cancela el lote.
-    """
-    decision = RecoveryDecision.model_validate(state["dedup_recovery_diagnosis"])
-    error_msg = _dedup_error_message(state)
+def _decision(err: ErrorContract) -> Optional[RecoveryDecision]:
+    """Decisión del agente guardada en el `context` del error, si la hay."""
+    raw = err.context.get("recovery_decision")
+    return RecoveryDecision.model_validate(raw) if raw else None
 
-    logger.info("[DedupHumanReview] Pausando ejecución para revisión humana...")
-    response = ask_human(build_dedup_review_request(state, decision, error_msg))
 
-    context = RecoveryContext(
-        state=state,
-        decision=decision,
-        error_msg=error_msg,
+def _recovery_context(err: ErrorContract, state: Mapping[str, Any]) -> RecoveryContext:
+    return RecoveryContext(
+        state=dict(state),
+        decision=_decision(err),
+        error_msg=err.context.get("detail") or err.message,
         source_name=state.get("source_name", "unknown"),
         csv_path=state.get("generic_source_csv_path", ""),
         retry_count=state.get("dedup_retry_count", 0),
     )
-    return ActionHandlerRegistry.get(response.option_id).handle(response.values, context)
 
 
-def build_dedup_review_request(state: dict, decision: RecoveryDecision, error_msg: str) -> HitlRequest:
-    """Arma la pregunta de DedupHumanReview a partir de la decisión guardada."""
+def _has_proposal(err: ErrorContract, state: Mapping[str, Any]) -> bool:
+    """Sin estrategia de corrección (manual_review), no hay propuesta para aplicar."""
+    decision = _decision(err)
+    return decision is not None and decision.strategy != "manual_review"
+
+
+def _has_decision(err: ErrorContract, state: Mapping[str, Any]) -> bool:
+    return _decision(err) is not None
+
+
+DEDUP_REVIEW_OPTIONS: list[OptionHandler[ErrorContract]] = [
+    FunctionOption(
+        HitlOption(id="accept_proposal", label="Aplicar la propuesta del agente", intent="primary"),
+        lambda err, values, state: AcceptProposalHandler().handle(values, _recovery_context(err, state)),
+        available=_has_proposal,
+    ),
+    FunctionOption(
+        HitlOption(id="provide_manual_csv", label="Usar un CSV corregido manualmente", fields=ManualCsvFields),
+        lambda err, values, state: ProvideManualCsvHandler().handle(values, _recovery_context(err, state)),
+        available=_has_decision,
+    ),
+]
+"""Opciones propias de dedup para `ErrorReview[Deduplicate]` (`retry_later` y `abort` son genéricas)."""
+
+
+def dedup_recovery_presenter(err: ErrorContract, state: Mapping[str, Any]) -> list[EvidenceBlock]:
+    """Evidencia de un error de dedup: el texto del servicio, el diagnóstico y la propuesta del agente."""
+    decision = _decision(err)
+    if decision is None:
+        return key_value_presenter(err, state)
+
     evidence: list[EvidenceBlock] = [
-        CodeBlock(title="Error del deduplicador", code=error_msg),
+        CodeBlock(title="Error del deduplicador", code=err.context.get("detail") or err.message),
         TextBlock(title="Diagnóstico del agente", text=decision.diagnosis),
         KeyValueBlock(
             title="Propuesta del agente",
@@ -301,30 +327,10 @@ def build_dedup_review_request(state: dict, decision: RecoveryDecision, error_ms
             language="regex",
         ))
 
-    repair_errors = state.get("dedup_auto_repair_errors") or []
+    repair_errors = err.context.get("auto_repair_errors") or []
     if repair_errors:
         evidence.append(TextBlock(
             title="La autorreparación falló",
             text="\n".join(f"- {error}" for error in repair_errors),
         ))
-
-    options = [
-        HitlOption(
-            id="provide_manual_csv",
-            label="Usar un CSV corregido manualmente",
-            fields=ManualCsvFields,
-        ),
-        HitlOption(id="abort", label="Cancelar la importación del lote", intent="destructive"),
-    ]
-    if decision.strategy != "manual_review":  # sin estrategia, no hay propuesta para aplicar
-        options.insert(0, HitlOption(id="accept_proposal", label="Aplicar la propuesta del agente", intent="primary"))
-
-    return HitlRequest(
-        kind="dedup_error_review",
-        node="DedupHumanReview",
-        title="Revisar el error de deduplicación",
-        summary=f"El deduplicador falló para la fuente '{state.get('source_name', 'unknown')}' y el agente no pudo resolverlo solo.",
-        severity="error",
-        evidence=evidence,
-        options=options,
-    )
+    return evidence

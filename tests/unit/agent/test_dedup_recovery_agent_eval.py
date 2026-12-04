@@ -7,9 +7,9 @@ Verifica:
   3. Plomería e interfaces de invocación con el modelo estructurado.
   4. Lógica de orquestación del nodo LangGraph (dedup_recovery_node):
      - Flujo de autorreparación exitosa (commit transaccional, actualización de estado).
-     - Flujo de rollback ante fallo de validación y derivación a DedupHumanReview.
-     - Derivación directa a DedupHumanReview para decisiones no autorreparables o ambiguas.
-     - Ninguno de los dos casos llama a interrupt(): eso queda en DedupHumanReview (H3).
+     - Flujo de rollback ante fallo de validación y derivación a ErrorReview[Deduplicate].
+     - Derivación directa a ErrorReview[Deduplicate] para decisiones no autorreparables o ambiguas.
+     - Ninguno de los dos casos llama a interrupt(): eso queda en ErrorReview[Deduplicate] (H3).
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 import pytest
 
+from core.errors.contract import ErrorCategory
 from core.errors.report import build_error
 
 from core.agent.dedup_recovery.agent import (
@@ -244,7 +245,6 @@ def test_dedup_recovery_node_auto_repair_success(
     assert correction_dict in result["applied_corrections"]
     assert result["node_errors"] == {"Deduplicate": None}  # clear_error: el reducer lo borra
     assert result["dedup_error"] is None
-    assert result["dedup_recovery_diagnosis"]["strategy"] == "value_mapping"
 
 
 @patch("core.agent.dedup_recovery.agent.CsvTransaction")
@@ -258,8 +258,8 @@ def test_dedup_recovery_node_auto_repair_rollback_on_invalid_validation(
     """
     Verifica que si la autorreparación produce un CSV corrupto o inválido:
       - Se ejecuta rollback de la transacción.
-      - Se guardan la decisión y los errores de validación para DedupHumanReview.
-      - El error de deduplicación sigue pendiente.
+      - La decisión y los errores de validación se suman al context del error (D6).
+      - El error sigue abierto, escalado a human_recoverable para ErrorReview[Deduplicate].
     """
     mock_retrieve.return_value = []
     decision = RecoveryDecision(
@@ -294,10 +294,12 @@ def test_dedup_recovery_node_auto_repair_rollback_on_invalid_validation(
 
     mock_tx_instance.rollback.assert_called_once()
     mock_tx_instance.commit.assert_not_called()
-    assert result == {
-        "dedup_recovery_diagnosis": decision.model_dump(),
-        "dedup_auto_repair_errors": ["Columnas perdidas"],
-    }
+    err = result["node_errors"]["Deduplicate"]
+    assert err.category is ErrorCategory.HUMAN_RECOVERABLE
+    assert err.escalations[-1].reason == "agent_failed"
+    assert err.context["recovery_decision"] == decision.model_dump(mode="json")
+    assert err.context["auto_repair_errors"] == ["Columnas perdidas"]
+    assert err.context["detail"] == "Error en fecha"  # el texto original se conserva (regla 3)
 
 
 @patch("core.agent.dedup_recovery.agent.CsvTransaction")
@@ -311,7 +313,7 @@ def test_dedup_recovery_node_non_autorepairable_defers_to_human_review(
     """
     Verifica que ante una decisión ambigua o manual_review:
       - NO intente autorreparar ni abrir transacciones sobre el CSV.
-      - Guarde la decisión en el estado para DedupHumanReview, sin errores de autorreparación.
+      - Sume la decisión al context del error, sin errores de autorreparación.
     """
     mock_retrieve.return_value = []
     decision = RecoveryDecision(
@@ -334,7 +336,6 @@ def test_dedup_recovery_node_non_autorepairable_defers_to_human_review(
     res = dedup_recovery_node(state)
 
     mock_tx_cls.assert_not_called()
-    assert res == {
-        "dedup_recovery_diagnosis": decision.model_dump(),
-        "dedup_auto_repair_errors": [],
-    }
+    err = res["node_errors"]["Deduplicate"]
+    assert err.context["recovery_decision"]["strategy"] == "manual_review"
+    assert "auto_repair_errors" not in err.context

@@ -4,8 +4,11 @@ Tests unitarios del flujo de importación a DSpace (hallazgo H2).
 H2: ImportToDspace fallaba en silencio (seis `return {}` sin registrar el error)
 y el pipeline terminaba como si hubiera importado. El flujo nuevo es:
 
-  ValidateDspaceTarget ⇄ DspaceTargetReview (HITL) → DryRunImport
+  ValidateDspaceTarget ⇄ ErrorReview[ValidateDspaceTarget] (HITL) → DryRunImport
     → ApproveImport (HITL) → ImportToDspace
+
+Desde H4 los errores del destino son `ErrorContract` (D5) y cada nodo tiene su
+`ErrorReview`; las dos revisiones vuelven a ValidateDspaceTarget (D21).
 
 Los tests compilan el ExportSubgraph real con un checkpointer en memoria y
 reemplazan los nodos previos al SAF por stubs. DSpace se sustituye por un fake
@@ -152,9 +155,9 @@ def _interrupt(result) -> Optional[dict]:
     return interrupts[0].value if interrupts else None
 
 
-def _error_kind(payload: dict) -> str:
-    """Tipo de error que DspaceTargetReview muestra en su evidencia."""
-    return payload["evidence"][0]["items"]["Tipo de error"]
+def _error_code(payload: dict) -> str:
+    """Code del error que el ErrorReview muestra en su evidencia."""
+    return payload["evidence"][0]["items"]["Code"]
 
 
 # ---------------------------------------------------------------------------
@@ -212,8 +215,9 @@ async def test_invalid_credentials_are_reread_from_env_on_retry(export_flow, fak
 
     result = await export_flow(base_state)
     payload = _interrupt(result)
-    assert payload["kind"] == "dspace_target_review"
-    assert _error_kind(payload) == "auth"
+    assert (payload["kind"], payload["node"]) == ("error_review", "ErrorReview[ValidateDspaceTarget]")
+    assert _error_code(payload) == "DSPACE_AUTH_REJECTED"
+    assert [o["id"] for o in payload["options"]] == ["retry", "abort"]
 
     _write_env(env_file, GOOD_PASSWORD)
     result = await export_flow(Command(resume={"option_id": "retry"}))
@@ -226,14 +230,14 @@ async def test_invalid_credentials_are_reread_from_env_on_retry(export_flow, fak
 @pytest.mark.parametrize(
     ("initial_collection", "expected_error"),
     [
-        ("123456789/5", "invalid_collection"),                          # handle: solo se aceptan UUID
-        ("11111111-2222-3333-4444-555555555555", "collection_not_found"),
+        ("123456789/5", "DSPACE_COLLECTION_INVALID"),                   # handle: solo se aceptan UUID
+        ("11111111-2222-3333-4444-555555555555", "DSPACE_COLLECTION_NOT_FOUND"),
     ],
 )
 async def test_operator_provides_new_collection(export_flow, fake_dspace, base_state, initial_collection, expected_error):
     """Colección inválida o inexistente → pausa → el operador da otro UUID y ese es el que se valida e importa."""
     result = await export_flow({**base_state, "dspace_collection": initial_collection})
-    assert _error_kind(_interrupt(result)) == expected_error
+    assert _error_code(_interrupt(result)) == expected_error
 
     result = await export_flow(Command(resume={"option_id": "change_collection", "values": {"collection": OTHER_COLLECTION}}))
 
@@ -251,7 +255,7 @@ async def test_invalid_review_response_asks_again(export_flow, fake_dspace, base
     result = await export_flow(Command(resume={"option_id": "change_collection"}))  # falta el UUID
     payload = _interrupt(result)
 
-    assert payload["kind"] == "dspace_target_review"
+    assert payload["kind"] == "error_review"
     assert "feedback" in payload
     assert fake_dspace.runs == []
 
@@ -259,15 +263,26 @@ async def test_invalid_review_response_asks_again(export_flow, fake_dspace, base
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [401, 403])
 async def test_dry_run_auth_error_returns_to_target_review(export_flow, fake_dspace, base_state, status):
-    """Un 40X de autenticación en el dry-run informa el error y vuelve al HITL de credenciales."""
+    """
+    Un 40X de autenticación en el dry-run abre ErrorReview[DryRunImport]; "retry" no
+    repite el dry-run sino que revalida desde ValidateDspaceTarget (D21).
+    """
     fake_dspace.dry_run = _http_error(status)
 
     result = await export_flow(base_state)
     payload = _interrupt(result)
 
-    assert payload["kind"] == "dspace_target_review"
-    assert _error_kind(payload) == "auth"
+    assert (payload["kind"], payload["node"]) == ("error_review", "ErrorReview[DryRunImport]")
+    assert _error_code(payload) == "DSPACE_AUTH_REJECTED"
     assert str(status) in payload["summary"]
+
+    fake_dspace.dry_run = _COMPLETED
+    fetched_before = len(fake_dspace.fetched)
+    result = await export_flow(Command(resume={"option_id": "retry"}))
+
+    assert len(fake_dspace.fetched) == fetched_before + 1  # pasó otra vez por ValidateDspaceTarget
+    assert _interrupt(result)["kind"] == "approve_import"
+    assert "DryRunImport" not in result.get("node_errors", {})
 
 
 # ---------------------------------------------------------------------------

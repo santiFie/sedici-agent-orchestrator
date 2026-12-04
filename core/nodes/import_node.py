@@ -6,11 +6,12 @@ Por eso todo lo que se puede reintentar va antes que ella:
 
   ValidateDspaceTarget → DryRunImport ──ok──→ ApproveImport ──aprueba──→ ImportToDspace
                               │   │                 └── rechaza → human_abort
-                              │   └── 401/403 → DspaceTargetReview (HITL de credenciales)
+                              │   └── 401/403 → ErrorReview[DryRunImport] → ValidateDspaceTarget
                               └── 50X → fatal DSPACE_UNAVAILABLE · FAILED/timeout → fatal DRY_RUN_FAILED
 
-Ningún nodo falla en silencio: cada resultado distinto de "completado" deja una
-finalización en `termination` o un `dspace_target_error` para el HITL.
+Ningún nodo falla en silencio: cada resultado distinto de "completado" deja un
+`ErrorContract`, abierto en `node_errors` (para su `ErrorReview`) o como causa
+de la finalización en `termination`.
 La importación definitiva nunca se reintenta de forma automática.
 """
 
@@ -18,9 +19,10 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 import requests
+from langgraph.graph import END
 from langsmith import traceable
 
 from core.clients.dspace_import_client import (
@@ -30,10 +32,15 @@ from core.clients.dspace_import_client import (
     read_dspace_credentials,
     run_import_process,
 )
-from core.errors.report import build_error, report
+from core.errors.context import sanitize_detail
+from core.errors.intent import CONTINUE, TERMINATE, Intent
+from core.errors.profiles import get_profile, resolve_intent
+from core.errors.report import build_error, clear_error, report
+from core.errors.review import FunctionOption, HumanReview, OptionHandler
 from core.nodes.dspace_target_node import dspace_unavailable, target_error
 from core.nodes.termination_node import build_termination
-from core.utils.hitl import HitlOption, HitlRequest, KeyValueBlock, ask_human
+from core.state import ImportApproval
+from core.utils.hitl import CodeBlock, HitlOption, HitlRequest, KeyValueBlock
 
 logger = logging.getLogger(__name__)
 
@@ -74,8 +81,8 @@ def dry_run_import(state: dict) -> dict[str, Any]:
     Ejecuta la importación con `-v` (solo validación, sin cambios en DSpace).
 
     Salida:
-      - Proceso COMPLETED → `dspace_target_error = None`.
-      - 401/403 → `dspace_target_error` de tipo "auth" (vuelve al HITL de credenciales).
+      - Proceso COMPLETED → borra su error y guarda el `ImportApproval` que verá ApproveImport.
+      - 401/403 → `DSPACE_AUTH_REJECTED` abierto (va a `ErrorReview[DryRunImport]`).
       - 50X o sin conexión → fatal `DSPACE_UNAVAILABLE` (decisión D6).
       - Proceso FAILED, timeout u otro rechazo → fatal `DRY_RUN_FAILED`.
     """
@@ -89,7 +96,7 @@ def dry_run_import(state: dict) -> dict[str, Any]:
         if kind == "auth":
             message = f"DSpace rechazó el dry-run por autenticación o permisos: {exc}"
             logger.warning("[DryRunImport] %s", message)
-            return {"dspace_target_error": target_error("auth", _DRY_RUN_NODE, message)}
+            return target_error("auth", _DRY_RUN_NODE, message, cfg.collection, exc)
         if kind == "unavailable":
             logger.error("[DryRunImport] DSpace no disponible: %s", exc)
             return dspace_unavailable(_DRY_RUN_NODE, exc, cfg.collection)
@@ -108,59 +115,104 @@ def dry_run_import(state: dict) -> dict[str, Any]:
         )
 
     logger.info("[DryRunImport] Dry-run completado sin errores (proceso %s).", run.process_id)
-    return {"dspace_target_error": None}
+    approval = ImportApproval(
+        collection=cfg.collection,
+        process_id=run.process_id,
+        item_count=_count_saf_items(cfg.saf_dir),
+        saf_path=cfg.saf_dir,
+        log_summary=sanitize_detail(run.detail or ""),
+    )
+    return {**clear_error(_DRY_RUN_NODE), "import_approval": approval}
+
+
+def _count_saf_items(saf_dir: str) -> int:
+    """Cantidad de ítems del paquete SAF (un subdirectorio por ítem)."""
+    return sum(1 for entry in os.scandir(saf_dir) if entry.is_dir())
 
 
 # ---------------------------------------------------------------------------
 # ApproveImport
 # ---------------------------------------------------------------------------
 
-@traceable(name="ApproveImport", run_type="chain")
-def approve_import(state: dict) -> dict[str, Any]:
-    """
-    HITL: el operador aprueba o rechaza la importación definitiva tras el dry-run.
+def _reject(approval: ImportApproval, values: dict[str, Any], state: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "termination": build_termination(
+            kind="human_abort",
+            code="IMPORT_REJECTED",
+            phase=_PHASE,
+            node=_APPROVE_NODE,
+            message="El operador rechazó la importación definitiva después del dry-run.",
+        ),
+    }
 
-    Respuestas aceptadas en `Command(resume=...)` (contrato de core/utils/hitl.py):
-      - {"option_id": "approve"}: se continúa a ImportToDspace.
-      - {"option_id": "reject"}:  finalización `human_abort`.
+
+class ApproveImportReview(HumanReview[ImportApproval]):
     """
-    logger.info("[ApproveImport] Pausando para aprobación de la importación definitiva...")
-    response = ask_human(build_approval_request(state))
-    if response.option_id == "reject":
-        return {
-            "termination": build_termination(
-                kind="human_abort",
-                code="IMPORT_REJECTED",
-                phase=_PHASE,
-                node=_APPROVE_NODE,
-                message="El operador rechazó la importación definitiva después del dry-run.",
+    HITL: el operador aprueba o rechaza la importación definitiva tras el dry-run (D26).
+
+    El tema es el `ImportApproval` que dejó DryRunImport, así que el operador ve
+    la evidencia del dry-run antes de la acción *pivot*. Respuestas aceptadas en
+    `Command(resume=...)` (contrato de core/utils/hitl.py):
+      - {"option_id": "approve"}: CONTINUE → ImportToDspace.
+      - {"option_id": "reject"}:  TERMINATE con finalización `human_abort`.
+    """
+
+    _INTENTS: dict[str, Intent] = {"approve": CONTINUE, "reject": TERMINATE}
+
+    def __init__(self) -> None:
+        super().__init__(_APPROVE_NODE)
+        self._handlers: list[OptionHandler[ImportApproval]] = [
+            FunctionOption(
+                HitlOption(id="approve", label="Importar definitivamente a DSpace", intent="primary"),
+                lambda approval, values, state: {},
             ),
-        }
-    return {}  # approve
+            FunctionOption(
+                HitlOption(id="reject", label="Cancelar la importación del lote", intent="destructive"),
+                _reject,
+            ),
+        ]
 
+    def subject(self, state: Mapping[str, Any]) -> ImportApproval:
+        return state["import_approval"]
 
-def build_approval_request(state: dict) -> HitlRequest:
-    """Arma la pregunta de ApproveImport."""
-    return HitlRequest(
-        kind="approve_import",
-        node=_APPROVE_NODE,
-        title="Aprobar la importación definitiva",
-        summary="El dry-run de la importación terminó sin errores.",
-        severity="warning",
-        evidence=[
+    def request(self, subject: ImportApproval, state: Mapping[str, Any], options: list[HitlOption]) -> HitlRequest:
+        evidence = [
             KeyValueBlock(
                 title="Importación",
                 items={
-                    "Colección": state.get("dspace_collection", ""),
-                    "Paquete SAF": state.get("saf_output_path", ""),
+                    "Colección": subject.collection,
+                    "Paquete SAF": subject.saf_path,
+                    "Ítems a importar": subject.item_count,
+                    "Proceso del dry-run": subject.process_id,
                 },
             ),
-        ],
-        options=[
-            HitlOption(id="approve", label="Importar definitivamente a DSpace", intent="primary"),
-            HitlOption(id="reject", label="Cancelar la importación del lote", intent="destructive"),
-        ],
-    )
+        ]
+        if subject.log_summary:
+            evidence.append(CodeBlock(title="Log del dry-run", code=subject.log_summary))
+        return HitlRequest(
+            kind="approve_import",
+            node=_APPROVE_NODE,
+            title="Aprobar la importación definitiva",
+            summary="El dry-run de la importación terminó sin errores.",
+            severity="warning",
+            evidence=evidence,
+            options=options,
+        )
+
+    def handlers(self, subject: ImportApproval, state: Mapping[str, Any]) -> list[OptionHandler[ImportApproval]]:
+        return self._handlers
+
+    def intent(self, option_id: str, subject: ImportApproval) -> Intent:
+        return self._INTENTS[option_id]
+
+    def resolve(self, intent: Intent, state: Mapping[str, Any]) -> str:
+        return resolve_intent(_APPROVE_NODE, intent)
+
+    def destinations(self) -> tuple[str, ...]:
+        return (get_profile(_APPROVE_NODE).continue_to, END)
+
+
+approve_import = ApproveImportReview()
 
 
 # ---------------------------------------------------------------------------

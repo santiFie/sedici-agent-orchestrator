@@ -16,6 +16,8 @@ except ImportError:
 from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
 
+from pydantic import BaseModel, ConfigDict
+
 from core.errors.contract import ErrorContract, merge_node_errors
 
 
@@ -42,15 +44,21 @@ class PipelineTermination(TypedDict):
     cause: NotRequired[ErrorContract]  # Error que causó una finalización "fatal" (D4)
 
 
-class DspaceTargetError(TypedDict):
+class ImportApproval(BaseModel):
     """
-    Problema con el destino de la importación que el operador puede resolver
-    en el HITL de DspaceTargetReview (credenciales o colección).
+    Evidencia del dry-run que ve el operador en ApproveImport (D26 de H4).
+
+    La escribe DryRunImport cuando el dry-run termina bien; ApproveImport la lee
+    del estado, así que lo que se aprueba es lo que se mostró (H3).
     """
 
-    kind: Literal["auth", "collection_not_found", "invalid_collection"]
-    node: str      # Nodo que lo detectó: "ValidateDspaceTarget" o "DryRunImport"
-    message: str   # Texto legible para el operador
+    model_config = ConfigDict(frozen=True)
+
+    collection: str              # UUID de la colección destino
+    process_id: Optional[str]    # proceso de DSpace del dry-run
+    item_count: int              # ítems del paquete SAF
+    saf_path: str                # paquete SAF que se va a importar
+    log_summary: str = ""        # resumen del log del dry-run (saneado y truncado)
 
 
 class State(TypedDict):
@@ -109,8 +117,6 @@ class State(TypedDict):
     # --- Paso 3: Deduplicación ---
     dedup_output_csv_path: NotRequired[str]         # CSV de resultado del deduplicador
     dedup_retry_count: NotRequired[int]             # Cantidad de reintentos ejecutados tras fallos
-    dedup_recovery_diagnosis: NotRequired[dict]     # Diagnóstico del error y propuesta de recuperación
-    dedup_auto_repair_errors: NotRequired[list[str]]  # Errores de la autorreparación fallida (evidencia para DedupHumanReview)
     dedup_error: NotRequired[str]                  # Mensaje de error capturado en deduplicación
     applied_corrections: NotRequired[list[dict]]    # Registro de correcciones y normalizaciones aplicadas
 
@@ -130,5 +136,5 @@ class State(TypedDict):
     # --- Paso 9: Importación a DSpace ---
     import_mapfile_path: NotRequired[str]           # Path local donde se guardará el mapfile generado por DSpace
     import_exclude_bitstreams: NotRequired[bool]    # Si es True (default), excluye bitstreams del proceso de importación
-    dspace_target_error: NotRequired[Optional[DspaceTargetError]]  # Error de credenciales o colección pendiente de HITL
+    import_approval: NotRequired[Optional[ImportApproval]]  # Evidencia del dry-run para ApproveImport
     

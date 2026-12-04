@@ -86,7 +86,9 @@ _PROFILES: dict[str, NodeProfile] = {
     "ValidateInputCSVs":             NodeProfile(_INGEST, NodeKind.LOCAL),
     # CrosswalkDedupSubgraph
     "GenerateSourceCrosswalkConfig": NodeProfile(_CROSSWALK_DEDUP, NodeKind.LLM),
-    "SeparatorRegexReview":          NodeProfile(_CROSSWALK_DEDUP, NodeKind.HITL),
+    "SeparatorRegexReview":          NodeProfile(
+        _CROSSWALK_DEDUP, NodeKind.HITL, continue_to="FinalizeSourceCrosswalkConfig",
+    ),
     "FinalizeSourceCrosswalkConfig": NodeProfile(_CROSSWALK_DEDUP, NodeKind.LOCAL),
     "MapSourceToGeneric":            NodeProfile(
         _CROSSWALK_DEDUP, NodeKind.EXTERNAL,
@@ -105,7 +107,6 @@ _PROFILES: dict[str, NodeProfile] = {
         classifier=classify_deduplicate, agent="DedupRecoveryNode", review=True,
     ),
     "DedupRecoveryNode":             NodeProfile(_CROSSWALK_DEDUP, NodeKind.LLM),
-    "DedupHumanReview":              NodeProfile(_CROSSWALK_DEDUP, NodeKind.HITL),  # pasa a ErrorReview[Deduplicate] en F4
     "MetadataReconciliation":        NodeProfile(_CROSSWALK_DEDUP, NodeKind.LOCAL),
     # ExportSubgraph
     "GenerateSediciTargetConfig":    NodeProfile(_EXPORT, NodeKind.LLM),
@@ -116,9 +117,8 @@ _PROFILES: dict[str, NodeProfile] = {
     "MetadataCorrections":           NodeProfile(_EXPORT, NodeKind.LOCAL),
     "GenerateSafToImport":           NodeProfile(_EXPORT, NodeKind.LOCAL),
     "ValidateDspaceTarget":          NodeProfile(_EXPORT, NodeKind.EXTERNAL, review=True, resume_points=_DSPACE_TARGET),
-    "DspaceTargetReview":            NodeProfile(_EXPORT, NodeKind.HITL),  # pasa a ErrorReview[...] en F4
     "DryRunImport":                  NodeProfile(_EXPORT, NodeKind.EXTERNAL, review=True, resume_points=_DSPACE_TARGET),
-    "ApproveImport":                 NodeProfile(_EXPORT, NodeKind.HITL),
+    "ApproveImport":                 NodeProfile(_EXPORT, NodeKind.HITL, continue_to="ImportToDspace"),
     "ImportToDspace":                NodeProfile(_EXPORT, NodeKind.PIVOT),
 }
 
