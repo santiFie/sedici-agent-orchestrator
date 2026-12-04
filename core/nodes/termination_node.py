@@ -15,6 +15,7 @@ from typing import Any, get_args
 
 from langsmith import traceable
 
+from core.errors.profiles import UNKNOWN_PHASE, phase_map
 from core.state import PipelineTermination
 
 logger = logging.getLogger(__name__)
@@ -24,43 +25,14 @@ _TERMINATION_KINDS: tuple[str, ...] = get_args(PipelineTermination.__annotations
 
 # Fase a la que pertenece cada nodo que puede dejar una clave en node_errors.
 # Se usa para completar `phase` cuando FinalizePipeline sintetiza la finalización.
-PHASE_OF: dict[str, str] = {
-    # IngestSubgraph
-    "PDFIngest":                     "Ingest",
-    "PDFIngest_errors":              "Ingest",  # Clave histórica de PDFIngest (se reemplaza al resolver H4)
-    "CurateMetadata":                "Ingest",
-    "ValidateInputCSVs":             "Ingest",
-    # CrosswalkDedupSubgraph
-    "GenerateSourceCrosswalkConfig": "CrosswalkDedup",
-    "SeparatorRegexReview":          "CrosswalkDedup",
-    "FinalizeSourceCrosswalkConfig": "CrosswalkDedup",
-    "MapSourceToGeneric":            "CrosswalkDedup",
-    "BypassSourceCrosswalk":         "CrosswalkDedup",
-    "EnrichmentSubgraph":            "CrosswalkDedup",
-    "MapSediciToGeneric":            "CrosswalkDedup",
-    "PreDedupSanitizer":             "CrosswalkDedup",
-    "Deduplicate":                   "CrosswalkDedup",
-    "DedupRecoveryNode":             "CrosswalkDedup",
-    "DedupHumanReview":              "CrosswalkDedup",
-    "MetadataReconciliation":        "CrosswalkDedup",
-    # ExportSubgraph
-    "GenerateSediciTargetConfig":    "Export",
-    "MapToSediciFormat":             "Export",
-    "MetadataCorrections":           "Export",
-    "GenerateSafToImport":           "Export",
-    "ValidateDspaceTarget":          "Export",
-    "DspaceTargetReview":            "Export",
-    "DryRunImport":                  "Export",
-    "ApproveImport":                 "Export",
-    "ImportToDspace":                "Export",
-}
-
-_UNKNOWN_PHASE = "Unknown"
+# La fuente es el registro de perfiles (D11); acá solo se agrega la clave histórica
+# de PDFIngest, que desaparece cuando se migre ese nodo (F3).
+PHASE_OF: dict[str, str] = {**phase_map(), "PDFIngest_errors": "Ingest"}
 
 
 def phase_of(node: str) -> str:
     """Fase a la que pertenece un nodo, o "Unknown" si no está registrado."""
-    return PHASE_OF.get(node, _UNKNOWN_PHASE)
+    return PHASE_OF.get(node, UNKNOWN_PHASE)
 
 
 def build_termination(

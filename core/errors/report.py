@@ -19,6 +19,7 @@ from typing import Any, Mapping, Optional
 
 from core.errors.catalog import get_spec
 from core.errors.contract import CATEGORY_LEVEL, ErrorCategory, ErrorContract, Escalation
+from core.errors.profiles import phase_of
 from core.state import PipelineTermination
 
 
@@ -90,9 +91,6 @@ def termination_from_error(err: ErrorContract) -> PipelineTermination:
     Raises:
         ValueError: si el error no es terminal (fatal o unresolved).
     """
-    # Import local: termination_node todavía es el dueño de PHASE_OF (pasa a los perfiles en F2)
-    from core.nodes.termination_node import phase_of
-
     if not err.is_terminal:
         raise ValueError(f"El error '{err.code}' ({err.category.value}) no es terminal.")
     return PipelineTermination(
