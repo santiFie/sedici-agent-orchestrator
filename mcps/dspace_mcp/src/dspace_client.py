@@ -6,6 +6,10 @@ Maintains a persistent requests.Session with:
   - JWT Bearer token injected into every request after login
   - Automatic re-login on 401 Unauthorized responses (token expiry)
 
+Every request has a default timeout (DEFAULT_TIMEOUT), also the ones made
+directly on `client.session` by the tools. Without it a hung server blocks the
+caller forever (H5).
+
 Authentication flow (DSpace 7+):
   1. GET  /api/authn/status  → server sets DSPACE-XSRF-COOKIE
   2. POST /api/authn/login   → sends credentials + X-XSRF-TOKEN header
@@ -20,6 +24,18 @@ import requests
 
 logger = logging.getLogger(__name__)
 
+# (connect, read) in seconds. The connection must fail fast; the read leaves
+# room for slow endpoints such as the import script launch.
+DEFAULT_TIMEOUT: tuple[float, float] = (5.0, 60.0)
+
+
+class _TimeoutSession(requests.Session):
+    """`requests.Session` that applies DEFAULT_TIMEOUT when the caller passes none."""
+
+    def request(self, method, url, **kwargs):  # type: ignore[override]
+        kwargs.setdefault("timeout", DEFAULT_TIMEOUT)
+        return super().request(method, url, **kwargs)
+
 
 class DSpaceClient:
     """Minimal authenticated client for the DSpace 7+ REST API."""
@@ -30,7 +46,7 @@ class DSpaceClient:
         self.password = password
 
         # requests.Session preserves cookies automatically (required for CSRF)
-        self.session = requests.Session()
+        self.session = _TimeoutSession()
         self.session.headers.update({"Accept": "application/json"})
         self.jwt: str | None = None
 
