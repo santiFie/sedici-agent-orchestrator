@@ -16,14 +16,7 @@ import logging
 from typing import Any, Optional
 
 import httpx
-from tenacity import (
-    retry,
-    retry_if_exception_type,
-    stop_after_attempt,
-    wait_exponential,
-)
-
-from core.clients.enrichers.base_enricher import BaseEnricher, BaseEnricherError
+from core.clients.enrichers.base_enricher import BaseEnricher, BaseEnricherError, retry_transient
 from core.utils.config import config
 
 logger = logging.getLogger(__name__)
@@ -59,14 +52,9 @@ class OpenAlexEnricher(BaseEnricher):
     def _url(self, path: str) -> str:
         return f"{self.base_url}{path}"
 
-    @retry(
-        retry=retry_if_exception_type(httpx.HTTPError),
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=2, max=10),
-        reraise=True,
-    )
+    @retry_transient
     async def _get(self, path: str, params: dict) -> dict:
-        """GET con reintentos exponenciales. Devuelve JSON o {} en 404."""
+        """GET con reintentos ante errores transitorios. Devuelve JSON o {} en 404."""
         response = await self._session.get(self._url(path), params=params)
         if response.status_code == 404:
             return {}

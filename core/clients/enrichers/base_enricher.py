@@ -12,18 +12,77 @@ su propio cliente HTTP, que se cierra con `aclose()`.
 
 import logging
 from abc import ABC, abstractmethod
-from datetime import datetime
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Optional
 
 import httpx
 from tenacity import (
+    RetryCallState,
     retry,
-    retry_if_exception_type,
+    retry_if_exception,
     stop_after_attempt,
     wait_exponential,
 )
 
+from core.errors.transient import is_transient
+
 logger = logging.getLogger(__name__)
+
+# Tope de la espera pedida por `Retry-After`: un proveedor que pide minutos no
+# tiene que frenar el lote entero; después del tope se prueba igual y, si sigue
+# saturado, el reintento se agota y la fila sigue sin enriquecer.
+MAX_RETRY_AFTER_SECONDS = 30.0
+
+_BACKOFF = wait_exponential(multiplier=1, min=2, max=10)
+
+
+def retry_after_seconds(exc: Optional[BaseException]) -> Optional[float]:
+    """
+    Segundos que el servidor pidió esperar con `Retry-After`, si es una respuesta 429/503.
+
+    El header puede ser un número de segundos o una fecha HTTP.
+    """
+    response = getattr(exc, "response", None)
+    if response is None or response.status_code not in (429, 503):
+        return None
+    value = response.headers.get("Retry-After")
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+
+
+def _wait(retry_state: RetryCallState) -> float:
+    """Espera entre intentos: lo que pide `Retry-After` (con tope) o el backoff exponencial."""
+    requested = retry_after_seconds(retry_state.outcome.exception() if retry_state.outcome else None)
+    if requested is not None:
+        return min(requested, MAX_RETRY_AFTER_SECONDS)
+    return _BACKOFF(retry_state)
+
+
+def retry_transient(func):
+    """
+    Reintenta un GET async solo ante errores transitorios (`is_transient`): corte de
+    red, timeout, 408/429/502/503/504. Un 400, 401, 403 o 500 no se reintenta: repetir
+    el mismo pedido da el mismo resultado y solo gasta tiempo del lote (H5).
+    Respeta `Retry-After` en 429/503.
+    """
+    return retry(
+        retry=retry_if_exception(is_transient),
+        stop=stop_after_attempt(3),
+        wait=_wait,
+        reraise=True,
+    )(func)
 
 
 class BaseEnricherError(Exception):
@@ -202,14 +261,9 @@ class BaseEnricher(ABC):
     # HTTP con reintentos
     # ------------------------------------------------------------------
 
-    @retry(
-        retry=retry_if_exception_type(httpx.HTTPError),
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=2, max=10),
-        reraise=True,
-    )
+    @retry_transient
     async def _get(self, url: str, **kwargs) -> dict:
-        """GET con reintentos exponenciales. Devuelve dict (JSON) o {} en 404."""
+        """GET con reintentos ante errores transitorios. Devuelve dict (JSON) o {} en 404."""
         response = await self._session.get(url, **kwargs)
         if response.status_code == 404:
             return {}
