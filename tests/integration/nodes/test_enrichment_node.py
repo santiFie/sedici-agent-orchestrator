@@ -23,7 +23,8 @@ def test_route_enrichment():
     assert route_enrichment({}) == "skip"
 
 
-def test_enrich_metadata_node_updates_generic_csv():
+@pytest.mark.asyncio
+async def test_enrich_metadata_node_updates_generic_csv():
     """Valida que enrich_metadata_node complete metadatos faltantes in-place en generic_source_csv_path."""
     with tempfile.TemporaryDirectory() as tmpdir:
         csv_path = os.path.join(tmpdir, "generic_source.csv")
@@ -65,9 +66,9 @@ def test_enrich_metadata_node_updates_generic_csv():
                 "doi_negotiation": True,
                 "openlibrary": True,
             }
-            mock_factory.side_effect = lambda name: mock_crossref if name == "crossref" else MagicMock()
+            mock_factory.side_effect = lambda name: mock_crossref if name == "crossref" else MagicMock(spec=BaseEnricher)
 
-            result = enrich_metadata_node(state)
+            result = await enrich_metadata_node(state)
 
         assert "enrichment_stats" in result
         assert result["enrichment_stats"]["enriched_crossref"] == 1

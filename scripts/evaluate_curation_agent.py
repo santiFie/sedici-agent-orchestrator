@@ -9,7 +9,7 @@ import os
 import json
 import asyncio
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from langsmith import Client, evaluate
 from core.agent.metadata_curator_agent import build_metadata_curator_agent, construir_mensaje_curacion, parsear_respuesta_agente
@@ -66,8 +66,8 @@ async def predict(inputs: dict) -> dict:
     ) if ocr_mock else contextlib.nullcontext(), \
          patch.object(
         __import__("core.agent.metadata_curator_agent", fromlist=["validate_with_enrichers"]).validate_with_enrichers, 
-        "func", 
-        side_effect=lambda **kwargs: enricher_mock
+        "coroutine", 
+        new=AsyncMock(side_effect=lambda **kwargs: enricher_mock)
     ) if enricher_mock else contextlib.nullcontext():
 
         final_state = await agente.ainvoke(state, config={"recursion_limit": 15})

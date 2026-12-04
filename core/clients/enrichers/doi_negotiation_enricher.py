@@ -23,7 +23,7 @@ import logging
 import re
 from typing import Any, Optional
 
-import requests
+import httpx
 
 from core.clients.enrichers.base_enricher import BaseEnricher, BaseEnricherError
 
@@ -57,7 +57,7 @@ class DOINegotiationEnricher(BaseEnricher):
     def provider_name(self) -> str:
         return "DOINegotiation"
 
-    def enrich_by_doi(self, doi: str, schema: str = "sedici") -> dict:
+    async def enrich_by_doi(self, doi: str, schema: str = "sedici") -> dict:
         """
         Pide metadata CSL JSON al resolver doi.org.
 
@@ -72,9 +72,7 @@ class DOINegotiationEnricher(BaseEnricher):
 
         url = f"{self.base_url}/{doi_clean}"
         try:
-            response = self._session.get(
-                url, timeout=self._timeout, allow_redirects=True,
-            )
+            response = await self._session.get(url)
             if response.status_code == 404:
                 logger.info(
                     "[DOINegotiation] %s → 404 (DOI no registrado)", doi_clean,
@@ -92,7 +90,7 @@ class DOINegotiationEnricher(BaseEnricher):
                     "[DOINegotiation] %s → respuesta no-JSON", doi_clean,
                 )
                 return {}
-        except requests.RequestException as exc:
+        except httpx.HTTPError as exc:
             logger.warning(
                 "[DOINegotiation] Error para DOI %s: %s", doi_clean, exc,
             )

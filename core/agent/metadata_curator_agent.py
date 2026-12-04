@@ -189,7 +189,7 @@ def re_extract_with_ocr(pdf_path: str) -> dict[str, Any]:
 
 
 @tool
-def validate_with_enrichers(
+async def validate_with_enrichers(
     strategy: str,
     doi: str = "",
     issn: str = "",
@@ -221,27 +221,23 @@ def validate_with_enrichers(
 
     try:
         if strategy == "by_doi" and doi:
-            enricher = EnricherFactory.create("crossref")
-            resultado = enricher.enrich_by_doi(doi)
+            resultado = await _enrich_with("crossref", "enrich_by_doi", doi)
             if resultado:
                 return {"found": True, "strategy": "crossref_doi", "data": resultado}
             # Fallback a DOI Negotiation si Crossref no lo tiene
-            enricher_dn = EnricherFactory.create("doi_negotiation")
-            resultado_dn = enricher_dn.enrich_by_doi(doi)
+            resultado_dn = await _enrich_with("doi_negotiation", "enrich_by_doi", doi)
             if resultado_dn:
                 return {"found": True, "strategy": "doi_negotiation", "data": resultado_dn}
             return {"found": False, "reason": f"DOI '{doi}' no encontrado en Crossref ni DOI Negotiation"}
 
         elif strategy == "by_issn" and issn:
-            enricher = EnricherFactory.create("openalex")
-            resultado = enricher.enrich_by_issn(issn)
+            resultado = await _enrich_with("openalex", "enrich_by_issn", issn)
             if resultado:
                 return {"found": True, "strategy": "openalex_issn", "data": resultado}
             return {"found": False, "reason": f"ISSN '{issn}' no encontrado en OpenAlex"}
 
         elif strategy == "by_title" and title:
-            enricher = EnricherFactory.create("openalex")
-            resultado = enricher.enrich_by_title(title)
+            resultado = await _enrich_with("openalex", "enrich_by_title", title)
             if resultado:
                 return {"found": True, "strategy": "openalex_title", "data": resultado}
             return {"found": False, "reason": f"Título no encontrado en OpenAlex: '{title[:60]}'"}
@@ -256,6 +252,15 @@ def validate_with_enrichers(
     except Exception as exc:
         logger.error("[MetadataCuratorAgent] Error en validate_with_enrichers: %s", exc)
         return {"found": False, "reason": f"Error consultando enricher: {exc}"}
+
+
+async def _enrich_with(provider: str, method: str, value: str) -> dict:
+    """Consulta un enriquecedor y cierra su cliente HTTP."""
+    enricher = EnricherFactory.create(provider)
+    try:
+        return await getattr(enricher, method)(value)
+    finally:
+        await enricher.aclose()
 
 
 # ---------------------------------------------------------------------------

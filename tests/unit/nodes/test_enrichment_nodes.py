@@ -26,7 +26,8 @@ class TestRouteEnrichment:
 class TestEnrichMetadataNode:
     """Verifica la ejecución de enrich_metadata_node con mocks de APIs externas."""
 
-    def test_enrich_by_doi_crossref(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_enrich_by_doi_crossref(self, tmp_path):
         generic_csv = tmp_path / "generic_source.csv"
         df_init = pd.DataFrame([
             {
@@ -65,9 +66,9 @@ class TestEnrichMetadataNode:
                 "doi_negotiation": True,
                 "openlibrary": True,
             }
-            mock_factory.side_effect = lambda name: mock_crossref if name == "crossref" else MagicMock()
+            mock_factory.side_effect = lambda name: mock_crossref if name == "crossref" else MagicMock(spec=BaseEnricher)
 
-            res = enrich_metadata_node(state)
+            res = await enrich_metadata_node(state)
 
             assert res["enrichment_stats"]["enriched_crossref"] == 1
             df_out = pd.read_csv(generic_csv)
@@ -75,7 +76,8 @@ class TestEnrichMetadataNode:
             assert df_out.iloc[0]["author"] == "Perez, Juan"    # Enriquecido
             assert str(df_out.iloc[0]["date"]) == "2024"        # Enriquecido
 
-    def test_enrichment_fallback_to_openalex_by_issn(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_enrichment_fallback_to_openalex_by_issn(self, tmp_path):
         generic_csv = tmp_path / "generic_source.csv"
         df_init = pd.DataFrame([
             {
@@ -104,15 +106,16 @@ class TestEnrichMetadataNode:
              patch("core.nodes.enrichment_nodes._check_provider_health") as mock_health:
 
             mock_health.return_value = {"crossref": True, "openalex": True, "doi_negotiation": True, "openlibrary": True}
-            mock_factory.side_effect = lambda name: mock_openalex if name == "openalex" else MagicMock()
+            mock_factory.side_effect = lambda name: mock_openalex if name == "openalex" else MagicMock(spec=BaseEnricher)
 
-            res = enrich_metadata_node(state)
+            res = await enrich_metadata_node(state)
 
             assert res["enrichment_stats"]["enriched_openalex"] == 1
             df_out = pd.read_csv(generic_csv)
             assert df_out.iloc[0]["title"] == "Nature Article"
 
-    def test_enrichment_handles_provider_errors_gracefully(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_enrichment_handles_provider_errors_gracefully(self, tmp_path):
         generic_csv = tmp_path / "generic_source.csv"
         df_init = pd.DataFrame([
             {
@@ -137,18 +140,108 @@ class TestEnrichMetadataNode:
              patch("core.nodes.enrichment_nodes._check_provider_health") as mock_health:
 
             mock_health.return_value = {"crossref": True, "openalex": True, "doi_negotiation": True, "openlibrary": True}
-            mock_factory.side_effect = lambda name: mock_crossref if name == "crossref" else MagicMock()
+            mock_factory.side_effect = lambda name: mock_crossref if name == "crossref" else MagicMock(spec=BaseEnricher)
 
-            res = enrich_metadata_node(state)
+            res = await enrich_metadata_node(state)
 
             assert res["enrichment_stats"]["errors"] == 1
             assert res["enrichment_stats"]["total"] == 1
             # El archivo no se corrompe
             assert os.path.isfile(generic_csv)
 
-    def test_missing_generic_file_reports_fatal_error(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_missing_generic_file_reports_fatal_error(self, tmp_path):
         """Antes de H4 quedaba en `enrichment_stats["error"]` y nadie lo leía."""
         state = {"generic_source_csv_path": str(tmp_path / "no_existe.csv")}
-        res = enrich_metadata_node(state)
+        res = await enrich_metadata_node(state)
         assert res["termination"]["code"] == "GENERIC_CSV_MISSING"
         assert res["termination"]["phase"] == "CrosswalkDedup"
+
+
+class TestEnrichMetadataConcurrency:
+    """Verifica la concurrencia acotada del nodo (semáforo global)."""
+
+    @staticmethod
+    def _write_rows(path, count: int) -> None:
+        pd.DataFrame([
+            {"id": f"item_{i}", "title": "", "author": "", "date": "", "doi": f"10.1000/{i}", "issn": "", "isbn": "", "citation": ""}
+            for i in range(count)
+        ]).to_csv(path, index=False)
+
+    @pytest.mark.asyncio
+    async def test_concurrency_is_bounded_and_results_match_rows(self, tmp_path):
+        """Nunca hay más de `ENRICHMENT_MAX_CONCURRENCY` filas en vuelo, y cada fila recibe sus propios datos."""
+        import asyncio
+
+        generic_csv = tmp_path / "generic_source.csv"
+        self._write_rows(generic_csv, 8)
+        in_flight = 0
+        peak = 0
+
+        async def by_doi(doi, schema="generic"):
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            # Las filas pares tardan más: terminan en otro orden que el del CSV
+            await asyncio.sleep(0.02 if doi.endswith(("0", "2", "4", "6")) else 0.0)
+            in_flight -= 1
+            return {"title": f"Titulo {doi}"}
+
+        mock_crossref = MagicMock(spec=BaseEnricher)
+        mock_crossref.enrich_by_doi.side_effect = by_doi
+
+        with patch("core.nodes.enrichment_nodes.EnricherFactory.create") as mock_factory, \
+             patch("core.nodes.enrichment_nodes._check_provider_health") as mock_health, \
+             patch("core.nodes.enrichment_nodes.config.ENRICHMENT_MAX_CONCURRENCY", 3):
+            mock_health.return_value = {"crossref": True, "openalex": True, "doi_negotiation": True, "openlibrary": True}
+            mock_factory.side_effect = lambda name: mock_crossref if name == "crossref" else MagicMock(spec=BaseEnricher)
+
+            res = await enrich_metadata_node({"generic_source_csv_path": str(generic_csv)})
+
+        assert peak == 3
+        assert res["enrichment_stats"]["enriched_crossref"] == 8
+        df_out = pd.read_csv(generic_csv)
+        assert list(df_out["title"]) == [f"Titulo 10.1000/{i}" for i in range(8)]
+
+    @pytest.mark.asyncio
+    async def test_unexpected_error_in_one_row_does_not_cancel_others(self, tmp_path):
+        """Una excepción no prevista cuenta como error de su fila; las demás se enriquecen igual."""
+        generic_csv = tmp_path / "generic_source.csv"
+        self._write_rows(generic_csv, 3)
+
+        async def by_doi(doi, schema="generic"):
+            if doi == "10.1000/1":
+                raise KeyError("respuesta inesperada")
+            return {"title": "Ok"}
+
+        mock_crossref = MagicMock(spec=BaseEnricher)
+        mock_crossref.enrich_by_doi.side_effect = by_doi
+
+        with patch("core.nodes.enrichment_nodes.EnricherFactory.create") as mock_factory, \
+             patch("core.nodes.enrichment_nodes._check_provider_health") as mock_health:
+            mock_health.return_value = {"crossref": True, "openalex": True, "doi_negotiation": True, "openlibrary": True}
+            mock_factory.side_effect = lambda name: mock_crossref if name == "crossref" else MagicMock(spec=BaseEnricher)
+
+            res = await enrich_metadata_node({"generic_source_csv_path": str(generic_csv)})
+
+        stats = res["enrichment_stats"]
+        assert (stats["enriched_crossref"], stats["errors"]) == (2, 1)
+
+    @pytest.mark.asyncio
+    async def test_provider_clients_are_closed(self, tmp_path):
+        """Los clientes HTTP de los proveedores se cierran al terminar el nodo."""
+        generic_csv = tmp_path / "generic_source.csv"
+        self._write_rows(generic_csv, 1)
+        providers = {}
+
+        def create(name):
+            providers[name] = MagicMock(spec=BaseEnricher)
+            providers[name].enrich_by_doi.return_value = {}
+            return providers[name]
+
+        with patch("core.nodes.enrichment_nodes.EnricherFactory.create", side_effect=create), \
+             patch("core.nodes.enrichment_nodes._check_provider_health") as mock_health:
+            mock_health.return_value = {"crossref": True, "openalex": True, "doi_negotiation": True, "openlibrary": True}
+            await enrich_metadata_node({"generic_source_csv_path": str(generic_csv)})
+
+        assert providers and all(p.aclose.await_count == 1 for p in providers.values())

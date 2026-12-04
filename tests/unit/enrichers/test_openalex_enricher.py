@@ -11,13 +11,23 @@ Ejecutar test de integración contra la API real de OpenAlex:
 import sys
 import os
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from core.clients.enrichers.openalex_enricher import OpenAlexEnricher
+
+
+def _async_client_class():
+    """Reemplazo de `httpx.AsyncClient`: cada instancia tiene `get`/`aclose` async y headers reales."""
+    client = MagicMock()
+    client.get = AsyncMock()
+    client.aclose = AsyncMock()
+    client.headers = {}
+    return MagicMock(return_value=client)
+
 
 
 # ---------------------------------------------------------------------------
@@ -58,7 +68,7 @@ def _make_openalex_work(
 
 
 def _mock_response(json_data, status_code=200):
-    """Crea un mock de requests.Response."""
+    """Crea un mock de httpx.Response."""
     resp = MagicMock()
     resp.status_code = status_code
     resp.json.return_value = json_data
@@ -72,15 +82,16 @@ def _mock_response(json_data, status_code=200):
 
 class TestEnrichByTitle:
 
-    @patch("core.clients.enrichers.openalex_enricher.requests.Session")
-    def test_returns_metadata_when_result_found(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_returns_metadata_when_result_found(self, MockSession):
         work = _make_openalex_work()
         mock_resp = _mock_response({"results": [work]})
         session_instance = MockSession.return_value
         session_instance.get.return_value = mock_resp
 
         enricher = OpenAlexEnricher(email="test@example.com")
-        result = enricher.enrich_by_title("Deep Learning")
+        result = await enricher.enrich_by_title("Deep Learning")
 
         assert result["dc.title"] == "Deep Learning"
         assert result["sedici.creator.person"] == "Ian Goodfellow"
@@ -93,65 +104,71 @@ class TestEnrichByTitle:
         assert "open_access" not in result
         assert "citations" not in result
 
-    @patch("core.clients.enrichers.openalex_enricher.requests.Session")
-    def test_returns_empty_when_no_results(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_returns_empty_when_no_results(self, MockSession):
         mock_resp = _mock_response({"results": []})
         session_instance = MockSession.return_value
         session_instance.get.return_value = mock_resp
 
         enricher = OpenAlexEnricher(email="test@example.com")
-        result = enricher.enrich_by_title("titulo inexistente xyz")
+        result = await enricher.enrich_by_title("titulo inexistente xyz")
 
         assert result == {}
 
-    @patch("core.clients.enrichers.openalex_enricher.requests.Session")
-    def test_returns_empty_when_title_is_empty(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_returns_empty_when_title_is_empty(self, MockSession):
         enricher = OpenAlexEnricher(email="test@example.com")
-        result = enricher.enrich_by_title("")
+        result = await enricher.enrich_by_title("")
 
         assert result == {}
         session_instance = MockSession.return_value
         session_instance.get.assert_not_called()
 
-    @patch("core.clients.enrichers.openalex_enricher.requests.Session")
-    def test_returns_empty_when_title_is_whitespace(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_returns_empty_when_title_is_whitespace(self, MockSession):
         enricher = OpenAlexEnricher(email="test@example.com")
-        result = enricher.enrich_by_title("   ")
+        result = await enricher.enrich_by_title("   ")
 
         assert result == {}
 
-    @patch("core.clients.enrichers.openalex_enricher.requests.Session")
-    def test_strips_title_whitespace(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_strips_title_whitespace(self, MockSession):
         mock_resp = _mock_response({"results": [_make_openalex_work()]})
         session_instance = MockSession.return_value
         session_instance.get.return_value = mock_resp
 
         enricher = OpenAlexEnricher(email="test@example.com")
-        enricher.enrich_by_title("  Deep Learning  ")
+        await enricher.enrich_by_title("  Deep Learning  ")
 
         call_kwargs = session_instance.get.call_args
         assert call_kwargs[1]["params"]["search"] == "Deep Learning"
 
-    @patch("core.clients.enrichers.openalex_enricher.requests.Session")
-    def test_handles_multiple_authors(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_handles_multiple_authors(self, MockSession):
         work = _make_openalex_work(authors=["Alice Smith", "Bob Jones", "Carol White"])
         mock_resp = _mock_response({"results": [work]})
         session_instance = MockSession.return_value
         session_instance.get.return_value = mock_resp
 
         enricher = OpenAlexEnricher(email="test@example.com")
-        result = enricher.enrich_by_title("Multi Author Paper")
+        result = await enricher.enrich_by_title("Multi Author Paper")
 
         assert result["sedici.creator.person"] == "Alice Smith || Bob Jones || Carol White"
 
-    @patch("core.clients.enrichers.openalex_enricher.requests.Session")
-    def test_returns_empty_on_request_exception(self, MockSession):
-        import requests as req_lib
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_returns_empty_on_request_exception(self, MockSession):
+        import httpx
         session_instance = MockSession.return_value
-        session_instance.get.side_effect = req_lib.ConnectionError("network error")
+        session_instance.get.side_effect = httpx.ConnectError("network error")
 
         enricher = OpenAlexEnricher(email="test@example.com")
-        result = enricher.enrich_by_title("Deep Learning")
+        result = await enricher.enrich_by_title("Deep Learning")
 
         assert result == {}
 
@@ -162,47 +179,51 @@ class TestEnrichByTitle:
 
 class TestEnrichByIssn:
 
-    @patch("core.clients.enrichers.openalex_enricher.requests.Session")
-    def test_returns_metadata_when_issn_found(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_returns_metadata_when_issn_found(self, MockSession):
         work = _make_openalex_work(title="Journal Article", year=2021)
         mock_resp = _mock_response({"results": [work]})
         session_instance = MockSession.return_value
         session_instance.get.return_value = mock_resp
 
         enricher = OpenAlexEnricher(email="test@example.com")
-        result = enricher.enrich_by_issn("0028-0836")
+        result = await enricher.enrich_by_issn("0028-0836")
 
         assert result["dc.title"] == "Journal Article"
         assert result["dc.date.issued"] == "2021"
 
-    @patch("core.clients.enrichers.openalex_enricher.requests.Session")
-    def test_strips_dashes_from_issn(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_strips_dashes_from_issn(self, MockSession):
         mock_resp = _mock_response({"results": []})
         session_instance = MockSession.return_value
         session_instance.get.return_value = mock_resp
 
         enricher = OpenAlexEnricher(email="test@example.com")
-        enricher.enrich_by_issn("0028-0836")
+        await enricher.enrich_by_issn("0028-0836")
 
         call_kwargs = session_instance.get.call_args
         issn_param = call_kwargs[1]["params"]["filter"]
         assert "00280836" in issn_param
 
-    @patch("core.clients.enrichers.openalex_enricher.requests.Session")
-    def test_returns_empty_when_issn_is_empty(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_returns_empty_when_issn_is_empty(self, MockSession):
         enricher = OpenAlexEnricher(email="test@example.com")
-        result = enricher.enrich_by_issn("")
+        result = await enricher.enrich_by_issn("")
 
         assert result == {}
 
-    @patch("core.clients.enrichers.openalex_enricher.requests.Session")
-    def test_returns_empty_when_no_results(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_returns_empty_when_no_results(self, MockSession):
         mock_resp = _mock_response({"results": []})
         session_instance = MockSession.return_value
         session_instance.get.return_value = mock_resp
 
         enricher = OpenAlexEnricher(email="test@example.com")
-        result = enricher.enrich_by_issn("00000000")
+        result = await enricher.enrich_by_issn("00000000")
 
         assert result == {}
 
@@ -268,29 +289,31 @@ class TestExtractRelevantFields:
 
 class TestGetAndRetry:
 
-    @patch("core.clients.enrichers.openalex_enricher.requests.Session")
-    def test_returns_empty_dict_on_404(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_returns_empty_dict_on_404(self, MockSession):
         mock_resp = _mock_response({}, status_code=404)
         session_instance = MockSession.return_value
         session_instance.get.return_value = mock_resp
 
         enricher = OpenAlexEnricher(email="test@example.com")
-        result = enricher._get("/works", params={"search": "test"})
+        result = await enricher._get("/works", params={"search": "test"})
 
         assert result == {}
 
-    @patch("core.clients.enrichers.openalex_enricher.requests.Session")
-    def test_raises_on_500(self, MockSession):
-        import requests as req_lib
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_raises_on_500(self, MockSession):
+        import httpx
         mock_resp = MagicMock()
         mock_resp.status_code = 500
-        mock_resp.raise_for_status.side_effect = req_lib.HTTPError("500")
+        mock_resp.raise_for_status.side_effect = httpx.HTTPError("500")
         session_instance = MockSession.return_value
         session_instance.get.return_value = mock_resp
 
         enricher = OpenAlexEnricher(email="test@example.com")
-        with pytest.raises(req_lib.HTTPError):
-            enricher._get("/works", params={"search": "test"})
+        with pytest.raises(httpx.HTTPError):
+            await enricher._get("/works", params={"search": "test"})
 
 
 # ===========================================================================
@@ -300,10 +323,11 @@ class TestGetAndRetry:
 @pytest.mark.integration
 class TestOpenAlexIntegration:
 
-    def test_enrich_by_title_real(self):
+    @pytest.mark.asyncio
+    async def test_enrich_by_title_real(self):
         """Test real contra la API de OpenAlex. Requiere conexión a internet."""
         enricher = OpenAlexEnricher(email="test@openalex.org")
-        result = enricher.enrich_by_title("Deep Learning")
+        result = await enricher.enrich_by_title("Deep Learning")
 
         assert isinstance(result, dict)
         if result:
@@ -311,10 +335,11 @@ class TestOpenAlexIntegration:
             assert "sedici.creator.person" in result
             assert result["dc.title"] != ""
 
-    def test_enrich_by_issn_real(self):
+    @pytest.mark.asyncio
+    async def test_enrich_by_issn_real(self):
         """Test real contra la API de OpenAlex. Requiere conexión a internet."""
         enricher = OpenAlexEnricher(email="test@openalex.org")
-        result = enricher.enrich_by_issn("0028-0836")
+        result = await enricher.enrich_by_issn("0028-0836")
 
         assert isinstance(result, dict)
 
@@ -332,10 +357,11 @@ MANUAL_TEST_ISSNS = [
 ]
 
 
+@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("issn", MANUAL_TEST_ISSNS)
-def test_manual_issn(issn):
+async def test_manual_issn(issn):
     enricher = OpenAlexEnricher(email="test@openalex.org")
-    result = enricher.enrich_by_issn(issn)
+    result = await enricher.enrich_by_issn(issn)
     print(f"\n[OpenAlex] ISSN: '{issn}' => {result}")
     assert isinstance(result, dict)

@@ -15,7 +15,7 @@ import asyncio
 import contextlib
 import json
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -99,8 +99,8 @@ class TestMetadataCuratorHarnessMocked:
         ) if ocr_mock else contextlib.nullcontext(), \
              patch.object(
             __import__("core.agent.metadata_curator_agent", fromlist=["validate_with_enrichers"]).validate_with_enrichers,
-            "func",
-            side_effect=lambda **kwargs: enricher_mock,
+            "coroutine",
+            new=AsyncMock(side_effect=lambda **kwargs: enricher_mock),
         ) if enricher_mock else contextlib.nullcontext():
 
             correcciones = self._invocar_agente(agente_curador_fixture, fila_input)

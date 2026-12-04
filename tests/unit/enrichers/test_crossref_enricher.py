@@ -11,13 +11,23 @@ Ejecutar test de integración contra la API real de Crossref:
 import sys
 import os
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 from core.clients.enrichers.crossref_enricher import CrossrefEnricher
+
+
+def _async_client_class():
+    """Reemplazo de `httpx.AsyncClient`: cada instancia tiene `get`/`aclose` async y headers reales."""
+    client = MagicMock()
+    client.get = AsyncMock()
+    client.aclose = AsyncMock()
+    client.headers = {}
+    return MagicMock(return_value=client)
+
 
 
 # ---------------------------------------------------------------------------
@@ -59,7 +69,7 @@ def _make_crossref_response(work):
 
 
 def _mock_response(json_data, status_code=200):
-    """Crea un mock de requests.Response."""
+    """Crea un mock de httpx.Response."""
     resp = MagicMock()
     resp.status_code = status_code
     resp.json.return_value = json_data
@@ -73,8 +83,9 @@ def _mock_response(json_data, status_code=200):
 
 class TestEnrichByDoi:
 
-    @patch("core.clients.enrichers.crossref_enricher.requests.Session")
-    def test_returns_metadata_when_doi_found(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_returns_metadata_when_doi_found(self, MockSession):
         work = _make_crossref_work()
         resp_data = _make_crossref_response(work)
         mock_resp = _mock_response(resp_data)
@@ -82,7 +93,7 @@ class TestEnrichByDoi:
         session_instance.get.return_value = mock_resp
 
         enricher = CrossrefEnricher(email="test@example.com")
-        result = enricher.enrich_by_doi("10.1038/nature14539")
+        result = await enricher.enrich_by_doi("10.1038/nature14539")
 
         assert result["dc.title"] == "Quantum Computing for Beginners"
         assert result["sedici.creator.person"] == "Doe, John"
@@ -93,78 +104,85 @@ class TestEnrichByDoi:
         assert result["dc.abstract[en]"] == "This is an abstract."
         assert result["sedici.relation.journalTitle"] == "Nature Physics"
 
-    @patch("core.clients.enrichers.crossref_enricher.requests.Session")
-    def test_strips_doi_url_prefix(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_strips_doi_url_prefix(self, MockSession):
         mock_resp = _mock_response(_make_crossref_response(_make_crossref_work()))
         session_instance = MockSession.return_value
         session_instance.get.return_value = mock_resp
 
         enricher = CrossrefEnricher(email="test@example.com")
-        enricher.enrich_by_doi("https://doi.org/10.1038/nature14539")
+        await enricher.enrich_by_doi("https://doi.org/10.1038/nature14539")
 
         call_args = session_instance.get.call_args[0][0]
         assert "nature14539" in call_args
         assert "doi.org" not in call_args
 
-    @patch("core.clients.enrichers.crossref_enricher.requests.Session")
-    def test_strips_dx_doi_prefix(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_strips_dx_doi_prefix(self, MockSession):
         mock_resp = _mock_response(_make_crossref_response(_make_crossref_work()))
         session_instance = MockSession.return_value
         session_instance.get.return_value = mock_resp
 
         enricher = CrossrefEnricher(email="test@example.com")
-        enricher.enrich_by_doi("http://dx.doi.org/10.1038/nature14539")
+        await enricher.enrich_by_doi("http://dx.doi.org/10.1038/nature14539")
 
         call_args = session_instance.get.call_args[0][0]
         assert "nature14539" in call_args
         assert "dx.doi.org" not in call_args
 
-    @patch("core.clients.enrichers.crossref_enricher.requests.Session")
-    def test_returns_empty_when_doi_is_empty(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_returns_empty_when_doi_is_empty(self, MockSession):
         enricher = CrossrefEnricher(email="test@example.com")
-        result = enricher.enrich_by_doi("")
+        result = await enricher.enrich_by_doi("")
 
         assert result == {}
         session_instance = MockSession.return_value
         session_instance.get.assert_not_called()
 
-    @patch("core.clients.enrichers.crossref_enricher.requests.Session")
-    def test_returns_empty_when_status_not_ok(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_returns_empty_when_status_not_ok(self, MockSession):
         mock_resp = _mock_response({"status": "error"})
         session_instance = MockSession.return_value
         session_instance.get.return_value = mock_resp
 
         enricher = CrossrefEnricher(email="test@example.com")
-        result = enricher.enrich_by_doi("10.1000/fake-doi")
+        result = await enricher.enrich_by_doi("10.1000/fake-doi")
 
         assert result == {}
 
-    @patch("core.clients.enrichers.crossref_enricher.requests.Session")
-    def test_returns_empty_fields_when_message_missing(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_returns_empty_fields_when_message_missing(self, MockSession):
         mock_resp = _mock_response({"status": "ok"})
         session_instance = MockSession.return_value
         session_instance.get.return_value = mock_resp
 
         enricher = CrossrefEnricher(email="test@example.com")
-        result = enricher.enrich_by_doi("10.1000/fake-doi")
+        result = await enricher.enrich_by_doi("10.1000/fake-doi")
 
         # El mensaje faltante produce un parse_response vacío, que map_to_csv_columns
         # filtra (valores vacíos se omiten), por lo que el resultado debe ser vacío
         assert result == {}
 
-    @patch("core.clients.enrichers.crossref_enricher.requests.Session")
-    def test_returns_empty_on_request_exception(self, MockSession):
-        import requests as req_lib
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_returns_empty_on_request_exception(self, MockSession):
+        import httpx
         session_instance = MockSession.return_value
-        session_instance.get.side_effect = req_lib.ConnectionError("timeout")
+        session_instance.get.side_effect = httpx.ConnectError("timeout")
 
         enricher = CrossrefEnricher(email="test@example.com")
-        result = enricher.enrich_by_doi("10.1000/fake-doi")
+        result = await enricher.enrich_by_doi("10.1000/fake-doi")
 
         assert result == {}
 
-    @patch("core.clients.enrichers.crossref_enricher.requests.Session")
-    def test_handles_multiple_authors(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_handles_multiple_authors(self, MockSession):
         work = _make_crossref_work(authors=[
             {"given": "Alice", "family": "Smith"},
             {"given": "Bob", "family": "Jones"},
@@ -174,32 +192,34 @@ class TestEnrichByDoi:
         session_instance.get.return_value = mock_resp
 
         enricher = CrossrefEnricher(email="test@example.com")
-        result = enricher.enrich_by_doi("10.1000/multi-author")
+        result = await enricher.enrich_by_doi("10.1000/multi-author")
 
         assert result["sedici.creator.person"] == "Smith, Alice || Jones, Bob"
 
-    @patch("core.clients.enrichers.crossref_enricher.requests.Session")
-    def test_handles_empty_authors(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_handles_empty_authors(self, MockSession):
         work = _make_crossref_work(authors=[])
         mock_resp = _mock_response(_make_crossref_response(work))
         session_instance = MockSession.return_value
         session_instance.get.return_value = mock_resp
 
         enricher = CrossrefEnricher(email="test@example.com")
-        result = enricher.enrich_by_doi("10.1000/no-authors")
+        result = await enricher.enrich_by_doi("10.1000/no-authors")
 
         # authors vacío se filtra; el campo no debe aparecer en el resultado
         assert "sedici.creator.person" not in result
 
-    @patch("core.clients.enrichers.crossref_enricher.requests.Session")
-    def test_handles_empty_container_title(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_handles_empty_container_title(self, MockSession):
         work = _make_crossref_work(container_title=[])
         mock_resp = _mock_response(_make_crossref_response(work))
         session_instance = MockSession.return_value
         session_instance.get.return_value = mock_resp
 
         enricher = CrossrefEnricher(email="test@example.com")
-        result = enricher.enrich_by_doi("10.1000/no-journal")
+        result = await enricher.enrich_by_doi("10.1000/no-journal")
 
         # journal vacío se filtra; el campo no debe aparecer en el resultado
         assert "sedici.relation.journalTitle" not in result
@@ -245,29 +265,31 @@ class TestExtractRelevantFields:
 
 class TestGetAndRetry:
 
-    @patch("core.clients.enrichers.crossref_enricher.requests.Session")
-    def test_returns_empty_dict_on_404(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_returns_empty_dict_on_404(self, MockSession):
         mock_resp = _mock_response({}, status_code=404)
         session_instance = MockSession.return_value
         session_instance.get.return_value = mock_resp
 
         enricher = CrossrefEnricher(email="test@example.com")
-        result = enricher._get("/works/10.1000/fake")
+        result = await enricher._get("/works/10.1000/fake")
 
         assert result == {}
 
-    @patch("core.clients.enrichers.crossref_enricher.requests.Session")
-    def test_raises_on_500(self, MockSession):
-        import requests as req_lib
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_raises_on_500(self, MockSession):
+        import httpx
         mock_resp = MagicMock()
         mock_resp.status_code = 500
-        mock_resp.raise_for_status.side_effect = req_lib.HTTPError("500")
+        mock_resp.raise_for_status.side_effect = httpx.HTTPError("500")
         session_instance = MockSession.return_value
         session_instance.get.return_value = mock_resp
 
         enricher = CrossrefEnricher(email="test@example.com")
-        with pytest.raises(req_lib.HTTPError):
-            enricher._get("/works/10.1000/fake")
+        with pytest.raises(httpx.HTTPError):
+            await enricher._get("/works/10.1000/fake")
 
 
 # ===========================================================================
@@ -277,10 +299,11 @@ class TestGetAndRetry:
 @pytest.mark.integration
 class TestCrossrefIntegration:
 
-    def test_enrich_by_doi_real(self):
+    @pytest.mark.asyncio
+    async def test_enrich_by_doi_real(self):
         """Test real contra la API de Crossref. Requiere conexión a internet."""
         enricher = CrossrefEnricher(email="test@crossref.org")
-        result = enricher.enrich_by_doi("10.1038/nature14539")
+        result = await enricher.enrich_by_doi("10.1038/nature14539")
 
         assert isinstance(result, dict)
         if result:
@@ -288,9 +311,10 @@ class TestCrossrefIntegration:
             assert "sedici.creator.person" in result
             assert result["dc.title"] != ""
 
-    def test_enrich_by_nonexistent_doi_returns_empty(self):
+    @pytest.mark.asyncio
+    async def test_enrich_by_nonexistent_doi_returns_empty(self):
         enricher = CrossrefEnricher(email="test@crossref.org")
-        result = enricher.enrich_by_doi("10.9999/nonexistent-doi-xyz")
+        result = await enricher.enrich_by_doi("10.9999/nonexistent-doi-xyz")
 
         assert isinstance(result, dict)
 
@@ -303,10 +327,11 @@ MANUAL_TEST_DOIS = [
     pytest.param("10.1038/nature14539", id="nature-article"),
 ]
 
+@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("doi", MANUAL_TEST_DOIS)
-def test_manual_doi(doi):
+async def test_manual_doi(doi):
     enricher = CrossrefEnricher(email="test@crossref.org")
-    result = enricher.enrich_by_doi(doi)
+    result = await enricher.enrich_by_doi(doi)
     print(f"\n[Crossref] DOI: '{doi}' => {result}")
     assert isinstance(result, dict)

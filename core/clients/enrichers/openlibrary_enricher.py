@@ -15,7 +15,7 @@ import logging
 import re
 from typing import Any
 
-import requests
+import httpx
 
 from core.clients.enrichers.base_enricher import BaseEnricher, BaseEnricherError
 
@@ -47,7 +47,7 @@ class OpenLibraryEnricher(BaseEnricher):
     def provider_name(self) -> str:
         return "OpenLibrary"
 
-    def enrich_by_isbn(self, isbn: str, schema: str = "sedici") -> dict:
+    async def enrich_by_isbn(self, isbn: str, schema: str = "sedici") -> dict:
         """
         Consulta la API de OpenLibrary a partir de un ISBN y retorna los
         metadatos parseados en el schema configurado.
@@ -59,7 +59,7 @@ class OpenLibraryEnricher(BaseEnricher):
         url = f"{self.base_url}/api/books"
         params = {"bibkeys": f"ISBN:{norm}", "format": "json", "jscmd": "data"}
         try:
-            response = self._session.get(url, params=params, timeout=self._timeout)
+            response = await self._session.get(url, params=params)
             if response.status_code != 200:
                 logger.debug(
                     "[OpenLibrary] HTTP %s para ISBN %s", response.status_code, norm,
@@ -70,7 +70,7 @@ class OpenLibraryEnricher(BaseEnricher):
             if not entry:
                 logger.debug("[OpenLibrary] ISBN %s no encontrado", norm)
                 return {}
-        except requests.RequestException as exc:
+        except httpx.HTTPError as exc:
             logger.warning("[OpenLibrary] Error para ISBN %s: %s", norm, exc)
             return {}
 

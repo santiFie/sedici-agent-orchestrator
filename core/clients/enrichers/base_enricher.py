@@ -5,7 +5,9 @@ Define el contrato que cumplen CrossrefEnricher, OpenAlexEnricher,
 DOINegotiationEnricher y OpenLibraryEnricher. El nodo de enriquecimiento
 trabaja contra esta interfaz, no contra implementaciones concretas.
 
-Diseñado para procesamiento síncrono por lote (nodo LangGraph sobre CSV).
+Los enriquecedores son async (`httpx.AsyncClient`): el nodo de enriquecimiento
+consulta varias filas a la vez sin bloquear el event loop. Cada instancia tiene
+su propio cliente HTTP, que se cierra con `aclose()`.
 """
 
 import logging
@@ -13,7 +15,7 @@ from abc import ABC, abstractmethod
 from datetime import datetime
 from typing import Any, Optional
 
-import requests
+import httpx
 from tenacity import (
     retry,
     retry_if_exception_type,
@@ -79,11 +81,19 @@ class BaseEnricher(ABC):
     def __init__(self, base_url: str, timeout: int = 15) -> None:
         self.base_url = base_url
         self._timeout = timeout
-        self._session = requests.Session()
-        self._session.headers.update({
-            "User-Agent": f"BulkImportPipeline/1.0",
-            "Accept": "application/json",
-        })
+        # `follow_redirects` mantiene el comportamiento de `requests`, que sigue las redirecciones en GET
+        self._session = httpx.AsyncClient(
+            headers={
+                "User-Agent": f"BulkImportPipeline/1.0",
+                "Accept": "application/json",
+            },
+            timeout=timeout,
+            follow_redirects=True,
+        )
+
+    async def aclose(self) -> None:
+        """Cierra el cliente HTTP y sus conexiones."""
+        await self._session.aclose()
 
     # ------------------------------------------------------------------
     # Propiedad obligatoria: nombre legible del enriquecedor
@@ -99,19 +109,19 @@ class BaseEnricher(ABC):
     # Estrategias de consulta (cada subclase implementa las que aplica)
     # ------------------------------------------------------------------
 
-    def enrich_by_doi(self, doi: str, schema: str = "sedici") -> dict:
+    async def enrich_by_doi(self, doi: str, schema: str = "sedici") -> dict:
         """Enriquecer a partir de un DOI. Devuelve {} si no soportado."""
         return {}
 
-    def enrich_by_title(self, title: str, schema: str = "sedici") -> dict:
+    async def enrich_by_title(self, title: str, schema: str = "sedici") -> dict:
         """Enriquecer a partir de un título. Devuelve {} si no soportado."""
         return {}
 
-    def enrich_by_issn(self, issn: str, schema: str = "sedici") -> dict:
+    async def enrich_by_issn(self, issn: str, schema: str = "sedici") -> dict:
         """Enriquecer a partir de un ISSN. Devuelve {} si no soportado."""
         return {}
 
-    def enrich_by_isbn(self, isbn: str, schema: str = "sedici") -> dict:
+    async def enrich_by_isbn(self, isbn: str, schema: str = "sedici") -> dict:
         """Enriquecer a partir de un ISBN. Devuelve {} si no soportado."""
         return {}
 
@@ -170,10 +180,10 @@ class BaseEnricher(ABC):
     # Health check
     # ------------------------------------------------------------------
 
-    def get_status(self) -> dict:
-        """Verificar disponibilidad de la API (no bloqueante)."""
+    async def get_status(self) -> dict:
+        """Verificar disponibilidad de la API."""
         try:
-            response = self._session.get(self.base_url, timeout=self._timeout)
+            response = await self._session.get(self.base_url)
             return {
                 "available": response.status_code < 500,
                 "status_code": response.status_code,
@@ -189,18 +199,18 @@ class BaseEnricher(ABC):
             }
 
     # ------------------------------------------------------------------
-    # HTTP con reintentos (síncrono, para procesamiento por lote)
+    # HTTP con reintentos
     # ------------------------------------------------------------------
 
     @retry(
-        retry=retry_if_exception_type(requests.RequestException),
+        retry=retry_if_exception_type(httpx.HTTPError),
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=2, max=10),
         reraise=True,
     )
-    def _get(self, url: str, **kwargs) -> dict:
+    async def _get(self, url: str, **kwargs) -> dict:
         """GET con reintentos exponenciales. Devuelve dict (JSON) o {} en 404."""
-        response = self._session.get(url, timeout=self._timeout, **kwargs)
+        response = await self._session.get(url, **kwargs)
         if response.status_code == 404:
             return {}
         response.raise_for_status()

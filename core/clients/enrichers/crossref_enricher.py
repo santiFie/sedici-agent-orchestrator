@@ -9,13 +9,14 @@ obtener mayor tasa de peticiones (ver https://api.crossref.org/swagger-ui/index.
 
 Flujo típico:
   enricher = CrossrefEnricher()
-  metadata = enricher.enrich_by_doi("10.1000/xyz123")
+  metadata = await enricher.enrich_by_doi("10.1000/xyz123")
+  await enricher.aclose()
 """
 
 import logging
 from typing import Any, Optional
 
-import requests
+import httpx
 from tenacity import (
     retry,
     retry_if_exception_type,
@@ -60,20 +61,20 @@ class CrossrefEnricher(BaseEnricher):
         return f"{self.base_url}{path}"
 
     @retry(
-        retry=retry_if_exception_type(requests.RequestException),
+        retry=retry_if_exception_type(httpx.HTTPError),
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=2, max=10),
         reraise=True,
     )
-    def _get(self, path: str) -> dict:
+    async def _get(self, path: str) -> dict:
         """GET con reintentos exponenciales. Devuelve JSON o {} en 404."""
-        response = self._session.get(self._url(path), timeout=self._timeout)
+        response = await self._session.get(self._url(path))
         if response.status_code == 404:
             return {}
         response.raise_for_status()
         return response.json()
 
-    def enrich_by_doi(self, doi: str, schema: str = "sedici") -> dict:
+    async def enrich_by_doi(self, doi: str, schema: str = "sedici") -> dict:
         """
         Recupera metadatos de un trabajo académico a partir de su DOI.
 
@@ -91,8 +92,8 @@ class CrossrefEnricher(BaseEnricher):
         doi_clean = str(doi).strip().lstrip("https://doi.org/").lstrip("http://dx.doi.org/")
 
         try:
-            data = self._get(f"/works/{doi_clean}")
-        except requests.RequestException as exc:
+            data = await self._get(f"/works/{doi_clean}")
+        except httpx.HTTPError as exc:
             logger.warning("[CrossrefEnricher] Error al consultar DOI '%s': %s", doi_clean, exc)
             return {}
 

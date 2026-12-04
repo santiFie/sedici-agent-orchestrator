@@ -18,7 +18,8 @@ def test_route_enrichment():
     assert route_enrichment({}) == "skip"
 
 
-def test_enrich_metadata_node_fills_generic_columns():
+@pytest.mark.asyncio
+async def test_enrich_metadata_node_fills_generic_columns():
     """Valida que enrich_metadata_node complete campos vacíos en generic_source_csv_path."""
     with tempfile.TemporaryDirectory() as tmpdir:
         csv_path = os.path.join(tmpdir, "generic_source.csv")
@@ -55,9 +56,9 @@ def test_enrich_metadata_node_fills_generic_columns():
              patch("core.nodes.enrichment_nodes._check_provider_health") as mock_health:
             
             mock_health.return_value = {"crossref": True, "openalex": True, "doi_negotiation": True, "openlibrary": True}
-            mock_factory.side_effect = lambda name: mock_crossref if name == "crossref" else MagicMock()
+            mock_factory.side_effect = lambda name: mock_crossref if name == "crossref" else MagicMock(spec=BaseEnricher)
 
-            result = enrich_metadata_node(state)
+            result = await enrich_metadata_node(state)
 
         assert "enrichment_stats" in result
         assert result["enrichment_stats"]["enriched_crossref"] == 1
