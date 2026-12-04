@@ -21,6 +21,7 @@ en el mismo nodo, una validación que ahora pasa (el operador ya corrigió el
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from typing import Any, Mapping, Optional
@@ -82,8 +83,14 @@ def _http_status(exc: BaseException) -> Optional[int]:
     return getattr(response, "status_code", None)
 
 
+def _check_target(collection: str) -> None:
+    """Login y GET de la colección (síncrono: el nodo lo corre en un hilo)."""
+    client = connect_dspace(read_dspace_credentials())
+    fetch_collection(client, collection)
+
+
 @traceable(name="ValidateDspaceTarget", run_type="chain")
-def validate_dspace_target(state: dict) -> dict[str, Any]:
+async def validate_dspace_target(state: dict) -> dict[str, Any]:
     """
     Valida las credenciales de DSpace y la existencia de la colección destino.
 
@@ -95,6 +102,10 @@ def validate_dspace_target(state: dict) -> dict[str, Any]:
       - Credenciales o colección inválidas → `DSPACE_AUTH_REJECTED`, `DSPACE_COLLECTION_NOT_FOUND`
         o `DSPACE_COLLECTION_INVALID` abierto (va a su `ErrorReview`).
       - DSpace no disponible (50X, sin conexión) → `DSPACE_UNAVAILABLE` (fatal).
+
+    El cliente de DSpace es síncrono: se corre con `asyncio.to_thread` para no
+    bloquear el event loop. El `TimeoutPolicy` del perfil corta la espera; si
+    vence, el clasificador del perfil lo reporta como `DSPACE_UNAVAILABLE`.
     """
     collection = (state.get("dspace_collection") or "").strip()
     if not is_valid_collection_uuid(collection):
@@ -103,8 +114,7 @@ def validate_dspace_target(state: dict) -> dict[str, Any]:
         return target_error("rejected", _VALIDATE_NODE, message, collection)
 
     try:
-        client = connect_dspace(read_dspace_credentials())
-        fetch_collection(client, collection)
+        await asyncio.to_thread(_check_target, collection)
     except (PermissionError, requests.RequestException) as exc:
         kind = classify_dspace_error(exc)
         if kind == "unavailable":

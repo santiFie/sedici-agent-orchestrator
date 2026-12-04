@@ -8,6 +8,9 @@ Para cada nodo del pipeline declara:
   - `agent`: el nodo de recuperación de N1, si tiene, y su presupuesto.
   - `review`: si tiene un `ErrorReview[<nodo>]` (D20).
   - `resume_points` y `continue_to`: a qué nodo lleva cada intención (D21).
+  - `timeout`: el `TimeoutPolicy` del nodo, si tiene. Solo se puede usar en
+    nodos async (LangGraph lo valida al compilar) y su clasificador tiene que
+    reconocer `NodeTimeoutError`.
 
 Los nodos `ErrorReview[<nodo>]` no se registran a mano: heredan la fase del
 nodo que revisan (D20).
@@ -22,9 +25,14 @@ from types import MappingProxyType
 from typing import Any, Mapping, Optional
 
 from langgraph.graph import END
-from langgraph.types import RetryPolicy
+from langgraph.types import RetryPolicy, TimeoutPolicy
 
-from core.errors.classifiers import Classifier, classify_deduplicate, crosswalk_classifier
+from core.errors.classifiers import (
+    Classifier,
+    classify_deduplicate,
+    crosswalk_classifier,
+    dspace_timeout_classifier,
+)
 from core.errors.intent import Intent, IntentKind
 from core.errors.transient import is_transient
 
@@ -65,6 +73,7 @@ class NodeProfile:
     review: bool = False                  # tiene ErrorReview[<nodo>]
     resume_points: Mapping[str, str] = field(default_factory=dict)  # punto lógico → nodo
     continue_to: Optional[str] = None     # destino de CONTINUE
+    timeout: Optional[TimeoutPolicy] = None  # deadline de cada intento del nodo
 
     @property
     def retry_policy(self) -> Optional[RetryPolicy]:
@@ -77,6 +86,20 @@ class NodeProfile:
 
 
 _INGEST, _CROSSWALK_DEDUP, _EXPORT = "Ingest", "CrosswalkDedup", "Export"
+
+# Deadlines por intento (F3 del plan async). Son mayores que el `poll_timeout`
+# del cliente más un margen para login, subida y descarga: normalmente vence
+# antes el polling, que da un error con más información. El `TimeoutPolicy`
+# corta los casos que el cliente no cubre (un request colgado en el límite del
+# timeout de lectura, una suma de esperas).
+_CROSSWALK_TIMEOUT = TimeoutPolicy(run_timeout=420)  # poll_timeout por defecto: 300 s
+_DEDUP_TIMEOUT = TimeoutPolicy(run_timeout=480)      # poll_timeout del deduplicador: 360 s
+
+# DSpace (F4, opción A): el cliente es síncrono y corre en un hilo con
+# `asyncio.to_thread`. Al vencer el deadline el nodo termina, pero el hilo sigue
+# hasta que vuelva su request: el cliente todavía no tiene timeout por request (H5).
+_DSPACE_VALIDATE_TIMEOUT = TimeoutPolicy(run_timeout=60)   # login + GET de la colección
+_DSPACE_PROCESS_TIMEOUT = TimeoutPolicy(run_timeout=420)   # zip + lanzamiento + polling (300 s) + archivos
 _DSPACE_TARGET = MappingProxyType({"dspace_target": "ValidateDspaceTarget"})
 
 _PROFILES: dict[str, NodeProfile] = {
@@ -93,6 +116,7 @@ _PROFILES: dict[str, NodeProfile] = {
     "MapSourceToGeneric":            NodeProfile(
         _CROSSWALK_DEDUP, NodeKind.EXTERNAL,
         classifier=crosswalk_classifier("source_csv_path", "source_crosswalk_config"),
+        timeout=_CROSSWALK_TIMEOUT,
     ),
     "BypassSourceCrosswalk":         NodeProfile(_CROSSWALK_DEDUP, NodeKind.LOCAL),
     "EnrichmentSubgraph":            NodeProfile(_CROSSWALK_DEDUP, NodeKind.SUBGRAPH),
@@ -100,11 +124,13 @@ _PROFILES: dict[str, NodeProfile] = {
     "MapSediciToGeneric":            NodeProfile(
         _CROSSWALK_DEDUP, NodeKind.EXTERNAL,
         classifier=crosswalk_classifier("repository_csv_path", "sedici_crosswalk_config"),
+        timeout=_CROSSWALK_TIMEOUT,
     ),
     "PreDedupSanitizer":             NodeProfile(_CROSSWALK_DEDUP, NodeKind.LOCAL),
     "Deduplicate":                   NodeProfile(
         _CROSSWALK_DEDUP, NodeKind.EXTERNAL,
         classifier=classify_deduplicate, agent="DedupRecoveryNode", review=True,
+        timeout=_DEDUP_TIMEOUT,
     ),
     "DedupRecoveryNode":             NodeProfile(_CROSSWALK_DEDUP, NodeKind.LLM),
     "MetadataReconciliation":        NodeProfile(_CROSSWALK_DEDUP, NodeKind.LOCAL),
@@ -113,13 +139,31 @@ _PROFILES: dict[str, NodeProfile] = {
     "MapToSediciFormat":             NodeProfile(
         _EXPORT, NodeKind.EXTERNAL,
         classifier=crosswalk_classifier("reconciled_csv_path", "sedici_target_crosswalk_config"),
+        timeout=_CROSSWALK_TIMEOUT,
     ),
     "MetadataCorrections":           NodeProfile(_EXPORT, NodeKind.LOCAL),
     "GenerateSafToImport":           NodeProfile(_EXPORT, NodeKind.LOCAL),
-    "ValidateDspaceTarget":          NodeProfile(_EXPORT, NodeKind.EXTERNAL, review=True, resume_points=_DSPACE_TARGET),
-    "DryRunImport":                  NodeProfile(_EXPORT, NodeKind.EXTERNAL, review=True, resume_points=_DSPACE_TARGET),
+    "ValidateDspaceTarget":          NodeProfile(
+        _EXPORT, NodeKind.EXTERNAL, review=True, resume_points=_DSPACE_TARGET,
+        classifier=dspace_timeout_classifier("DSPACE_UNAVAILABLE", "DSpace no respondió a tiempo al validar el destino"),
+        timeout=_DSPACE_VALIDATE_TIMEOUT,
+    ),
+    "DryRunImport":                  NodeProfile(
+        _EXPORT, NodeKind.EXTERNAL, review=True, resume_points=_DSPACE_TARGET,
+        classifier=dspace_timeout_classifier("DRY_RUN_FAILED", "El dry-run no terminó dentro del tiempo máximo del nodo"),
+        timeout=_DSPACE_PROCESS_TIMEOUT,
+    ),
     "ApproveImport":                 NodeProfile(_EXPORT, NodeKind.HITL, continue_to="ImportToDspace"),
-    "ImportToDspace":                NodeProfile(_EXPORT, NodeKind.PIVOT),
+    # Pivot: el timeout nunca se reintenta. El proceso pudo haberse lanzado igual en DSpace
+    "ImportToDspace":                NodeProfile(
+        _EXPORT, NodeKind.PIVOT,
+        classifier=dspace_timeout_classifier(
+            "IMPORT_OUTCOME_UNKNOWN",
+            "La importación no terminó dentro del tiempo máximo del nodo. "
+            "Verificar en DSpace si se crearon ítems antes de reintentar",
+        ),
+        timeout=_DSPACE_PROCESS_TIMEOUT,
+    ),
 }
 
 NODE_PROFILES: Mapping[str, NodeProfile] = MappingProxyType(_PROFILES)
@@ -177,7 +221,8 @@ def phase_map() -> dict[str, str]:
 def node_options(node: str) -> dict[str, Any]:
     """
     Argumentos de `StateGraph.add_node` para el manejo de errores de un nodo (D8, D27):
-    su `RetryPolicy` y, si es una hoja que sabe clasificar, el `error_handler` genérico.
+    su `RetryPolicy`, el `error_handler` genérico si es una hoja que sabe
+    clasificar, y su `TimeoutPolicy` si tiene.
     """
     from core.errors.handler import error_handler  # import local: handler depende de este módulo
 
@@ -187,6 +232,8 @@ def node_options(node: str) -> dict[str, Any]:
         options["retry_policy"] = profile.retry_policy
     if profile.handles_errors:
         options["error_handler"] = error_handler
+    if profile.timeout is not None:
+        options["timeout"] = profile.timeout
     return options
 
 

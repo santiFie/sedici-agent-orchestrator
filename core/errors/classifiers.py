@@ -15,6 +15,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional
 
+from langgraph.errors import NodeTimeoutError
+
 from core.clients.crosswalk_client import CrosswalkApiError
 from core.clients.deduplicator_client import DeduplicatorApiError
 from core.errors.transient import is_transient
@@ -45,10 +47,13 @@ def _service_attrs(exc: BaseException) -> dict[str, Any]:
 def classify_deduplicate(exc: BaseException, state: Mapping[str, Any]) -> Optional[Classification]:
     """
     `Deduplicate`:
+      - vence el `TimeoutPolicy` del nodo → `DEDUP_JOB_TIMEOUT`;
       - error de red o de sobrecarga → `DEDUP_SERVICE_UNAVAILABLE`;
       - cualquier otro `DeduplicatorApiError` → `DEDUP_DATA_REJECTED`, que va al agente de N1.
     """
     context = {"output_path": state.get("dedup_output_csv_path"), **_service_attrs(exc)}
+    if isinstance(exc, NodeTimeoutError):
+        return Classification("DEDUP_JOB_TIMEOUT", f"La deduplicación superó el tiempo máximo del nodo: {exc}", context)
     if is_transient(exc):
         return Classification("DEDUP_SERVICE_UNAVAILABLE", f"El deduplicador no responde: {exc}", context)
     if isinstance(exc, DeduplicatorApiError):
@@ -59,6 +64,7 @@ def classify_deduplicate(exc: BaseException, state: Mapping[str, Any]) -> Option
 def crosswalk_classifier(input_key: str, config_key: str) -> Classifier:
     """
     Clasificador de un nodo de crosswalk que lee `state[input_key]` con el config `state[config_key]`:
+      - vence el `TimeoutPolicy` del nodo → `CROSSWALK_JOB_TIMEOUT`;
       - error de red o de sobrecarga → `CROSSWALK_SERVICE_UNAVAILABLE`;
       - cualquier otro `CrosswalkApiError` → `CROSSWALK_JOB_FAILED`.
     """
@@ -68,10 +74,34 @@ def crosswalk_classifier(input_key: str, config_key: str) -> Classifier:
             "config_path": state.get(config_key, ""),
             **_service_attrs(exc),
         }
+        if isinstance(exc, NodeTimeoutError):
+            return Classification("CROSSWALK_JOB_TIMEOUT", f"El crosswalk superó el tiempo máximo del nodo: {exc}", context)
         if is_transient(exc):
             return Classification("CROSSWALK_SERVICE_UNAVAILABLE", f"El servicio de crosswalk no responde: {exc}", context)
         if isinstance(exc, CrosswalkApiError):
             return Classification("CROSSWALK_JOB_FAILED", f"El crosswalk falló: {exc}", context)
         return None
+
+    return classify
+
+
+def dspace_timeout_classifier(code: str, message: str) -> Classifier:
+    """
+    Clasificador de un nodo de DSpace (`ValidateDspaceTarget`, `DryRunImport`, `ImportToDspace`).
+
+    Esos nodos reportan sus errores de dominio ellos mismos (camino 1 de D9).
+    Solo clasifican el vencimiento de su `TimeoutPolicy`: la excepción se lanza
+    fuera del nodo y el nodo no la puede capturar. Cualquier otra excepción que
+    se les escape no se reconoce y la ejecución falla (D7).
+
+    Args:
+        code:    code del catálogo para el timeout.
+        message: texto del error; se le agrega el detalle del timeout.
+    """
+    def classify(exc: BaseException, state: Mapping[str, Any]) -> Optional[Classification]:
+        if not isinstance(exc, NodeTimeoutError):
+            return None
+        context = {"collection": state.get("dspace_collection") or "", "detail": str(exc)}
+        return Classification(code, f"{message} ({exc})", context)
 
     return classify

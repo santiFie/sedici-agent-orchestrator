@@ -20,9 +20,9 @@ Credenciales (variables de entorno o config):
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-import time
 from typing import Optional
 
 from core.clients.base_client import JwtRestClient, JwtRestClientError
@@ -59,7 +59,7 @@ class CrosswalkClient(JwtRestClient):
     # API pública
     # ------------------------------------------------------------------
 
-    def run_crosswalk(
+    async def run_crosswalk(
         self,
         csv_path: str,
         config_path: str,
@@ -84,15 +84,15 @@ class CrosswalkClient(JwtRestClient):
             CrosswalkApiError: Si la API retorna un error o el job falla.
             FileNotFoundError: Si alguno de los archivos no existe.
         """
-        self._ensure_authenticated()
-        job_id = self._submit_job(csv_path, config_path, description or {})
-        return self._download_result(job_id)
+        await self._ensure_authenticated()
+        job_id = await self._submit_job(csv_path, config_path, description or {})
+        return await self._download_result(job_id)
 
     # ------------------------------------------------------------------
     # Métodos internos
     # ------------------------------------------------------------------
 
-    def _submit_job(self, csv_path: str, config_path: str, description: dict) -> int:
+    async def _submit_job(self, csv_path: str, config_path: str, description: dict) -> int:
         """
         Sube el CSV y el config al endpoint POST /api/tool/crosswalk/.
 
@@ -112,9 +112,9 @@ class CrosswalkClient(JwtRestClient):
             data = {"description": json.dumps(description)}
 
             logger.debug("[CrosswalkClient] POST %s", url)
-            response = self._session.post(url, files=files, data=data)
+            response = await self._session.post(url, files=files, data=data)
 
-        if not response.ok:
+        if not response.is_success:
             raise CrosswalkApiError(
                 f"Error al enviar job de crosswalk: {response.status_code} — {response.text}",
                 http_status=response.status_code,
@@ -130,7 +130,7 @@ class CrosswalkClient(JwtRestClient):
 
         return job_id
 
-    def _download_result(self, job_id: int) -> bytes:
+    async def _download_result(self, job_id: int) -> bytes:
         """
         Hace polling intentando descargar el CSV resultado hasta obtener 200 OK.
 
@@ -153,10 +153,10 @@ class CrosswalkClient(JwtRestClient):
         elapsed = 0.0
 
         while elapsed < self.poll_timeout:
-            time.sleep(self.poll_interval)
+            await asyncio.sleep(self.poll_interval)
             elapsed += self.poll_interval
 
-            response = self._session.get(poll_url, params=params)
+            response = await self._session.get(poll_url, params=params)
 
             if response.status_code == 200:
                 logger.info(

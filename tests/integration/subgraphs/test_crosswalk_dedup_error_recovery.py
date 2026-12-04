@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 import pandas as pd
 import pytest
 
@@ -125,7 +125,7 @@ async def test_crosswalk_dedup_recovery_integration(recovery_workspace: dict):
         reasoning="Normalización mediante mapeo de mes a formato de dos dígitos.",
     )
 
-    with patch("core.nodes.dedup_node.DeduplicatorClient") as MockClient, \
+    with patch("core.nodes.dedup_node.DeduplicatorClient", return_value=AsyncMock()) as MockClient, \
          patch("core.agent.dedup_recovery.agent.invoke_recovery_agent", return_value=mock_decision), \
          patch("core.nodes.crosswalk_nodes._runner.run", return_value="ok"):
 

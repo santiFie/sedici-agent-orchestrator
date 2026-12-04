@@ -13,9 +13,9 @@ Flujo de uso típico:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
-import time
 from typing import Optional
 
 from core.clients.base_client import JwtRestClient, JwtRestClientError
@@ -65,7 +65,7 @@ class DeduplicatorClient(JwtRestClient):
     # API pública
     # ------------------------------------------------------------------
 
-    def detect_duplicates(
+    async def detect_duplicates(
         self,
         csv_file1_path: str,
         csv_file2_path: str,
@@ -84,20 +84,20 @@ class DeduplicatorClient(JwtRestClient):
         Returns:
             Contenido del CSV de resultados de deduplicación como bytes.
         """
-        self._ensure_authenticated()
-        job_id = self._submit_job(csv_file1_path, csv_file2_path, source_name, multithread)
+        await self._ensure_authenticated()
+        job_id = await self._submit_job(csv_file1_path, csv_file2_path, source_name, multithread)
         logger.info("[DeduplicatorClient] Job de deduplicación %s iniciado.", job_id)
 
-        self._wait_for_job(job_id)
+        await self._wait_for_job(job_id)
         logger.info("[DeduplicatorClient] Job %s completado. Descargando resultados.", job_id)
 
-        return self._download_results(job_id)
+        return await self._download_results(job_id)
 
     # ------------------------------------------------------------------
     # Métodos internos
     # ------------------------------------------------------------------
 
-    def _submit_job(
+    async def _submit_job(
         self,
         csv1_path: str,
         csv2_path: str,
@@ -116,9 +116,9 @@ class DeduplicatorClient(JwtRestClient):
                 "description": json.dumps(f"Deduplicación {source_name}"),
                 "multithread": "true" if multithread else "false",
             }
-            response = self._session.post(url, files=files, data=data)
+            response = await self._session.post(url, files=files, data=data)
 
-        if not response.ok:
+        if not response.is_success:
             raise DeduplicatorApiError(
                 f"Error al enviar deduplicación: {response.status_code} — {response.text}",
                 http_status=response.status_code,
@@ -132,7 +132,7 @@ class DeduplicatorClient(JwtRestClient):
 
         return job_id
 
-    def _wait_for_job(self, job_id: int) -> None:
+    async def _wait_for_job(self, job_id: int) -> None:
         """
         Hace polling sobre el estado del job hasta que termine (FINISHED/FAILED/CANCELLED).
 
@@ -143,11 +143,11 @@ class DeduplicatorClient(JwtRestClient):
         elapsed = 0.0
 
         while elapsed < self.poll_timeout:
-            time.sleep(self.poll_interval)
+            await asyncio.sleep(self.poll_interval)
             elapsed += self.poll_interval
 
-            response = self._session.get(status_url)
-            if not response.ok:
+            response = await self._session.get(status_url)
+            if not response.is_success:
                 raise DeduplicatorApiError(
                     f"Error al consultar estado del job {job_id}: "
                     f"{response.status_code} — {response.text}",
@@ -187,12 +187,12 @@ class DeduplicatorClient(JwtRestClient):
             job_id=job_id,
         )
 
-    def _download_results(self, job_id: int) -> bytes:
+    async def _download_results(self, job_id: int) -> bytes:
         """Descarga el CSV de resultados del job finalizado."""
         url = self._url(f"/api/tool/deduplicator/jobs/{job_id}/results/")
-        response = self._session.get(url)
+        response = await self._session.get(url)
 
-        if not response.ok:
+        if not response.is_success:
             raise DeduplicatorApiError(
                 f"Error al descargar resultados: {response.status_code} — {response.text}",
                 http_status=response.status_code,

@@ -9,6 +9,9 @@ Encapsula los tres nodos que ejecutan un crosswalk sobre CSVs:
 La lógica de invocación a la API REST del backend está encapsulada en
 `CrosswalkRunner`, un servicio sin estado que puede testearse de forma
 independiente al grafo LangGraph.
+
+Los nodos son async porque el cliente de crosswalk lo es: así corren en el
+event loop y su perfil puede llevar un `TimeoutPolicy` (F3 del plan async).
 """
 
 from __future__ import annotations
@@ -36,7 +39,7 @@ class CrosswalkRunner:
     lo que permite testear el crosswalk de forma independiente.
     """
 
-    def run(self, csv_input_path: str, config_json_path: str, csv_output_path: str) -> str:
+    async def run(self, csv_input_path: str, config_json_path: str, csv_output_path: str) -> str:
         """
         Aplica el crosswalk definido en config_json_path al CSV de entrada
         via la API REST del backend, y guarda el resultado en csv_output_path.
@@ -51,16 +54,19 @@ class CrosswalkRunner:
 
         Raises:
             CrosswalkApiError: Si la API retorna un error o el job falla.
-            requests.RequestException: Si no se puede conectar con el servicio.
+            httpx.HTTPError: Si no se puede conectar con el servicio o vence un timeout.
 
         Las excepciones se propagan sin envolver (D7 de H4): así la `RetryPolicy`
         reconoce las transitorias y el `error_handler` las clasifica por tipo.
         """
         client = CrosswalkClient()
-        result_bytes = client.run_crosswalk(
-            csv_path=csv_input_path,
-            config_path=config_json_path,
-        )
+        try:
+            result_bytes = await client.run_crosswalk(
+                csv_path=csv_input_path,
+                config_path=config_json_path,
+            )
+        finally:
+            await client.aclose()
         self._write_output(result_bytes, csv_output_path)
         return f"Éxito: Mapeo realizado correctamente. Archivo guardado en '{csv_output_path}'"
 
@@ -82,13 +88,13 @@ _runner = CrosswalkRunner()
 # Helpers públicos (re-exportados desde pipeline_nodes para compatibilidad)
 # ---------------------------------------------------------------------------
 
-def _run_crosswalk(csv_input_path: str, config_json_path: str, csv_output_path: str) -> str:
+async def _run_crosswalk(csv_input_path: str, config_json_path: str, csv_output_path: str) -> str:
     """
     Función helper de compatibilidad. Delega en CrosswalkRunner.run().
 
     Mantenida para no romper imports en tests y graph.py.
     """
-    return _runner.run(csv_input_path, config_json_path, csv_output_path)
+    return await _runner.run(csv_input_path, config_json_path, csv_output_path)
 
 
 def _save_csv(csv_bytes: bytes, output_path: str) -> dict[str, Any]:
@@ -115,12 +121,12 @@ def _save_csv(csv_bytes: bytes, output_path: str) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 @traceable(name="MapSourceToGeneric", run_type="chain")
-def map_source_to_generic(state: dict) -> dict[str, Any]:
+async def map_source_to_generic(state: dict) -> dict[str, Any]:
     """
     Paso 2a (crosswalk) — Mapea el CSV del repositorio origen al formato
     genérico entendido por el Deduplicador.
     """
-    result = _runner.run(
+    result = await _runner.run(
         csv_input_path=state["source_csv_path"],
         config_json_path=state["source_crosswalk_config"],
         csv_output_path=state["generic_source_csv_path"],
@@ -130,12 +136,12 @@ def map_source_to_generic(state: dict) -> dict[str, Any]:
 
 
 @traceable(name="MapSediciToGeneric", run_type="chain")
-def map_sedici_to_generic(state: dict) -> dict[str, Any]:
+async def map_sedici_to_generic(state: dict) -> dict[str, Any]:
     """
     Paso 2b — Mapea el CSV exportado de SEDICI al formato genérico
     entendido por el Deduplicador.
     """
-    result = _runner.run(
+    result = await _runner.run(
         csv_input_path=state["repository_csv_path"],
         config_json_path=state["sedici_crosswalk_config"],
         csv_output_path=state["generic_sedici_csv_path"],
@@ -145,14 +151,14 @@ def map_sedici_to_generic(state: dict) -> dict[str, Any]:
 
 
 @traceable(name="MapToSediciFormat", run_type="chain")
-def map_to_sedici_format(state: dict) -> dict[str, Any]:
+async def map_to_sedici_format(state: dict) -> dict[str, Any]:
     """
     Paso 5 — Mapeo final al formato esperado por SEDICI.
 
     Aplica el crosswalk del repositorio origen al formato de metadatos
     de SEDICI sobre el CSV reconciliado (metadatos originales completos).
     """
-    result = _runner.run(
+    result = await _runner.run(
         csv_input_path=state["reconciled_csv_path"],
         config_json_path=state["sedici_target_crosswalk_config"],
         csv_output_path=state["sedici_ready_csv_path"],

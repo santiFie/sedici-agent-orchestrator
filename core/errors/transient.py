@@ -9,10 +9,19 @@ cualquier `JwtRestClientError`, aunque el problema sean los datos (§7 del plan)
 Solo es transitorio lo que puede resolverse esperando: la conexión, un timeout
 de red o un status HTTP de sobrecarga o de gateway. Un 500 no entra: el servicio
 respondió y falló, y repetir el mismo pedido suele dar el mismo error.
+
+Se reconocen los errores de `requests` (cliente de DSpace) y de `httpx`
+(clientes de crosswalk, deduplicador y enriquecedores).
+
+`NodeTimeoutError` (vence el `TimeoutPolicy` del nodo) **no** es transitorio a
+propósito: reintentar el nodo vuelve a enviar el job entero, porque todavía no
+se reanuda por `job_id` (H7). El clasificador del nodo lo traduce a su code de
+timeout y el escalamiento lo lleva a la revisión "reintentar más tarde".
 """
 
 from __future__ import annotations
 
+import httpx
 import requests
 
 from core.clients.base_client import JwtRestClientError
@@ -26,6 +35,10 @@ def is_transient(exc: BaseException) -> bool:
         return True
     if isinstance(exc, requests.HTTPError):
         return exc.response is not None and exc.response.status_code in TRANSIENT_HTTP_STATUSES
+    if isinstance(exc, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)):
+        return True
+    if isinstance(exc, httpx.HTTPStatusError):
+        return exc.response.status_code in TRANSIENT_HTTP_STATUSES
     if isinstance(exc, JwtRestClientError):
         return exc.http_status in TRANSIENT_HTTP_STATUSES
     return False

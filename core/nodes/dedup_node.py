@@ -29,7 +29,7 @@ _NODE = "Deduplicate"
 
 
 @traceable(name="Deduplicate", run_type="chain")
-def deduplicate(state: dict) -> dict[str, Any]:
+async def deduplicate(state: dict) -> dict[str, Any]:
     """
     Paso 3 — Deduplicación de ítems a importar contra SEDICI.
 
@@ -46,11 +46,14 @@ def deduplicate(state: dict) -> dict[str, Any]:
     _log_csv_columns(state["generic_source_csv_path"], "origen")
 
     client = DeduplicatorClient()
-    csv_bytes = client.detect_duplicates(
-        csv_file1_path=state["generic_sedici_csv_path"],
-        csv_file2_path=state["generic_source_csv_path"],
-        source_name=source_name,
-    )
+    try:
+        csv_bytes = await client.detect_duplicates(
+            csv_file1_path=state["generic_sedici_csv_path"],
+            csv_file2_path=state["generic_source_csv_path"],
+            source_name=source_name,
+        )
+    finally:
+        await client.aclose()
 
     output_path = state["dedup_output_csv_path"]
     try:

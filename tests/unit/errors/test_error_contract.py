@@ -17,6 +17,7 @@ from typing import Annotated, Optional, TypedDict
 from unittest.mock import MagicMock, patch
 
 import pytest
+import httpx
 import requests
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -297,30 +298,32 @@ class TestClientExceptionAttributes:
         assert str(exc) == "mensaje"
         assert (exc.http_status, exc.job_id, exc.detail) == (None, None, None)
 
-    def test_failed_job_carries_job_id_and_observations(self):
+    @pytest.mark.asyncio
+    async def test_failed_job_carries_job_id_and_observations(self):
         client = DeduplicatorClient(base_url="http://localhost:8000", poll_interval=0.01)
-        resp = MagicMock(spec=requests.Response)
-        resp.ok = True
+        resp = MagicMock(spec=httpx.Response)
+        resp.is_success = True
         resp.json.return_value = {"status": "FAILED", "progress": 25.0, "observations": "columna vacía"}
 
         with patch.object(client._session, "get", return_value=resp):
             with pytest.raises(DeduplicatorApiError) as info:
-                client._wait_for_job(job_id=88)
+                await client._wait_for_job(job_id=88)
 
         assert info.value.job_id == 88
         assert info.value.detail == "columna vacía"
         assert "falló en el servidor" in str(info.value)
 
-    def test_http_error_carries_status(self):
+    @pytest.mark.asyncio
+    async def test_http_error_carries_status(self):
         client = DeduplicatorClient(base_url="http://localhost:8000")
-        resp = MagicMock(spec=requests.Response)
-        resp.ok = False
+        resp = MagicMock(spec=httpx.Response)
+        resp.is_success = False
         resp.status_code = 404
         resp.text = "no encontrado"
 
         with patch.object(client._session, "get", return_value=resp):
             with pytest.raises(DeduplicatorApiError) as info:
-                client._download_results(job_id=5)
+                await client._download_results(job_id=5)
 
         assert (info.value.http_status, info.value.job_id, info.value.detail) == (404, 5, "no encontrado")
 
@@ -367,7 +370,7 @@ _CORE = Path(__file__).resolve().parents[3] / "core"
 # Llamadas que reciben un code como primer argumento literal
 _EMITTERS = re.compile(r'(?:build_error|Classification|_fatal|_fail)\(\s*"([A-Z][A-Z_]+)"')
 # Codes que el catálogo declara pero ningún nodo emite todavía, con el motivo
-_NOT_EMITTED_YET = {"DEDUP_JOB_TIMEOUT": "el timeout del polling se trata en H5"}
+_NOT_EMITTED_YET: dict[str, str] = {}
 
 
 def _emitted_codes() -> set[str]:

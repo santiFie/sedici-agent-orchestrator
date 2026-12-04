@@ -8,7 +8,7 @@ ExportSubgraph con artefactos incompletos o inexistentes.
 Estos tests usan subgrafos y nodos sustitutos (stubs): no requieren Docker ni LLM.
 """
 
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from langgraph.graph import END, START, StateGraph
@@ -46,8 +46,12 @@ def _stub_phase(name: str, calls: list[str], update: dict | None = None, raises:
 
 
 def _stub_node(name: str, calls: list[str], update: dict | None = None):
-    """Devuelve un nodo síncrono que registra su ejecución y devuelve `update`."""
-    def node(state: dict) -> dict:
+    """
+    Devuelve un nodo que registra su ejecución y devuelve `update`.
+
+    Es async: algunos nodos reemplazados tienen `TimeoutPolicy`, que LangGraph solo acepta async.
+    """
+    async def node(state: dict) -> dict:
         calls.append(name)
         return update or {}
 
@@ -126,7 +130,7 @@ async def test_crosswalk_dedup_stops_after_unresolved_dedup_error(monkeypatch, t
     monkeypatch.setattr("core.errors.wiring.ErrorReview", UnresolvedReview)
 
     # Deduplicate real (con su error_handler), con el servicio rechazando los datos
-    client = MagicMock()
+    client = AsyncMock()
     client.detect_duplicates.side_effect = DeduplicatorApiError("deduplicador no disponible")
     monkeypatch.setattr("core.nodes.dedup_node.DeduplicatorClient", lambda: client)
 

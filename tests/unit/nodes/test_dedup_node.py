@@ -3,9 +3,9 @@ Tests unitarios para el nodo Deduplicate (core/nodes/dedup_node.py).
 """
 
 import os
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
-import requests
+import httpx
 
 from core.nodes.dedup_node import deduplicate, _log_csv_columns
 
@@ -13,7 +13,8 @@ from core.nodes.dedup_node import deduplicate, _log_csv_columns
 class TestDeduplicateNode:
     """Verifica la invocación aislada del cliente de deduplicación y el guardado de resultados."""
 
-    def test_deduplicate_success(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_deduplicate_success(self, tmp_path):
         sedici_csv = tmp_path / "generic_sedici.csv"
         sedici_csv.write_text("id,title,author\nsedici_1,Articulo SEDICI,Perez")
         source_csv = tmp_path / "generic_source.csv"
@@ -32,12 +33,12 @@ class TestDeduplicateNode:
             b"source_1,sedici_1,95.0\n"
         )
 
-        with patch("core.nodes.dedup_node.DeduplicatorClient") as mock_client_cls:
-            mock_client = MagicMock()
+        with patch("core.nodes.dedup_node.DeduplicatorClient", return_value=AsyncMock()) as mock_client_cls:
+            mock_client = AsyncMock()
             mock_client.detect_duplicates.return_value = expected_bytes
             mock_client_cls.return_value = mock_client
 
-            result = deduplicate(state)
+            result = await deduplicate(state)
 
             assert result["node_errors"] == {"Deduplicate": None}  # clear_error
             mock_client.detect_duplicates.assert_called_once_with(
@@ -55,7 +56,8 @@ class TestDeduplicateNode:
         # Debe capturar y advertir en logger sin crashear
         _log_csv_columns(non_existent, "TEST")
 
-    def test_deduplicate_client_error_propagates(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_deduplicate_client_error_propagates(self, tmp_path):
         """
         Desde F5 el nodo no captura la excepción del servicio: la reintenta la
         RetryPolicy y la clasifica el error_handler (ver tests/unit/errors).
@@ -72,35 +74,37 @@ class TestDeduplicateNode:
             "dedup_output_csv_path": str(tmp_path / "out.csv"),
         }
 
-        with patch("core.nodes.dedup_node.DeduplicatorClient") as mock_client_cls:
-            mock_client = MagicMock()
-            mock_client.detect_duplicates.side_effect = requests.ConnectionError("Deduplicator backend down")
+        with patch("core.nodes.dedup_node.DeduplicatorClient", return_value=AsyncMock()) as mock_client_cls:
+            mock_client = AsyncMock()
+            mock_client.detect_duplicates.side_effect = httpx.ConnectError("Deduplicator backend down")
             mock_client_cls.return_value = mock_client
 
-            with pytest.raises(requests.ConnectionError, match="Deduplicator backend down"):
-                deduplicate(state)
+            with pytest.raises(httpx.ConnectError, match="Deduplicator backend down"):
+                await deduplicate(state)
 
-    def test_deduplicate_unknown_exception_propagates(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_deduplicate_unknown_exception_propagates(self, tmp_path):
         """D7 de H4: lo que el clasificador no reconoce no se convierte en error del nodo."""
         state = {
             "generic_sedici_csv_path": str(tmp_path / "a.csv"),
             "generic_source_csv_path": str(tmp_path / "b.csv"),
             "dedup_output_csv_path": str(tmp_path / "out.csv"),
         }
-        with patch("core.nodes.dedup_node.DeduplicatorClient") as mock_client_cls:
+        with patch("core.nodes.dedup_node.DeduplicatorClient", return_value=AsyncMock()) as mock_client_cls:
             mock_client_cls.return_value.detect_duplicates.side_effect = KeyError("columna")
             with pytest.raises(KeyError):
-                deduplicate(state)
+                await deduplicate(state)
 
-    def test_deduplicate_output_write_failure_is_reported(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_deduplicate_output_write_failure_is_reported(self, tmp_path):
         """Antes de H4, `_save_csv` devolvía {"error": ...} y el error se perdía."""
         state = {
             "generic_sedici_csv_path": str(tmp_path / "a.csv"),
             "generic_source_csv_path": str(tmp_path / "b.csv"),
             "dedup_output_csv_path": str(tmp_path / "out.csv"),
         }
-        with patch("core.nodes.dedup_node.DeduplicatorClient") as mock_client_cls, \
+        with patch("core.nodes.dedup_node.DeduplicatorClient", return_value=AsyncMock()) as mock_client_cls, \
              patch("core.nodes.dedup_node._save_csv", side_effect=OSError("disco lleno")):
             mock_client_cls.return_value.detect_duplicates.return_value = b"id\n"
-            result = deduplicate(state)
+            result = await deduplicate(state)
         assert result["termination"]["code"] == "DEDUP_OUTPUT_WRITE_FAILED"

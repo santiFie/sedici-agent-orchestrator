@@ -17,6 +17,8 @@ credenciales se leen de un .env temporal con la función real.
 No requieren Docker ni LLM.
 """
 
+import dataclasses
+import time
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -24,9 +26,10 @@ import pytest
 import pytest_asyncio
 import requests
 from langgraph.checkpoint.memory import InMemorySaver
-from langgraph.types import Command
+from langgraph.types import Command, TimeoutPolicy
 
 import core.clients.dspace_import_client as client_module
+import core.errors.profiles as profiles_module
 import core.nodes.dspace_target_node as target_node_module
 import core.nodes.import_node as import_node_module
 import core.subgraphs.export as export_module
@@ -72,6 +75,7 @@ class FakeDSpace:
     fetched: list = field(default_factory=list)
     runs: list = field(default_factory=list)  # validate_only de cada proceso lanzado
     configs: list = field(default_factory=list)
+    real_delay: float = 0.0  # segundos que tarda la importación definitiva (bloquea el hilo)
 
     def connect(self, credentials):
         if credentials.password != GOOD_PASSWORD:
@@ -90,6 +94,8 @@ class FakeDSpace:
         self.runs.append(cfg.validate_only)
         self.configs.append(cfg)
         outcome = self.dry_run if cfg.validate_only else self.real
+        if not cfg.validate_only and self.real_delay:
+            time.sleep(self.real_delay)
         if isinstance(outcome, Exception):
             raise outcome
         return outcome
@@ -126,6 +132,11 @@ def base_state(tmp_path):
     }
 
 
+async def _noop_node(state: dict) -> dict:
+    """Stub async: `MapToSediciFormat` tiene `TimeoutPolicy`, que LangGraph solo acepta en nodos async."""
+    return {}
+
+
 @pytest_asyncio.fixture
 async def export_flow(monkeypatch, fake_dspace):
     """
@@ -138,7 +149,7 @@ async def export_flow(monkeypatch, fake_dspace):
         "metadata_corrections",
         "generate_saf_to_import",
     ):
-        monkeypatch.setattr(export_module, name, lambda state: {})
+        monkeypatch.setattr(export_module, name, _noop_node)
 
     graph = await export_module.build_export_subgraph(checkpointer=InMemorySaver())
     config = {"configurable": {"thread_id": "test-dspace-import"}}
@@ -180,6 +191,33 @@ async def test_import_runs_once_after_dry_run_and_approval(export_flow, fake_dsp
     assert _interrupt(result) is None
     assert fake_dspace.runs == [True, False]
     assert "termination" not in result
+
+
+@pytest.fixture
+def short_import_timeout(monkeypatch):
+    """`TimeoutPolicy` corto para ImportToDspace. Se pide antes que `export_flow`, que compila el grafo."""
+    profile = profiles_module.get_profile("ImportToDspace")
+    monkeypatch.setitem(
+        profiles_module._PROFILES, "ImportToDspace",
+        dataclasses.replace(profile, timeout=TimeoutPolicy(run_timeout=0.05)),
+    )
+
+
+@pytest.mark.asyncio
+async def test_import_timeout_is_outcome_unknown_and_never_retried(short_import_timeout, export_flow, fake_dspace, base_state):
+    """
+    Vence el `TimeoutPolicy` del pivot mientras el hilo sigue esperando a DSpace:
+    se informa `IMPORT_OUTCOME_UNKNOWN` (DSpace pudo haber importado) y no se reintenta.
+    """
+    fake_dspace.real_delay = 0.3
+    await export_flow(base_state)
+
+    result = await export_flow(Command(resume={"option_id": "approve"}))
+
+    assert result["termination"]["kind"] == "fatal"
+    assert result["termination"]["code"] == "IMPORT_OUTCOME_UNKNOWN"
+    assert result["termination"]["node"] == "ImportToDspace"
+    assert fake_dspace.runs == [True, False]  # una sola importación definitiva
 
 
 @pytest.mark.asyncio
@@ -340,23 +378,25 @@ async def test_failed_dry_run_is_fatal_without_approval(export_flow, fake_dspace
     ],
     ids=["process_failed", "poll_timeout", "missing_process_id", "launch_502", "launch_rejected"],
 )
-def test_real_import_failure_leaves_fatal_termination(fake_dspace, base_state, real, expected_code):
+@pytest.mark.asyncio
+async def test_real_import_failure_leaves_fatal_termination(fake_dspace, base_state, real, expected_code):
     """Cada resultado distinto de COMPLETED deja una finalización fatal en lugar de `{}`."""
     fake_dspace.real = real
 
-    result = import_to_dspace(base_state)
+    result = await import_to_dspace(base_state)
 
     assert result["termination"]["kind"] == "fatal"
     assert result["termination"]["code"] == expected_code
 
 
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("state_value", "expected"), [(None, True), (False, False)], ids=["default", "explicit_false"])
-def test_exclude_bitstreams_defaults_to_true_but_respects_false(fake_dspace, base_state, state_value, expected):
+async def test_exclude_bitstreams_defaults_to_true_but_respects_false(fake_dspace, base_state, state_value, expected):
     """Regresión: `state.get(...) or True` ignoraba un False explícito."""
     state = dict(base_state)
     if state_value is not None:
         state["import_exclude_bitstreams"] = state_value
 
-    import_to_dspace(state)
+    await import_to_dspace(state)
 
     assert fake_dspace.configs[-1].exclude_bitstreams is expected

@@ -14,8 +14,10 @@ import operator
 from typing import Annotated, Any, Optional, TypedDict
 from unittest.mock import MagicMock
 
+import httpx
 import pytest
 import requests
+from langgraph.errors import NodeTimeoutError
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import RetryPolicy
@@ -74,6 +76,14 @@ def _http_error(status: int) -> requests.HTTPError:
         (DeduplicatorApiError("x", http_status=400), False),
         (DeduplicatorApiError("falló en el servidor"), False),  # sin status: datos, no red
         (CrosswalkApiError("x", http_status=504), True),
+        (httpx.ConnectError("down"), True),
+        (httpx.ReadTimeout("slow"), True),
+        (httpx.RemoteProtocolError("cortado"), True),
+        (httpx.HTTPStatusError("x", request=httpx.Request("GET", "http://s"), response=httpx.Response(503)), True),
+        (httpx.HTTPStatusError("x", request=httpx.Request("GET", "http://s"), response=httpx.Response(500)), False),
+        (httpx.UnsupportedProtocol("ftp"), False),
+        # Reintentar el nodo reenviaría el job entero (H7): se revisa, no se reintenta
+        (NodeTimeoutError("Deduplicate", 481.0, kind="run", run_timeout=480.0), False),
         (RuntimeError("x"), False),
         (ValueError("x"), False),
         (OSError("x"), False),
@@ -100,6 +110,24 @@ class TestClassifiers:
         assert result.code == "DEDUP_DATA_REJECTED"
         assert result.context["job_id"] == 9 and result.context["detail"] == "columna vacía"
 
+    def test_node_timeouts(self):
+        timeout = NodeTimeoutError("N", 1.0, kind="run", run_timeout=1.0)
+        assert classify_deduplicate(timeout, {}).code == "DEDUP_JOB_TIMEOUT"
+        assert crosswalk_classifier("a", "b")(timeout, {"a": "/a", "b": "/b"}).code == "CROSSWALK_JOB_TIMEOUT"
+
+    def test_dspace_nodes_only_classify_their_timeout(self):
+        """Los nodos de DSpace reportan sus errores de dominio; el clasificador solo ve el `TimeoutPolicy`."""
+        timeout = NodeTimeoutError("N", 1.0, kind="run", run_timeout=1.0)
+        expected = {
+            "ValidateDspaceTarget": "DSPACE_UNAVAILABLE",
+            "DryRunImport": "DRY_RUN_FAILED",
+            "ImportToDspace": "IMPORT_OUTCOME_UNKNOWN",
+        }
+        for node, code in expected.items():
+            classify = get_profile(node).classifier
+            assert classify(timeout, {"dspace_collection": "c"}).code == code
+            assert classify(requests.ConnectionError("x"), {}) is None
+
     def test_dedup_unknown_exception(self):
         assert classify_deduplicate(KeyError("x"), {}) is None
 
@@ -118,6 +146,12 @@ class TestClassifiers:
             (classify_deduplicate, requests.ConnectionError("x"), {}),
             (classify_deduplicate, DeduplicatorApiError("x", http_status=400, job_id=1, detail="d"), {}),
             (crosswalk_classifier("a", "b"), CrosswalkApiError("x"), {"a": "/a", "b": "/b"}),
+            (classify_deduplicate, NodeTimeoutError("N", 1.0, kind="run", run_timeout=1.0), {}),
+            (crosswalk_classifier("a", "b"), NodeTimeoutError("N", 1.0, kind="run", run_timeout=1.0), {"a": "/a", "b": "/b"}),
+            *[
+                (get_profile(node).classifier, NodeTimeoutError(node, 1.0, kind="run", run_timeout=1.0), {"dspace_collection": "c"})
+                for node in ("ValidateDspaceTarget", "DryRunImport", "ImportToDspace")
+            ],
         ],
     )
     def test_classifications_fit_the_catalog(self, classify, exc, state):
@@ -165,6 +199,13 @@ class TestProfiles:
         assert options["error_handler"] is error_handler
         assert options["retry_policy"].retry_on is is_transient
         assert "error_handler" not in node_options("ValidateInputCSVs")
+
+    def test_timeouts_only_on_nodes_that_classify_them(self):
+        """Un `TimeoutPolicy` sin clasificador haría fallar la ejecución con `NodeTimeoutError`."""
+        for node, profile in NODE_PROFILES.items():
+            if profile.timeout is not None:
+                assert profile.handles_errors, node
+                assert node_options(node)["timeout"] is profile.timeout
 
     def test_agents_and_reviews_are_known_nodes(self):
         for node, profile in NODE_PROFILES.items():

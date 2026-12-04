@@ -227,11 +227,12 @@ class TestExportSubgraphTopology:
 class TestExportServicesHealth:
     """Diagnóstico preliminar de los servicios reales requeridos para los tests de integración."""
 
-    def test_servicio_crosswalk_disponible(self):
+    @pytest.mark.asyncio
+    async def test_servicio_crosswalk_disponible(self):
         """El servicio de backend de Crosswalk responde y permite autenticación JWT."""
-        client = CrosswalkClient()
-        client.login()
-        assert client._authenticated is True, "Debe haberse autenticado exitosamente contra Crosswalk."
+        async with CrosswalkClient() as client:
+            await client.login()
+            assert client._authenticated is True, "Debe haberse autenticado exitosamente contra Crosswalk."
 
     def test_servicio_dspace_disponible_y_coleccion_accesible(self):
         """DSpace REST API responde, autentica credenciales y la colección de prueba existe."""

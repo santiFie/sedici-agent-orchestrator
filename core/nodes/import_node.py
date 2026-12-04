@@ -13,10 +13,16 @@ Ningún nodo falla en silencio: cada resultado distinto de "completado" deja un
 `ErrorContract`, abierto en `node_errors` (para su `ErrorReview`) o como causa
 de la finalización en `termination`.
 La importación definitiva nunca se reintenta de forma automática.
+
+El cliente de DSpace es síncrono: DryRunImport e ImportToDspace lo corren con
+`asyncio.to_thread` para no bloquear el event loop, y su perfil les da un
+`TimeoutPolicy`. Si vence, el hilo sigue hasta que termine su request; el
+clasificador del perfil reporta `DRY_RUN_FAILED` o `IMPORT_OUTCOME_UNKNOWN`.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from typing import Any, Mapping, Optional
@@ -75,8 +81,14 @@ def _fatal(code: str, node: str, message: str, **context: Any) -> dict[str, Any]
 # DryRunImport
 # ---------------------------------------------------------------------------
 
+def _connect_and_run(cfg: DSpaceImportConfig):
+    """Login y proceso de importación (síncrono: el nodo lo corre en un hilo)."""
+    client = connect_dspace(read_dspace_credentials())
+    return run_import_process(client, cfg)
+
+
 @traceable(name="DryRunImport", run_type="chain")
-def dry_run_import(state: dict) -> dict[str, Any]:
+async def dry_run_import(state: dict) -> dict[str, Any]:
     """
     Ejecuta la importación con `-v` (solo validación, sin cambios en DSpace).
 
@@ -89,8 +101,7 @@ def dry_run_import(state: dict) -> dict[str, Any]:
     cfg = _build_import_config(state, validate_only=True)
 
     try:
-        client = connect_dspace(read_dspace_credentials())
-        run = run_import_process(client, cfg)
+        run = await asyncio.to_thread(_connect_and_run, cfg)
     except (PermissionError, requests.RequestException) as exc:
         kind = classify_dspace_error(exc)
         if kind == "auth":
@@ -220,7 +231,7 @@ approve_import = ApproveImportReview()
 # ---------------------------------------------------------------------------
 
 @traceable(name="ImportToDspace", run_type="chain")
-def import_to_dspace(state: dict) -> dict[str, Any]:
+async def import_to_dspace(state: dict) -> dict[str, Any]:
     """
     Importación definitiva a DSpace/SEDICI vía Scripts API (tarea *pivot*).
 
@@ -234,12 +245,12 @@ def import_to_dspace(state: dict) -> dict[str, Any]:
       - Proceso COMPLETED → sin cambios en el estado (el mapfile se escribe en disco).
       - Rechazo antes de crear el proceso o proceso FAILED → fatal `IMPORT_FAILED`.
       - Sin respuesta confiable (50X o corte al lanzar, sin processId, timeout del
-        polling) → fatal `IMPORT_OUTCOME_UNKNOWN`: DSpace pudo haber importado ítems.
+        polling o del nodo) → fatal `IMPORT_OUTCOME_UNKNOWN`: DSpace pudo haber importado ítems.
     """
     cfg = _build_import_config(state, validate_only=False)
 
     try:
-        client = connect_dspace(read_dspace_credentials())
+        client = await asyncio.to_thread(connect_dspace, read_dspace_credentials())
     except (PermissionError, requests.RequestException) as exc:
         if classify_dspace_error(exc) is None:
             raise
@@ -250,7 +261,7 @@ def import_to_dspace(state: dict) -> dict[str, Any]:
         )
 
     try:
-        run = run_import_process(client, cfg)
+        run = await asyncio.to_thread(run_import_process, client, cfg)
     except requests.RequestException as exc:
         kind = classify_dspace_error(exc)
         if kind is None:

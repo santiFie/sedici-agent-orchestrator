@@ -130,6 +130,12 @@ _CODES: dict[str, ErrorCodeSpec] = {
         context_model=CrosswalkJobContext,
         review=_RETRY_LATER_REVIEW,
     ),
+    "CROSSWALK_JOB_TIMEOUT": ErrorCodeSpec(
+        category=ErrorCategory.TRANSIENT,
+        description="El crosswalk no terminó dentro del tiempo máximo del nodo.",
+        context_model=CrosswalkJobContext,
+        review=_RETRY_LATER_REVIEW,
+    ),
     "CROSSWALK_JOB_FAILED": ErrorCodeSpec(
         category=ErrorCategory.FATAL,
         description="El servicio de crosswalk rechazó o no pudo completar el job.",
