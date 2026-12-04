@@ -3,7 +3,8 @@ Tests unitarios para los nodos del subgrafo de Ingesta (core/nodes/ingest_nodes.
 """
 
 import os
-from unittest.mock import MagicMock, patch
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
 import pandas as pd
 import pytest
 
@@ -92,7 +93,7 @@ class TestPdfIngestNode:
         }
 
         with patch("core.nodes.ingest_nodes.Minio") as mock_minio_cls, \
-             patch("core.nodes.ingest_nodes.httpx.post") as mock_httpx_post:
+             patch("core.nodes.ingest_nodes._extract_metadata", new_callable=AsyncMock) as mock_extract:
 
             mock_minio = MagicMock()
             mock_minio.bucket_exists.return_value = True
@@ -100,10 +101,7 @@ class TestPdfIngestNode:
             mock_minio.get_object.return_value = mock_resp
             mock_minio_cls.return_value = mock_minio
 
-            mock_api_resp = MagicMock()
-            mock_api_resp.raise_for_status.return_value = None
-            mock_api_resp.json.return_value = metadata_payload
-            mock_httpx_post.return_value = mock_api_resp
+            mock_extract.return_value = metadata_payload["data"]
 
             result = await pdf_ingest_node(state)
 
@@ -173,11 +171,13 @@ class TestPdfIngestNode:
     async def test_failed_pdfs_go_to_quarantine(self, tmp_path):
         """D16: un PDF que falla va a la cuarentena y no es un error del nodo."""
         state = {"workspace_dir": str(tmp_path), "minio_bucket": "importacion"}
-        ok_resp = MagicMock()
-        ok_resp.json.return_value = {"data": {"title": "Ok"}}
+        async def extract(_http, filename, _bytes):
+            if filename == "b.pdf":
+                raise RuntimeError("PDF corrupto")
+            return {"title": "Ok"}
 
         with patch("core.nodes.ingest_nodes.Minio", return_value=self._minio_with(["a.pdf", "b.pdf"])), \
-             patch("core.nodes.ingest_nodes.httpx.post", side_effect=[ok_resp, RuntimeError("PDF corrupto")]):
+             patch("core.nodes.ingest_nodes._extract_metadata", side_effect=extract):
             result = await pdf_ingest_node(state)
 
         assert "node_errors" not in result and "termination" not in result
@@ -193,7 +193,7 @@ class TestPdfIngestNode:
         names = [f"f{i}.pdf" for i in range(7)]
 
         with patch("core.nodes.ingest_nodes.Minio", return_value=self._minio_with(names)), \
-             patch("core.nodes.ingest_nodes.httpx.post", side_effect=RuntimeError("caído")):
+             patch("core.nodes.ingest_nodes._extract_metadata", new_callable=AsyncMock, side_effect=RuntimeError("caído")):
             result = await pdf_ingest_node(state)
 
         termination = result["termination"]
@@ -235,7 +235,7 @@ class TestPdfIngestNode:
         }
 
         with patch("core.nodes.ingest_nodes.Minio") as mock_minio_cls, \
-             patch("core.nodes.ingest_nodes.httpx.post") as mock_httpx_post:
+             patch("core.nodes.ingest_nodes._extract_metadata", new_callable=AsyncMock) as mock_extract:
 
             mock_minio = MagicMock()
             mock_minio.bucket_exists.return_value = True
@@ -243,10 +243,7 @@ class TestPdfIngestNode:
             mock_minio.get_object.return_value = mock_resp
             mock_minio_cls.return_value = mock_minio
 
-            mock_api_resp = MagicMock()
-            mock_api_resp.raise_for_status.return_value = None
-            mock_api_resp.json.return_value = metadata_payload
-            mock_httpx_post.return_value = mock_api_resp
+            mock_extract.return_value = metadata_payload["data"]
 
             result = await pdf_ingest_node(state)
             df = pd.read_csv(result["source_csv_path"])
@@ -256,3 +253,43 @@ class TestPdfIngestNode:
             assert df.iloc[0]["director"] == "Profesor, Carlos|Dra, Maria"
             assert "Profesor, Carlos" not in df.iloc[0]["author"]
 
+
+    @pytest.mark.asyncio
+    async def test_concurrency_is_bounded_by_semaphore(self, tmp_path):
+        """Nunca hay más de `PDF_INGEST_MAX_CONCURRENCY` extracciones en curso a la vez."""
+        state = {"workspace_dir": str(tmp_path), "minio_bucket": "importacion"}
+        in_flight = 0
+        peak = 0
+
+        async def extract(_http, filename, _bytes):
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            await asyncio.sleep(0.01)
+            in_flight -= 1
+            return {"title": filename}
+
+        with patch("core.nodes.ingest_nodes.Minio", return_value=self._minio_with([f"f{i}.pdf" for i in range(6)])), \
+             patch("core.nodes.ingest_nodes._extract_metadata", side_effect=extract), \
+             patch("core.nodes.ingest_nodes.config.PDF_INGEST_MAX_CONCURRENCY", 2):
+            result = await pdf_ingest_node(state)
+
+        assert peak == 2
+        assert len(pd.read_csv(result["source_csv_path"])) == 6
+
+    @pytest.mark.asyncio
+    async def test_csv_keeps_bucket_order(self, tmp_path):
+        """El CSV respeta el orden del listado aunque las extracciones terminen en otro orden."""
+        state = {"workspace_dir": str(tmp_path), "minio_bucket": "importacion"}
+        names = ["lento.pdf", "medio.pdf", "rapido.pdf"]
+        delays = {"lento.pdf": 0.03, "medio.pdf": 0.02, "rapido.pdf": 0.0}
+
+        async def extract(_http, filename, _bytes):
+            await asyncio.sleep(delays[filename])
+            return {"title": filename}
+
+        with patch("core.nodes.ingest_nodes.Minio", return_value=self._minio_with(names)), \
+             patch("core.nodes.ingest_nodes._extract_metadata", side_effect=extract):
+            result = await pdf_ingest_node(state)
+
+        assert list(pd.read_csv(result["source_csv_path"])["id"]) == names

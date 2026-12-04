@@ -123,6 +123,7 @@ class Config:
 
     CURATION_ANOMALY_THRESHOLD: float = 0.3         # Score mínimo para enviar una fila al agente curador
     CURATION_MAX_CONCURRENCY: int = int(os.getenv("CURATION_MAX_CONCURRENCY", "5")) # Concurrencia máxima para procesar filas sospechosas
+    PDF_INGEST_MAX_CONCURRENCY: int = int(os.getenv("PDF_INGEST_MAX_CONCURRENCY", "3"))  # PDFs que se descargan y extraen a la vez
     
     OPEN_ROUTER_API_KEY = os.getenv("OPEN_ROUTER_API_KEY")
     OPEN_ROUTER_BASE_URL = "https://openrouter.ai/api/v1"
