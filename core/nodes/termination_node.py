@@ -16,7 +16,7 @@ from typing import Any, get_args
 from langsmith import traceable
 
 from core.errors.profiles import UNKNOWN_PHASE, phase_map
-from core.errors.report import close_unresolved
+from core.errors.report import close_unresolved, trace_error
 from core.state import PipelineTermination
 
 logger = logging.getLogger(__name__)
@@ -79,6 +79,7 @@ def finalize_pipeline(state: dict) -> dict[str, Any]:
     if termination is None and has_unresolved_errors(state):
         pending = [err for err in state["node_errors"].values() if err]
         termination = close_unresolved(pending[0], by="FinalizePipeline")
+        trace_error(termination["cause"])
         if len(pending) > 1:
             logger.warning(
                 "[FinalizePipeline] Otros errores abiertos al cerrar: %s",

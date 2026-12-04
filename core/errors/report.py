@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from langsmith.run_helpers import get_current_run_tree
+
 from core.errors.catalog import get_spec
 from core.errors.contract import (  # noqa: F401 (merge_node_errors se reexporta)
     CATEGORY_LEVEL,
@@ -116,13 +118,35 @@ def close_unresolved(err: ErrorContract, by: str) -> PipelineTermination:
     )
 
 
+def trace_error(err: ErrorContract) -> None:
+    """
+    Etiqueta la traza actual de LangSmith con el code y la categoría del error (D17).
+
+    Las métricas de la tesis se filtran por estas etiquetas y se derivan de
+    `escalations`. Fuera de una traza (tests, modo paso a paso) no hace nada.
+    """
+    run = get_current_run_tree()
+    if run is None:
+        return
+    run.add_tags([f"error:{err.code}", f"error_category:{err.category.value}"])
+    run.add_metadata({
+        "error_node": err.node,
+        "error_code": err.code,
+        "error_category": err.category.value,
+        "error_escalations": [step.model_dump(mode="json") for step in err.escalations],
+    })
+
+
 def report(err: ErrorContract) -> dict[str, Any]:
     """
     Update del estado que registra un error.
 
     - Terminal (`fatal`/`unresolved`) → `termination`, que el gate de la fase lee.
     - Cualquier otro → `node_errors[err.node]`: queda abierto hasta que se resuelva.
+
+    También etiqueta la traza de LangSmith del nodo que reporta (D17).
     """
+    trace_error(err)
     if err.is_terminal:
         return {"termination": termination_from_error(err)}
     return {"node_errors": {err.node: err}}

@@ -11,6 +11,8 @@ Verifican, sin grafo de pipeline ni servicios:
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Annotated, Optional, TypedDict
 from unittest.mock import MagicMock, patch
 
@@ -330,3 +332,60 @@ class TestClientExceptionAttributes:
             http_status=exc.http_status, job_id=exc.job_id, detail=exc.detail,
         )
         assert err.context == {"http_status": 500, "job_id": 3, "detail": "boom"}
+
+
+# ---------------------------------------------------------------------------
+# Observabilidad (D17)
+# ---------------------------------------------------------------------------
+
+def test_report_tags_the_current_trace(monkeypatch):
+    run = MagicMock()
+    monkeypatch.setattr("core.errors.report.get_current_run_tree", lambda: run)
+    err = escalate(
+        build_error("DEDUP_SERVICE_UNAVAILABLE", "Deduplicate", "x"),
+        ErrorCategory.HUMAN_RECOVERABLE, by="error_handler", reason="retries_exhausted",
+    )
+
+    report(err)
+
+    run.add_tags.assert_called_once_with(["error:DEDUP_SERVICE_UNAVAILABLE", "error_category:human_recoverable"])
+    metadata = run.add_metadata.call_args.args[0]
+    assert metadata["error_node"] == "Deduplicate"
+    assert metadata["error_escalations"][0]["reason"] == "retries_exhausted"
+
+
+def test_report_without_trace_is_a_no_op(monkeypatch):
+    monkeypatch.setattr("core.errors.report.get_current_run_tree", lambda: None)
+    assert "node_errors" in report(build_error("DEDUP_DATA_REJECTED", "Deduplicate", "x"))
+
+
+# ---------------------------------------------------------------------------
+# Cobertura del catálogo (§6)
+# ---------------------------------------------------------------------------
+
+_CORE = Path(__file__).resolve().parents[3] / "core"
+# Llamadas que reciben un code como primer argumento literal
+_EMITTERS = re.compile(r'(?:build_error|Classification|_fatal|_fail)\(\s*"([A-Z][A-Z_]+)"')
+# Codes que el catálogo declara pero ningún nodo emite todavía, con el motivo
+_NOT_EMITTED_YET = {"DEDUP_JOB_TIMEOUT": "el timeout del polling se trata en H5"}
+
+
+def _emitted_codes() -> set[str]:
+    from core.nodes.dspace_target_node import _TARGET_CODES
+
+    codes = set(_TARGET_CODES.values())
+    for path in _CORE.rglob("*.py"):
+        if path.name == "graph_plan.py":
+            continue
+        codes.update(_EMITTERS.findall(path.read_text(encoding="utf-8")))
+    return codes
+
+
+def test_every_emitted_code_is_in_the_catalog():
+    """Un code que el código emite y el catálogo no conoce rompería build_error en tiempo de ejecución."""
+    assert _emitted_codes() - set(ERROR_CODES) == set()
+
+
+def test_every_catalog_code_is_emitted():
+    """El catálogo no acumula codes muertos (salvo los anotados con su motivo)."""
+    assert set(ERROR_CODES) - _emitted_codes() == set(_NOT_EMITTED_YET)

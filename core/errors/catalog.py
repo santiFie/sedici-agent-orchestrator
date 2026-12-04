@@ -10,7 +10,7 @@ Cada code declara:
     opciones indican su intención (D21).
 
 Solo entran **errores**. Las finalizaciones que son decisiones (`human_abort`
-como `DSPACE_TARGET_ABORTED` o `IMPORT_REJECTED`, y `empty_batch`) siguen siendo
+como `OPERATOR_ABORTED` o `IMPORT_REJECTED`, y `empty_batch` con `EMPTY_BATCH`) siguen siendo
 codes de `PipelineTermination` (D4).
 """
 

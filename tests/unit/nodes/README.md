@@ -34,7 +34,7 @@ Se prueban de forma exhaustiva los nodos de los 4 subgrafos del pipeline a trav�
 | `test_saf_node.py` | `export_nodes.py` | Empaquetado en estructura Simple Archive Format (SAF) | Generación de `dublin_core.xml`, `metadata_sedici.xml` y `contents` |
 | `test_sanitizer_node.py` | `sanitizer_nodes.py` | Limpieza de caracteres de control y secuencias inválidas | Eliminación de bytes nulos, secuencias de escape no permitidas |
 | `test_target_crosswalk_agent.py` | `target_crosswalk_agent.py` | Agente generador de configuraciones de crosswalk hacia SEDICI | Inferencia mockeada del esquema destino y validación de reglas |
-| `test_termination_node.py` | `termination_node.py` | Cierre del pipeline (`FinalizePipeline`) y helpers de finalización | `pipeline_status` según la finalización, fatal `UNRESOLVED_NODE_ERROR` ante errores pendientes y fase asignada a cada nodo |
+| `test_termination_node.py` | `termination_node.py` | Cierre del pipeline (`FinalizePipeline`) y helpers de finalización | `pipeline_status` según la finalización, cierre como `unresolved` del error abierto, conservando su code (H4), y fase asignada a cada nodo |
 
 ### Fixtures Reutilizables (`conftest.py`):
 - `base_state`: Diccionario de estado mínimo con campos estándar (`source_name`, `workspace_dir`, etc.).

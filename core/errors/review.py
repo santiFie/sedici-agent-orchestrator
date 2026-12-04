@@ -31,7 +31,7 @@ from core.errors.catalog import ReviewSpec, get_spec
 from core.errors.contract import CATEGORY_LEVEL, ErrorCategory, ErrorContract
 from core.errors.intent import Intent
 from core.errors.profiles import get_profile, phase_of, resolve_intent, review_node_name
-from core.errors.report import clear_error, escalate
+from core.errors.report import clear_error, escalate, trace_error
 from core.state import PipelineTermination
 from core.utils.hitl import CodeBlock, EvidenceBlock, HitlOption, HitlRequest, KeyValueBlock, ask_human
 
@@ -251,6 +251,7 @@ class ErrorReview(HumanReview[ErrorContract]):
             raise KeyError(f"{self.node_name} no tiene un error abierto de '{self.node}' para revisar.")
         if CATEGORY_LEVEL[err.category] < CATEGORY_LEVEL[ErrorCategory.HUMAN_RECOVERABLE]:
             err = escalate(err, ErrorCategory.HUMAN_RECOVERABLE, by=self.node_name, reason=_ESCALATION_REASON[err.category])
+        trace_error(err)
         return err
 
     def _review(self, err: ErrorContract) -> ReviewSpec:
