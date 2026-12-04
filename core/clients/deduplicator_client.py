@@ -185,6 +185,7 @@ class DeduplicatorClient(JwtRestClient):
         raise DeduplicatorApiError(
             f"Timeout de espera del job {job_id} ({self.poll_timeout}s).",
             job_id=job_id,
+            timed_out=True,
         )
 
     async def _download_results(self, job_id: int) -> bytes:

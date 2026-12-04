@@ -42,6 +42,10 @@ class JwtRestClientError(Exception):
     Además del mensaje, lleva datos estructurados opcionales para el `context`
     del `ErrorContract` (D25): el status HTTP, el id del job y el texto crudo
     del servicio. El mensaje (`str(exc)`) no cambia.
+
+    `timed_out` marca el timeout de negocio: el servicio responde, pero el job
+    no terminó dentro de `poll_timeout`. No es un error de datos ni de red, y
+    los clasificadores lo llevan a su code `*_JOB_TIMEOUT` (H5).
     """
 
     def __init__(
@@ -51,11 +55,13 @@ class JwtRestClientError(Exception):
         http_status: Optional[int] = None,
         job_id: Optional[int] = None,
         detail: Optional[str] = None,
+        timed_out: bool = False,
     ) -> None:
         super().__init__(message)
         self.http_status = http_status
         self.job_id = job_id
         self.detail = detail
+        self.timed_out = timed_out
 
 
 class JwtRestClient(ABC):
@@ -214,5 +220,6 @@ class JwtRestClient(ABC):
             on_error(response)
 
         raise self.error_class(
-            f"Timeout: el job en '{poll_url}' no terminó en {self.poll_timeout}s."
+            f"Timeout: el job en '{poll_url}' no terminó en {self.poll_timeout}s.",
+            timed_out=True,
         )

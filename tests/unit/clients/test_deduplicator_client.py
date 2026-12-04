@@ -196,8 +196,9 @@ class TestDeduplicatorClientPollingTimeout:
         mock_resp.json.return_value = {"status": "IN_PROGRESS", "progress": 50.0}
 
         with patch.object(client._session, "get", return_value=mock_resp):
-            with pytest.raises(DeduplicatorApiError, match="Timeout de espera del job 77"):
+            with pytest.raises(DeduplicatorApiError, match="Timeout de espera del job 77") as info:
                 await client._wait_for_job(job_id=77)
+            assert info.value.timed_out is True
 
 
 class TestDeduplicatorClientFullFlow:

@@ -181,4 +181,5 @@ class CrosswalkClient(JwtRestClient):
             f"Timeout: el resultado del job {job_id} no estuvo disponible "
             f"en {self.poll_timeout}s.",
             job_id=job_id,
+            timed_out=True,
         )

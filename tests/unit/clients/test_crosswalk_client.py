@@ -128,8 +128,9 @@ class TestCrosswalkClientPollingTimeout:
         mock_404_resp.status_code = 404
 
         with patch.object(client._session, "get", return_value=mock_404_resp):
-            with pytest.raises(CrosswalkApiError, match="Timeout: el resultado del job 42 no estuvo disponible"):
+            with pytest.raises(CrosswalkApiError, match="Timeout: el resultado del job 42 no estuvo disponible") as info:
                 await client._download_result(job_id=42)
+            assert info.value.timed_out is True
 
     @pytest.mark.asyncio
     async def test_poll_for_result_alias_raises_timeout(self):

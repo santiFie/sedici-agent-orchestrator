@@ -44,16 +44,21 @@ def _service_attrs(exc: BaseException) -> dict[str, Any]:
     return {key: value for key, value in attrs.items() if value is not None}
 
 
+def _is_job_timeout(exc: BaseException) -> bool:
+    """Timeout de negocio: venció el `TimeoutPolicy` del nodo o el polling del job (`timed_out`)."""
+    return isinstance(exc, NodeTimeoutError) or bool(getattr(exc, "timed_out", False))
+
+
 def classify_deduplicate(exc: BaseException, state: Mapping[str, Any]) -> Optional[Classification]:
     """
     `Deduplicate`:
-      - vence el `TimeoutPolicy` del nodo → `DEDUP_JOB_TIMEOUT`;
+      - vence el `TimeoutPolicy` del nodo o el polling del job → `DEDUP_JOB_TIMEOUT`;
       - error de red o de sobrecarga → `DEDUP_SERVICE_UNAVAILABLE`;
       - cualquier otro `DeduplicatorApiError` → `DEDUP_DATA_REJECTED`, que va al agente de N1.
     """
     context = {"output_path": state.get("dedup_output_csv_path"), **_service_attrs(exc)}
-    if isinstance(exc, NodeTimeoutError):
-        return Classification("DEDUP_JOB_TIMEOUT", f"La deduplicación superó el tiempo máximo del nodo: {exc}", context)
+    if _is_job_timeout(exc):
+        return Classification("DEDUP_JOB_TIMEOUT", f"La deduplicación superó el tiempo máximo de espera: {exc}", context)
     if is_transient(exc):
         return Classification("DEDUP_SERVICE_UNAVAILABLE", f"El deduplicador no responde: {exc}", context)
     if isinstance(exc, DeduplicatorApiError):
@@ -64,7 +69,7 @@ def classify_deduplicate(exc: BaseException, state: Mapping[str, Any]) -> Option
 def crosswalk_classifier(input_key: str, config_key: str) -> Classifier:
     """
     Clasificador de un nodo de crosswalk que lee `state[input_key]` con el config `state[config_key]`:
-      - vence el `TimeoutPolicy` del nodo → `CROSSWALK_JOB_TIMEOUT`;
+      - vence el `TimeoutPolicy` del nodo o el polling del job → `CROSSWALK_JOB_TIMEOUT`;
       - error de red o de sobrecarga → `CROSSWALK_SERVICE_UNAVAILABLE`;
       - cualquier otro `CrosswalkApiError` → `CROSSWALK_JOB_FAILED`.
     """
@@ -74,8 +79,8 @@ def crosswalk_classifier(input_key: str, config_key: str) -> Classifier:
             "config_path": state.get(config_key, ""),
             **_service_attrs(exc),
         }
-        if isinstance(exc, NodeTimeoutError):
-            return Classification("CROSSWALK_JOB_TIMEOUT", f"El crosswalk superó el tiempo máximo del nodo: {exc}", context)
+        if _is_job_timeout(exc):
+            return Classification("CROSSWALK_JOB_TIMEOUT", f"El crosswalk superó el tiempo máximo de espera: {exc}", context)
         if is_transient(exc):
             return Classification("CROSSWALK_SERVICE_UNAVAILABLE", f"El servicio de crosswalk no responde: {exc}", context)
         if isinstance(exc, CrosswalkApiError):

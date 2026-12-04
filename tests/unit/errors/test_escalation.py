@@ -128,6 +128,20 @@ class TestClassifiers:
             assert classify(timeout, {"dspace_collection": "c"}).code == code
             assert classify(requests.ConnectionError("x"), {}) is None
 
+    def test_polling_timeout_is_a_job_timeout_not_a_data_error(self):
+        """H5: el job que no termina no es un rechazo de datos: no va al agente LLM de N1."""
+        dedup = DeduplicatorApiError("Timeout de espera del job 7", job_id=7, timed_out=True)
+        assert classify_deduplicate(dedup, {}).code == "DEDUP_JOB_TIMEOUT"
+        assert classify_deduplicate(dedup, {}).context["job_id"] == 7
+        crosswalk = CrosswalkApiError("Timeout: el resultado del job 3", job_id=3, timed_out=True)
+        assert crosswalk_classifier("a", "b")(crosswalk, {"a": "/a", "b": "/b"}).code == "CROSSWALK_JOB_TIMEOUT"
+        # Sin la marca sigue siendo un rechazo de datos
+        assert classify_deduplicate(DeduplicatorApiError("falló"), {}).code == "DEDUP_DATA_REJECTED"
+
+    def test_polling_timeout_is_not_retried_by_the_node(self):
+        """Reintentar el nodo reenviaría el job (H7): el timeout de polling no es transitorio."""
+        assert is_transient(DeduplicatorApiError("t", timed_out=True)) is False
+
     def test_dedup_unknown_exception(self):
         assert classify_deduplicate(KeyError("x"), {}) is None
 
@@ -147,6 +161,7 @@ class TestClassifiers:
             (classify_deduplicate, DeduplicatorApiError("x", http_status=400, job_id=1, detail="d"), {}),
             (crosswalk_classifier("a", "b"), CrosswalkApiError("x"), {"a": "/a", "b": "/b"}),
             (classify_deduplicate, NodeTimeoutError("N", 1.0, kind="run", run_timeout=1.0), {}),
+            (classify_deduplicate, DeduplicatorApiError("t", job_id=1, timed_out=True), {}),
             (crosswalk_classifier("a", "b"), NodeTimeoutError("N", 1.0, kind="run", run_timeout=1.0), {"a": "/a", "b": "/b"}),
             *[
                 (get_profile(node).classifier, NodeTimeoutError(node, 1.0, kind="run", run_timeout=1.0), {"dspace_collection": "c"})
