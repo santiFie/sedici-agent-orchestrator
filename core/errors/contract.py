@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any
+from typing import Any, Mapping, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -87,3 +87,22 @@ class ErrorContract(BaseModel):
     def is_terminal(self) -> bool:
         """True si la categoría cierra el error (fatal o unresolved)."""
         return self.category in TERMINAL_CATEGORIES
+
+
+def merge_node_errors(
+    current: Optional[Mapping[str, ErrorContract]],
+    update: Optional[Mapping[str, Optional[ErrorContract]]],
+) -> dict[str, ErrorContract]:
+    """
+    Reducer de `State.node_errors` (D6).
+
+    Combina por clave: un valor `None` borra el error de ese nodo y cualquier
+    otro lo agrega o lo reemplaza. Así cada nodo toca solo su propia clave.
+    """
+    merged = dict(current or {})
+    for node, err in (update or {}).items():
+        if err is None:
+            merged.pop(node, None)
+        else:
+            merged[node] = err
+    return merged

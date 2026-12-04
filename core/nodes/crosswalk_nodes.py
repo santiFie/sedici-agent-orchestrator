@@ -19,7 +19,7 @@ from typing import Any
 
 from langsmith import traceable
 
-from core.clients.crosswalk_client import CrosswalkClient, CrosswalkApiError
+from core.clients.crosswalk_client import CrosswalkClient
 
 logger = logging.getLogger(__name__)
 
@@ -50,21 +50,19 @@ class CrosswalkRunner:
             Mensaje de éxito con la ruta del archivo guardado.
 
         Raises:
-            RuntimeError: Si la API retorna un error o el job falla.
-        """
-        try:
-            client = CrosswalkClient()
-            result_bytes = client.run_crosswalk(
-                csv_path=csv_input_path,
-                config_path=config_json_path,
-            )
-            self._write_output(result_bytes, csv_output_path)
-            return f"Éxito: Mapeo realizado correctamente. Archivo guardado en '{csv_output_path}'"
+            CrosswalkApiError: Si la API retorna un error o el job falla.
+            requests.RequestException: Si no se puede conectar con el servicio.
 
-        except CrosswalkApiError as exc:
-            raise RuntimeError(f"Error de API durante el crosswalk: {exc}") from exc
-        except Exception as exc:
-            raise RuntimeError(f"Error durante la ejecución del crosswalk: {repr(exc)}") from exc
+        Las excepciones se propagan sin envolver (D7 de H4): así la `RetryPolicy`
+        reconoce las transitorias y el `error_handler` las clasifica por tipo.
+        """
+        client = CrosswalkClient()
+        result_bytes = client.run_crosswalk(
+            csv_path=csv_input_path,
+            config_path=config_json_path,
+        )
+        self._write_output(result_bytes, csv_output_path)
+        return f"Éxito: Mapeo realizado correctamente. Archivo guardado en '{csv_output_path}'"
 
     @staticmethod
     def _write_output(content: bytes, output_path: str) -> None:
@@ -95,20 +93,21 @@ def _run_crosswalk(csv_input_path: str, config_json_path: str, csv_output_path: 
 
 def _save_csv(csv_bytes: bytes, output_path: str) -> dict[str, Any]:
     """
-    Escribe csv_bytes en output_path y devuelve un dict de estado.
+    Escribe csv_bytes en output_path y devuelve un resumen de lo escrito.
 
     Helper utilitario usado por el nodo de deduplicación.
+
+    Raises:
+        OSError: si no se puede escribir el archivo. Antes de H4 se devolvía
+            `{"error": ...}` y el error se perdía; ahora lo reporta el nodo.
     """
-    try:
-        output_dir = os.path.dirname(output_path)
-        if output_dir:
-            os.makedirs(output_dir, exist_ok=True)
-        with open(output_path, "wb") as fh:
-            fh.write(csv_bytes)
-        row_count = max(0, len(csv_bytes.split(b"\n")) - 2)
-        return {"status": "ok", "csv_path": output_path, "row_count": row_count}
-    except OSError as exc:
-        return {"error": f"No se pudo escribir el archivo de salida: {exc}"}
+    output_dir = os.path.dirname(output_path)
+    if output_dir:
+        os.makedirs(output_dir, exist_ok=True)
+    with open(output_path, "wb") as fh:
+        fh.write(csv_bytes)
+    row_count = max(0, len(csv_bytes.split(b"\n")) - 2)
+    return {"status": "ok", "csv_path": output_path, "row_count": row_count}
 
 
 # ---------------------------------------------------------------------------

@@ -15,10 +15,16 @@ Los nodos solo usan tres funciones:
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping
 
 from core.errors.catalog import get_spec
-from core.errors.contract import CATEGORY_LEVEL, ErrorCategory, ErrorContract, Escalation
+from core.errors.contract import (  # noqa: F401 (merge_node_errors se reexporta)
+    CATEGORY_LEVEL,
+    ErrorCategory,
+    ErrorContract,
+    Escalation,
+    merge_node_errors,
+)
 from core.errors.profiles import phase_of
 from core.state import PipelineTermination
 
@@ -125,22 +131,3 @@ def report(err: ErrorContract) -> dict[str, Any]:
 def clear_error(node: str) -> dict[str, Any]:
     """Update del estado que borra el error abierto de un nodo."""
     return {"node_errors": {node: None}}
-
-
-def merge_node_errors(
-    current: Optional[Mapping[str, ErrorContract]],
-    update: Optional[Mapping[str, Optional[ErrorContract]]],
-) -> dict[str, ErrorContract]:
-    """
-    Reducer de `State.node_errors` (D6).
-
-    Combina por clave: un valor `None` borra el error de ese nodo y cualquier
-    otro lo agrega o lo reemplaza. Así cada nodo toca solo su propia clave.
-    """
-    merged = dict(current or {})
-    for node, err in (update or {}).items():
-        if err is None:
-            merged.pop(node, None)
-        else:
-            merged[node] = err
-    return merged

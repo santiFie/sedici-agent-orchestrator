@@ -44,14 +44,16 @@ class TestCurateMetadataNode:
             await curate_metadata_node(state)
 
     @pytest.mark.asyncio
-    async def test_non_existent_csv_returns_error_dict(self, tmp_path):
+    async def test_non_existent_csv_reports_fatal_error(self, tmp_path):
+        """Un CSV inexistente es `SOURCE_CSV_MISSING` (fatal), ya no un `curation_stats["error"]` perdido."""
+        missing = str(tmp_path / "inexistente.csv")
         state = {
-            "source_csv_path": str(tmp_path / "inexistente.csv"),
+            "source_csv_path": missing,
             "workspace_dir": str(tmp_path),
         }
         res = await curate_metadata_node(state)
-        assert "error" in res["curation_stats"]
-        assert res["pending_to_review_csv_path"] is None
+        assert res["termination"]["code"] == "SOURCE_CSV_MISSING"
+        assert res["termination"]["cause"].context == {"path": missing}
 
     @pytest.mark.asyncio
     async def test_empty_csv_writes_empty_output(self, tmp_path):

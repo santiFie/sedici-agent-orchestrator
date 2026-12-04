@@ -20,7 +20,13 @@ from typing import Any
 import pandas as pd
 from langsmith import traceable
 
+from core.errors.profiles import phase_of
+from core.errors.report import build_error, report
+from core.nodes.termination_node import build_termination
+
 logger = logging.getLogger(__name__)
+
+_NODE = "PreDedupSanitizer"
 
 # Diccionario canónico de meses (Inglés y Español) -> ordinal de dos dígitos
 MONTH_MAP = {
@@ -183,17 +189,28 @@ def pre_dedup_sanitizer(state: dict) -> dict[str, Any]:
 
     Entrada: state["generic_source_csv_path"]
     Salida: sobrescribe el archivo si hubo cambios y registra en state["applied_corrections"].
+
+    Errores (H4):
+      - El CSV genérico no existe o no se puede leer → `SANITIZER_INPUT_UNREADABLE` (fatal).
+      - Todo el lote quedó en cuarentena → finalización `empty_batch`: no es un error,
+        el lote simplemente no tiene nada para importar (D4).
     """
     csv_path = state.get("generic_source_csv_path")
     if not csv_path or not os.path.isfile(csv_path):
-        logger.warning("[PreDedupSanitizer] Archivo genérico '%s' no encontrado.", csv_path)
-        return {}
+        logger.error("[PreDedupSanitizer] Archivo genérico '%s' no encontrado.", csv_path)
+        return report(build_error(
+            "SANITIZER_INPUT_UNREADABLE", _NODE, f"No existe el CSV genérico a sanitizar: '{csv_path}'.",
+            path=csv_path or "",
+        ))
 
     try:
         df = pd.read_csv(csv_path, dtype=str, index_col=False)
     except Exception as exc:
         logger.error("[PreDedupSanitizer] Error leyendo '%s': %s", csv_path, exc)
-        return {}
+        return report(build_error(
+            "SANITIZER_INPUT_UNREADABLE", _NODE, f"No se pudo leer el CSV genérico '{csv_path}': {exc}",
+            path=csv_path, detail=str(exc),
+        ))
 
     applied_corrections: list[dict[str, Any]] = []
     has_changes = False
@@ -424,10 +441,8 @@ def pre_dedup_sanitizer(state: dict) -> dict[str, Any]:
         updates["pending_to_review_csv_path"] = pending_csv
 
     if len(df) == 0:
-        node_errors = dict(state.get("node_errors", {}))
-        err_msg = "Todos los registros del lote fueron segregados a cuarentena por campos críticos ausentes."
-        node_errors["PreDedupSanitizer"] = err_msg
-        logger.error("[PreDedupSanitizer] %s", err_msg)
-        updates["node_errors"] = node_errors
+        message = "Todos los registros del lote fueron segregados a cuarentena por campos críticos ausentes."
+        logger.warning("[PreDedupSanitizer] %s", message)
+        updates["termination"] = build_termination("empty_batch", "EMPTY_BATCH", phase_of(_NODE), _NODE, message)
 
     return updates

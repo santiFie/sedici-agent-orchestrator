@@ -223,7 +223,7 @@ class TestReport:
         assert report(err) == {"node_errors": {"ValidateDspaceTarget": err}}
 
     def test_fatal_error_goes_to_termination_with_cause(self):
-        err = build_error("DRY_RUN_FAILED", "DryRunImport", "FAILED", collection="c", process_id=3)
+        err = build_error("DRY_RUN_FAILED", "DryRunImport", "FAILED", collection="c", process_id="3")
         update = report(err)
         assert set(update) == {"termination"}
         termination = update["termination"]

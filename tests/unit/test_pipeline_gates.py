@@ -15,6 +15,9 @@ from langgraph.graph import END, START, StateGraph
 
 import core.graph as graph_module
 import core.subgraphs.crosswalk_dedup as crosswalk_dedup_module
+from core.clients.deduplicator_client import DeduplicatorApiError
+from core.errors.contract import ErrorCategory
+from core.errors.report import build_error
 from core.nodes.termination_node import build_termination
 from core.state import State
 
@@ -116,7 +119,7 @@ async def test_crosswalk_dedup_stops_after_unresolved_dedup_error(monkeypatch, t
 
     # Deduplicate real, con el cliente HTTP caído
     client = MagicMock()
-    client.detect_duplicates.side_effect = RuntimeError("deduplicador no disponible")
+    client.detect_duplicates.side_effect = DeduplicatorApiError("deduplicador no disponible")
     monkeypatch.setattr("core.nodes.dedup_node.DeduplicatorClient", lambda: client)
 
     dedup_output = tmp_path / "dedup.csv"
@@ -137,7 +140,7 @@ async def test_crosswalk_dedup_stops_after_unresolved_dedup_error(monkeypatch, t
         "PreDedupSanitizer", "DedupRecoveryNode", "DedupHumanReview",
     ]
     assert client.detect_duplicates.call_count == 1
-    assert "deduplicador no disponible" in result["node_errors"]["Deduplicate"]
+    assert "deduplicador no disponible" in result["node_errors"]["Deduplicate"].message
     assert not dedup_output.exists()
 
 
@@ -160,21 +163,22 @@ async def test_unresolved_crosswalk_dedup_error_does_not_reach_export(build_pipe
     """
     TH1.2 (regresión de H1) — Si CrosswalkDedup termina con node_errors["Deduplicate"],
     el gate corta a FinalizePipeline: ExportSubgraph no se ejecuta y el cierre
-    sintetiza un fatal UNRESOLVED_NODE_ERROR atribuido a ese nodo y su fase.
+    lo convierte en un fatal `unresolved` que conserva el code del error (D4 de H4).
     """
-    final_state, calls = await build_pipeline(
-        crosswalk={"node_errors": {"Deduplicate": "Job de deduplicación FAILED"}},
-    )
+    error = build_error("DEDUP_DATA_REJECTED", "Deduplicate", "Job de deduplicación FAILED")
+    final_state, calls = await build_pipeline(crosswalk={"node_errors": {"Deduplicate": error}})
 
     assert calls == ["Ingest", "CrosswalkDedup", "Finalize"]
     assert final_state["pipeline_status"] == "failed"
-    assert final_state["termination"] == {
+    termination = final_state["termination"]
+    assert {key: termination[key] for key in ("kind", "code", "phase", "node", "message")} == {
         "kind": "fatal",
-        "code": "UNRESOLVED_NODE_ERROR",
+        "code": "DEDUP_DATA_REJECTED",
         "phase": "CrosswalkDedup",
         "node": "Deduplicate",
-        "message": "Deduplicate: Job de deduplicación FAILED",
+        "message": "Job de deduplicación FAILED",
     }
+    assert termination["cause"].category is ErrorCategory.UNRESOLVED
 
 
 @pytest.mark.asyncio
@@ -210,7 +214,8 @@ async def test_crosswalk_dedup_termination_skips_export(build_pipeline, kind, ex
 @pytest.mark.asyncio
 async def test_export_error_is_reflected_in_final_status(build_pipeline):
     """TH1.2 — Export es la última fase: no hay nada que cortar, pero su error debe dejar el cierre en "failed"."""
-    final_state, calls = await build_pipeline(export={"node_errors": {"ImportToDspace": "Proceso FAILED"}})
+    error = build_error("DSPACE_AUTH_REJECTED", "DryRunImport", "401", collection="c")
+    final_state, calls = await build_pipeline(export={"node_errors": {"DryRunImport": error}})
 
     assert calls == ["Ingest", "CrosswalkDedup", "Export", "Finalize"]
     assert final_state["pipeline_status"] == "failed"

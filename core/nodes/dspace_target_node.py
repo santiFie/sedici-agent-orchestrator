@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any
+from typing import Any, Optional
 
 import requests
 from langsmith import traceable
@@ -32,6 +32,7 @@ from core.clients.dspace_import_client import (
     fetch_collection,
     read_dspace_credentials,
 )
+from core.errors.report import build_error, report
 from core.nodes.termination_node import build_termination
 from core.state import DspaceTargetError
 from core.utils.hitl import HitlOption, HitlRequest, KeyValueBlock, ask_human
@@ -56,17 +57,18 @@ def target_error(kind: str, node: str, message: str) -> DspaceTargetError:
     return DspaceTargetError(kind=kind, node=node, message=message)
 
 
-def dspace_unavailable(node: str, exc: BaseException) -> dict[str, Any]:
-    """Finalización fatal por DSpace no disponible (decisión D6)."""
-    return {
-        "termination": build_termination(
-            kind="fatal",
-            code="DSPACE_UNAVAILABLE",
-            phase=_PHASE,
-            node=node,
-            message=f"DSpace no está disponible: {exc}",
-        ),
-    }
+def dspace_unavailable(node: str, exc: BaseException, collection: str) -> dict[str, Any]:
+    """Error fatal por DSpace no disponible (decisión D6): termina la fase con el error como `cause`."""
+    return report(build_error(
+        "DSPACE_UNAVAILABLE", node, f"DSpace no está disponible: {exc}",
+        collection=collection, http_status=_http_status(exc), detail=str(exc),
+    ))
+
+
+def _http_status(exc: BaseException) -> Optional[int]:
+    """Status HTTP de una excepción de `requests`, si lo tiene."""
+    response = getattr(exc, "response", None)
+    return getattr(response, "status_code", None)
 
 
 @traceable(name="ValidateDspaceTarget", run_type="chain")
@@ -95,7 +97,7 @@ def validate_dspace_target(state: dict) -> dict[str, Any]:
         kind = classify_dspace_error(exc)
         if kind == "unavailable":
             logger.error("[ValidateDspaceTarget] DSpace no disponible: %s", exc)
-            return dspace_unavailable(_VALIDATE_NODE, exc)
+            return dspace_unavailable(_VALIDATE_NODE, exc, collection)
         if kind == "auth":
             message = f"DSpace rechazó las credenciales: {exc}"
             error = target_error("auth", _VALIDATE_NODE, message)

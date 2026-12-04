@@ -30,6 +30,7 @@ import pandas as pd
 from langsmith import traceable
 
 from core.clients.enrichers.base_enricher import BaseEnricher, BaseEnricherError
+from core.errors.report import build_error, report
 from core.clients.enrichers.provider_factory import EnricherFactory
 from core.clients.enrichers.crossref_enricher import CrossrefEnricherError
 from core.clients.enrichers.openalex_enricher import OpenAlexEnricherError
@@ -281,7 +282,10 @@ def enrich_metadata_node(state: State) -> dict[str, Any]:
         logger.error(
             "[EnrichMetadata] CSV genérico de origen no encontrado: '%s'", generic_path
         )
-        return {"enrichment_stats": {"error": f"Archivo genérico no encontrado: {generic_path}"}}
+        return report(build_error(
+            "GENERIC_CSV_MISSING", "EnrichMetadata", f"No existe el CSV genérico a enriquecer: '{generic_path}'.",
+            path=generic_path or "",
+        ))
 
     provider_health = _check_provider_health()
     providers = {name: EnricherFactory.create(name) for name in EnricherFactory.get_available()}

@@ -16,7 +16,7 @@ except ImportError:
 from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
 
-from core.errors.contract import ErrorContract
+from core.errors.contract import ErrorContract, merge_node_errors
 
 
 # Ruta por defecto para configuraciones de crosswalk
@@ -35,7 +35,7 @@ class PipelineTermination(TypedDict):
     """
 
     kind: Literal["fatal", "human_abort", "empty_batch"]
-    code: str      # Código estable, ej. "UNRESOLVED_NODE_ERROR"
+    code: str      # Código estable: el del error que la causó (ej. "DRY_RUN_FAILED") o el de la decisión (ej. "EMPTY_BATCH")
     phase: str     # Fase que terminó: "Ingest", "CrosswalkDedup" o "Export"
     node: str      # Nodo que originó la finalización
     message: str   # Texto legible para el operador
@@ -81,7 +81,10 @@ class State(TypedDict):
 
     # --- Control del Pipeline ---
     pipeline_status: NotRequired[Literal["running", "paused_for_review", "failed", "completed"]]
-    node_errors: NotRequired[dict[str, str]]      # {nombre_nodo: descripción_del_error}
+    # Errores abiertos por nodo (D6). Un nodo devuelve {"node_errors": {nodo: ErrorContract}} para
+    # registrar su error y {"node_errors": {nodo: None}} para borrarlo: el reducer combina por clave.
+    node_errors: NotRequired[Annotated[dict[str, ErrorContract], merge_node_errors]]
+    recovery_attempts: NotRequired[dict[str, int]]  # Intentos del agente de N1 por nodo (D10)
     termination: NotRequired[PipelineTermination] # Finalización que detiene el pipeline en el borde de una fase
 
     # --- Directorio de Ejecución (Workspace) ---
@@ -89,6 +92,7 @@ class State(TypedDict):
     
     # --- Paso 1b: Curación de Metadatos PDF ---
     curated_csv_path: NotRequired[str]              # CSV con ítems aptos (limpios + curados exitosamente); continúa el pipeline
+    pdf_quarantine_path: NotRequired[Optional[str]] # CSV con los PDFs que no se pudieron extraer (D16)
     pending_to_review_csv_path: NotRequired[str]    # CSV de cuarentena con ítems que requieren revisión manual (curation_needed=True o sin_datos)
     curation_stats: NotRequired[dict]               # Estadísticas del proceso de curación: {total, limpias, curadas, marcadas, errores}
     synthetic_id_column: NotRequired[Optional[str]] # Nombre de la columna sintética inyectada en ingesta si no había ID válido

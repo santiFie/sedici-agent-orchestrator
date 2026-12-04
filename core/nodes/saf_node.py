@@ -16,7 +16,11 @@ from typing import Any
 import pandas as pd
 from langsmith import traceable
 
+from core.errors.report import build_error, report
+
 logger = logging.getLogger(__name__)
+
+_NODE = "GenerateSafToImport"
 
 # Columna requerida por DspaceArchive (puede estar vacía si no hay bitstreams)
 _SAF_FILES_COLUMN = "files"
@@ -43,10 +47,13 @@ def generate_saf_to_import(state: dict) -> dict[str, Any]:
     """
     csv_path = state["sedici_ready_csv_path"]
     saf_output_path = state["saf_output_path"]
+    paths = {"csv_path": csv_path, "saf_path": saf_output_path}
 
     if not os.path.isfile(csv_path):
         logger.error("[GenerateSAF] CSV no encontrado: '%s'", csv_path)
-        return {}
+        return report(build_error(
+            "SAF_GENERATION_FAILED", _NODE, f"No existe el CSV listo para SEDICI: '{csv_path}'.", **paths,
+        ))
 
     output_dir = os.path.dirname(saf_output_path)
     if output_dir:
@@ -56,7 +63,16 @@ def generate_saf_to_import(state: dict) -> dict[str, Any]:
     temp_csv = os.path.join(output_dir or ".", "_saf_input.csv")
     df.to_csv(temp_csv, index=False)
 
-    _write_saf(temp_csv, saf_output_path)
+    try:
+        _write_saf(temp_csv, saf_output_path)
+    except Exception as exc:
+        # El script externo dspace-csv-archive puede fallar de muchas formas: todas son
+        # la misma falla de dominio (antes de H4 se logueaba y se perdía)
+        logger.error("[GenerateSAF] Error generando SAF: %r", exc)
+        return report(build_error(
+            "SAF_GENERATION_FAILED", _NODE, f"No se pudo generar el SAF en '{saf_output_path}': {exc}",
+            detail=repr(exc), **paths,
+        ))
     return {}
 
 
@@ -110,16 +126,18 @@ def _load_dspace_archive_module():
 
 
 def _write_saf(temp_csv: str, saf_output_path: str) -> None:
-    """Invoca DspaceArchive para generar el SAF desde el CSV temporal."""
+    """
+    Invoca DspaceArchive para generar el SAF desde el CSV temporal.
+
+    Raises:
+        Exception: cualquier error del script; lo reporta el nodo como `SAF_GENERATION_FAILED`.
+    """
     try:
         dspace_mod = _load_dspace_archive_module()
         archive = dspace_mod.DspaceArchive(temp_csv)
         # write() espera bytes (internamente usa os.path.join con bytes)
         archive.write(saf_output_path.encode("utf-8"))
         logger.info("[GenerateSAF] SAF generado en '%s'", saf_output_path)
-    except Exception as exc:
-        import traceback
-        logger.error("[GenerateSAF] Error generando SAF: %r\n%s", exc, traceback.format_exc())
     finally:
         if os.path.isfile(temp_csv):
             os.remove(temp_csv)

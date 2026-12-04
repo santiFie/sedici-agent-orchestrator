@@ -36,6 +36,7 @@ from core.agent.dedup_recovery.handlers import (
 )
 from core.agent.dedup_recovery.models import RecoveryDecision
 from core.agent.dedup_recovery.transaction import CsvTransaction
+from core.errors.report import clear_error
 from core.memory.episodic_memory.models import EpisodeQueryResult
 from core.memory.episodic_memory.retriever import (
     extract_error_context,
@@ -128,9 +129,11 @@ def invoke_recovery_agent(
 
 
 def _dedup_error_message(state: dict) -> str:
-    """Mensaje del error de deduplicación que se está recuperando."""
-    error_msg = state.get("node_errors", {}).get("Deduplicate", "")
-    return error_msg or state.get("dedup_error", "Error desconocido en deduplicación.")
+    """Texto del servicio para el error de deduplicación que se está recuperando."""
+    err = (state.get("node_errors") or {}).get("Deduplicate")
+    if err is not None:
+        return err.context.get("detail") or err.message
+    return state.get("dedup_error") or "Error desconocido en deduplicación."
 
 
 @traceable(name="DedupRecoveryNode", run_type="chain")
@@ -198,13 +201,10 @@ def dedup_recovery_node(state: dict) -> dict[str, Any]:
                 new_corrections = list(state.get("applied_corrections", []))
                 new_corrections.extend(result.corrections)
 
-                node_errors = dict(state.get("node_errors", {}))
-                node_errors.pop("Deduplicate", None)
-
                 return {
+                    **clear_error("Deduplicate"),
                     "dedup_retry_count": retry_count + 1,
                     "applied_corrections": new_corrections,
-                    "node_errors": node_errors,
                     "dedup_error": None,
                     "dedup_recovery_diagnosis": decision.model_dump(),
                     "dedup_auto_repair_errors": [],

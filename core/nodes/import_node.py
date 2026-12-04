@@ -30,6 +30,7 @@ from core.clients.dspace_import_client import (
     read_dspace_credentials,
     run_import_process,
 )
+from core.errors.report import build_error, report
 from core.nodes.dspace_target_node import dspace_unavailable, target_error
 from core.nodes.termination_node import build_termination
 from core.utils.hitl import HitlOption, HitlRequest, KeyValueBlock, ask_human
@@ -57,10 +58,10 @@ def _build_import_config(state: dict, validate_only: bool) -> DSpaceImportConfig
     )
 
 
-def _fatal(code: str, node: str, message: str) -> dict[str, Any]:
-    """Finalización fatal de la fase de exportación."""
+def _fatal(code: str, node: str, message: str, **context: Any) -> dict[str, Any]:
+    """Error fatal de la fase de exportación: termina la fase con el error como `cause` (D4)."""
     logger.error("[%s] %s: %s", node, code, message)
-    return {"termination": build_termination("fatal", code, _PHASE, node, message)}
+    return report(build_error(code, node, message, **context))
 
 
 # ---------------------------------------------------------------------------
@@ -91,15 +92,19 @@ def dry_run_import(state: dict) -> dict[str, Any]:
             return {"dspace_target_error": target_error("auth", _DRY_RUN_NODE, message)}
         if kind == "unavailable":
             logger.error("[DryRunImport] DSpace no disponible: %s", exc)
-            return dspace_unavailable(_DRY_RUN_NODE, exc)
+            return dspace_unavailable(_DRY_RUN_NODE, exc, cfg.collection)
         if kind is None:
             raise
-        return _fatal("DRY_RUN_FAILED", _DRY_RUN_NODE, f"DSpace rechazó el dry-run: {exc}")
+        return _fatal(
+            "DRY_RUN_FAILED", _DRY_RUN_NODE, f"DSpace rechazó el dry-run: {exc}",
+            collection=cfg.collection, detail=str(exc),
+        )
 
     if run.status != "COMPLETED":
         return _fatal(
             "DRY_RUN_FAILED", _DRY_RUN_NODE,
             f"El dry-run terminó con estado {run.status} (proceso {run.process_id}):\n{run.detail}",
+            collection=cfg.collection, process_id=run.process_id, detail=run.detail,
         )
 
     logger.info("[DryRunImport] Dry-run completado sin errores (proceso %s).", run.process_id)
@@ -187,7 +192,10 @@ def import_to_dspace(state: dict) -> dict[str, Any]:
         if classify_dspace_error(exc) is None:
             raise
         # Todavía no se envió nada: no hubo efectos en DSpace
-        return _fatal("IMPORT_FAILED", _IMPORT_NODE, f"No se pudo autenticar en DSpace: {exc}")
+        return _fatal(
+            "IMPORT_FAILED", _IMPORT_NODE, f"No se pudo autenticar en DSpace: {exc}",
+            collection=cfg.collection, detail=str(exc),
+        )
 
     try:
         run = run_import_process(client, cfg)
@@ -200,8 +208,12 @@ def import_to_dspace(state: dict) -> dict[str, Any]:
                 "IMPORT_OUTCOME_UNKNOWN", _IMPORT_NODE,
                 f"Se perdió la respuesta de DSpace al lanzar la importación: {exc}. "
                 "Verificar en DSpace si se crearon ítems antes de reintentar.",
+                collection=cfg.collection, detail=str(exc),
             )
-        return _fatal("IMPORT_FAILED", _IMPORT_NODE, f"DSpace rechazó la importación: {exc}")
+        return _fatal(
+            "IMPORT_FAILED", _IMPORT_NODE, f"DSpace rechazó la importación: {exc}",
+            collection=cfg.collection, detail=str(exc),
+        )
 
     _save_mapfile(run.mapfile, cfg.mapfile_path)
 
@@ -209,12 +221,16 @@ def import_to_dspace(state: dict) -> dict[str, Any]:
         return _fatal(
             "IMPORT_FAILED", _IMPORT_NODE,
             f"La importación falló (proceso {run.process_id}):\n{run.detail}",
+            collection=cfg.collection, process_id=run.process_id,
+            mapfile_path=cfg.mapfile_path or None, detail=run.detail,
         )
     if run.status == "UNKNOWN":
         return _fatal(
             "IMPORT_OUTCOME_UNKNOWN", _IMPORT_NODE,
             f"No se pudo confirmar el resultado de la importación (proceso {run.process_id}): "
             f"{run.detail}. Verificar en DSpace si se crearon ítems antes de reintentar.",
+            collection=cfg.collection, process_id=run.process_id,
+            mapfile_path=cfg.mapfile_path or None, detail=run.detail,
         )
 
     items_imported = len(run.mapfile.splitlines()) if run.mapfile else 0

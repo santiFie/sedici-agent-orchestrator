@@ -146,7 +146,9 @@ class TestEnrichMetadataNode:
             # El archivo no se corrompe
             assert os.path.isfile(generic_csv)
 
-    def test_missing_generic_file_returns_error_stats(self, tmp_path):
+    def test_missing_generic_file_reports_fatal_error(self, tmp_path):
+        """Antes de H4 quedaba en `enrichment_stats["error"]` y nadie lo leía."""
         state = {"generic_source_csv_path": str(tmp_path / "no_existe.csv")}
         res = enrich_metadata_node(state)
-        assert "error" in res["enrichment_stats"]
+        assert res["termination"]["code"] == "GENERIC_CSV_MISSING"
+        assert res["termination"]["phase"] == "CrosswalkDedup"

@@ -48,6 +48,7 @@ from core.subgraphs.ingest import build_ingest_subgraph
 # Re-exportaciones: mantienen compatibilidad con tests e importaciones existentes
 # ---------------------------------------------------------------------------
 from core.state import State  # noqa: F401
+from core.errors.contract import merge_node_errors
 from core.nodes.source_to_generic.node import (  # noqa: F401
     finalize_source_crosswalk_config,
     generate_source_crosswalk_config,
@@ -108,6 +109,12 @@ un grafo compilado. Por eso, ejecutar paso a paso hasta ImportToDspace importa
 **sin pedir aprobación**; para validar sin importar, detenerse en DryRunImport.
 Del mismo modo, FinalizeSourceCrosswalkConfig usa un regex desconocido sin
 validación humana (y sin guardarlo como conocido).
+
+El paso a paso tampoco maneja errores (D23): no ejecuta la ``RetryPolicy``, el
+``error_handler``, el router de escalamiento ni los ``ErrorReview``. Corta cuando
+un nodo deja un error abierto en ``node_errors[<nodo>]``, cuando hay una
+``termination`` o cuando un nodo lanza una excepción (incluidas las que en el
+grafo compilado clasificaría el ``error_handler``).
 """
 
 
@@ -184,6 +191,9 @@ def run_pipeline_until_step(state: dict, stop_after: str) -> dict[str, dict]:
             result = fn(state)
             results[node_name] = result if isinstance(result, dict) else {}
             if isinstance(result, dict):
+                # node_errors se combina por clave, como lo hace su reducer en el grafo compilado
+                if "node_errors" in result:
+                    result = {**result, "node_errors": merge_node_errors(state.get("node_errors"), result["node_errors"])}
                 state.update(result)
 
             node_err = state.get("node_errors", {}).get(node_name)
@@ -193,7 +203,7 @@ def run_pipeline_until_step(state: dict, stop_after: str) -> dict[str, dict]:
                 break
 
             # Una finalización o un error del destino en DSpace también cortan:
-            # el paso a paso no puede resolver el HITL que los atendería
+            # el paso a paso no puede resolver el HITL que los atendería (D23)
             stop_reason = state.get("termination") or state.get("dspace_target_error")
             if stop_reason:
                 print(f"\n⛔ [run_pipeline_until_step] El nodo '{node_name}' detuvo el pipeline: {stop_reason}")

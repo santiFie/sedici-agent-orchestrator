@@ -26,6 +26,7 @@ Topología:
 
 from langgraph.graph import END, START, StateGraph
 
+from core.errors.escalation import error_destinations, make_error_router
 from core.state import State
 from core.nodes.target_crosswalk_agent import generate_sedici_target_crosswalk_config
 from core.nodes.dspace_target_node import review_dspace_target, validate_dspace_target
@@ -91,7 +92,12 @@ async def build_export_subgraph(checkpointer=None):
     graph.add_edge("GenerateSediciTargetConfig", "MapToSediciFormat")
     graph.add_edge("MapToSediciFormat",          "MetadataCorrections")
     graph.add_edge("MetadataCorrections",        "GenerateSafToImport")
-    graph.add_edge("GenerateSafToImport",        "ValidateDspaceTarget")
+    # Un SAF que no se pudo generar corta antes de tocar DSpace (H4)
+    graph.add_conditional_edges(
+        "GenerateSafToImport",
+        make_error_router("GenerateSafToImport", "ValidateDspaceTarget"),
+        error_destinations("GenerateSafToImport", "ValidateDspaceTarget"),
+    )
 
     graph.add_conditional_edges(
         "ValidateDspaceTarget",

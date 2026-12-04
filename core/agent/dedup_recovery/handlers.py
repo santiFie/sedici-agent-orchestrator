@@ -13,12 +13,15 @@ from dataclasses import dataclass
 from typing import Any, ClassVar, Literal
 
 from core.agent.dedup_recovery.models import RecoveryDecision
+from core.errors.profiles import phase_of
+from core.errors.report import clear_error
 from core.memory.episodic_memory.models import (
     Episode,
     EpisodeMetadata,
     EpisodePayload,
 )
 from core.memory.episodic_memory.store import EpisodicMemoryStore
+from core.nodes.termination_node import build_termination
 
 logger = logging.getLogger(__name__)
 
@@ -94,13 +97,10 @@ class AcceptProposalHandler(HumanActionHandler):
         new_corrections = list(context.state.get("applied_corrections", []))
         new_corrections.extend(result.corrections)
 
-        node_errors = dict(context.state.get("node_errors", {}))
-        node_errors.pop("Deduplicate", None)
-
         return {
+            **clear_error("Deduplicate"),
             "dedup_retry_count": context.retry_count + 1,
             "applied_corrections": new_corrections,
-            "node_errors": node_errors,
             "dedup_error": None,
             "dedup_recovery_diagnosis": context.decision.model_dump(),
         }
@@ -120,27 +120,33 @@ class ProvideManualCsvHandler(HumanActionHandler):
             context.decision, context.error_msg, context.source_name, resolved_by="hitl"
         )
 
-        node_errors = dict(context.state.get("node_errors", {}))
-        node_errors.pop("Deduplicate", None)
-
         return {
+            **clear_error("Deduplicate"),
             "dedup_retry_count": context.retry_count + 1,
-            "node_errors": node_errors,
             "dedup_error": None,
             "dedup_recovery_diagnosis": {"manual_csv_provided": manual_csv},
         }
 
 
 class AbortActionHandler(HumanActionHandler):
-    """Cancela el lote y aborta la ejecución del pipeline."""
+    """
+    Cancela el lote: finalización `human_abort` (D4 de H4).
+
+    Antes de H4 el abort se dejaba como error abierto y terminaba como fatal
+    `UNRESOLVED_NODE_ERROR`; ahora es una decisión del operador, igual que en Export.
+    """
 
     def handle(self, response: dict[str, Any], context: RecoveryContext) -> dict[str, Any]:
         logger.warning("[AbortActionHandler] Importación abortada por decisión humana tras error.")
-        state_errors = dict(context.state.get("node_errors", {}))
-        state_errors["Deduplicate"] = f"Cancelado por operador humano tras error: {context.error_msg}"
         return {
-            "pipeline_status": "failed",
-            "node_errors": state_errors,
+            **clear_error("Deduplicate"),
+            "termination": build_termination(
+                kind="human_abort",
+                code="DEDUP_ABORTED",
+                phase=phase_of("DedupHumanReview"),
+                node="DedupHumanReview",
+                message=f"El operador canceló la importación tras el error de deduplicación: {context.error_msg}",
+            ),
         }
 
 

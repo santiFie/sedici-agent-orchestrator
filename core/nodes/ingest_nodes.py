@@ -20,11 +20,15 @@ from typing import Any
 import httpx
 from minio import Minio
 
+from core.errors.context import MAX_SAMPLE_ROWS
+from core.errors.report import build_error, report
 from core.state import State
 from core.utils.config import config
 from langsmith import traceable
 
 logger = logging.getLogger(__name__)
+
+_NODE = "PDFIngest"
 
 
 # ---------------------------------------------------------------------------
@@ -59,6 +63,13 @@ async def pdf_ingest_node(state: State) -> dict[str, Any]:
          workspace_dir/source_from_pdfs.csv.
       5. Actualiza state["source_csv_path"] con la ruta al CSV generado.
 
+    Errores (H4):
+      - El bucket no existe → `MINIO_BUCKET_NOT_FOUND` (fatal).
+      - No se puede listar el bucket → `MINIO_LIST_FAILED` (queda abierto).
+      - Un PDF que falla no es un error del nodo (D16): va a la cuarentena
+        `workspace_dir/pdf_quarantine.csv` para una revisión fuera del grafo.
+        Solo si fallan todos → `PDF_ALL_FAILED` (fatal).
+
     Requiere en el estado:
       - workspace_dir:  directorio de trabajo del lote (creado por SetupWorkspace).
       - minio_bucket:   nombre del bucket de MinIO.
@@ -90,16 +101,12 @@ async def pdf_ingest_node(state: State) -> dict[str, Any]:
     )
 
     # Verificar existencia del bucket
-    try:
-        if not minio_client.bucket_exists(minio_bucket):
-            msg = f"[PDFIngest] El bucket '{minio_bucket}' no existe en MinIO."
-            logger.error(msg)
-            raise ValueError(msg)
-    except Exception as exc:
-        if isinstance(exc, ValueError):
-            raise
-        logger.error("[PDFIngest] Error verificando existencia del bucket: %s", exc)
-        raise
+    if not minio_client.bucket_exists(minio_bucket):
+        message = f"El bucket '{minio_bucket}' no existe en MinIO."
+        logger.error("[PDFIngest] %s", message)
+        return report(build_error(
+            "MINIO_BUCKET_NOT_FOUND", _NODE, message, bucket=minio_bucket, prefix=minio_prefix,
+        ))
 
     # ── 2. Listar objetos PDF en el bucket ───────────────────────────────────
     logger.info("[PDFIngest] Listando PDFs en MinIO...")
@@ -109,11 +116,10 @@ async def pdf_ingest_node(state: State) -> dict[str, Any]:
         pdf_paths = [obj.object_name for obj in objects if obj.object_name.lower().endswith('.pdf')]
     except Exception as exc:
         logger.error("[PDFIngest] Error al listar objetos en MinIO: %s", exc)
-        _write_empty_csv(output_csv_path)
-        return {
-            "source_csv_path": output_csv_path,
-            "node_errors": {**state.get("node_errors", {}), "PDFIngest_errors": f"Error listando en MinIO: {exc}"},
-        }
+        return report(build_error(
+            "MINIO_LIST_FAILED", _NODE, f"No se pudo listar el bucket '{minio_bucket}': {exc}",
+            bucket=minio_bucket, prefix=minio_prefix, detail=str(exc),
+        ))
 
     logger.info("[PDFIngest] PDFs encontrados: %d", len(pdf_paths))
 
@@ -124,7 +130,7 @@ async def pdf_ingest_node(state: State) -> dict[str, Any]:
 
     # ── 3. Extraer metadatos de cada PDF ──────────────────────
     all_metadata: list[dict] = []
-    errors: list[str] = []
+    failures: list[dict[str, str]] = []
 
     for pdf_path in pdf_paths:
         logger.info("[PDFIngest] Procesando: %s", pdf_path)
@@ -190,19 +196,39 @@ async def pdf_ingest_node(state: State) -> dict[str, Any]:
 
         except Exception as exc:
             logger.error("[PDFIngest] Error procesando '%s': %s", pdf_path, exc)
-            errors.append(f"{pdf_path}: {exc}")
+            failures.append({"object": pdf_path, "error": str(exc)})
+
+    quarantine_path = _write_quarantine_csv(failures, workspace_dir) if failures else None
+
+    if not all_metadata:
+        message = f"No se pudo extraer ninguno de los {len(pdf_paths)} PDFs del lote."
+        logger.error("[PDFIngest] %s Cuarentena: '%s'", message, quarantine_path)
+        return report(build_error(
+            "PDF_ALL_FAILED", _NODE, message,
+            bucket=minio_bucket, prefix=minio_prefix, total=len(pdf_paths), failed=len(failures),
+            quarantine_path=quarantine_path, sample=failures[:MAX_SAMPLE_ROWS],
+        ))
 
     _write_metadata_csv(all_metadata, output_csv_path)
 
     logger.info(
-        "[PDFIngest] Completado. %d PDFs procesados, %d errores. CSV: '%s'",
-        len(all_metadata), len(errors), output_csv_path,
+        "[PDFIngest] Completado. %d PDFs procesados, %d en cuarentena. CSV: '%s'",
+        len(all_metadata), len(failures), output_csv_path,
     )
 
-    return {
-        "source_csv_path": output_csv_path,
-        "node_errors": {**state.get("node_errors", {}), "PDFIngest_errors": "; ".join(errors)} if errors else state.get("node_errors", {}),
-    }
+    return {"source_csv_path": output_csv_path, "pdf_quarantine_path": quarantine_path}
+
+
+def _write_quarantine_csv(failures: list[dict[str, str]], workspace_dir: str) -> str:
+    """Escribe los PDFs que no se pudieron extraer, para revisarlos fuera del grafo (D16)."""
+    path = os.path.join(workspace_dir, "pdf_quarantine.csv")
+    os.makedirs(workspace_dir, exist_ok=True)
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=["object", "error"])
+        writer.writeheader()
+        writer.writerows(failures)
+    logger.warning("[PDFIngest] %d PDF(s) en cuarentena → '%s'", len(failures), path)
+    return path
 
 
 def _write_metadata_csv(records: list[dict], output_path: str) -> None:

@@ -5,6 +5,8 @@ Tests unitarios del nodo de cierre FinalizePipeline y sus helpers
 
 import pytest
 
+from core.errors.contract import ErrorCategory
+from core.errors.report import build_error
 from core.nodes.termination_node import (
     PHASE_OF,
     build_termination,
@@ -22,18 +24,20 @@ def test_build_termination_rejects_unknown_kind():
         build_termination("timeout", "X", "Ingest", "PDFIngest", "mensaje")
 
 
+_DEDUP_ERROR = build_error("DEDUP_DATA_REJECTED", "Deduplicate", "Job FAILED")
+
+
 @pytest.mark.parametrize(
     ("node_errors", "expected"),
     [
-        (None, False),                         # el estado no tiene node_errors
-        ({}, False),                           # el nodo resolvió su error con .pop()
-        ({"Deduplicate": ""}, False),          # clave presente pero sin mensaje
-        ({"Deduplicate": "FAILED"}, True),     # error pendiente
+        (None, False),                           # el estado no tiene node_errors
+        ({}, False),                             # el nodo resolvió su error con clear_error
+        ({"Deduplicate": _DEDUP_ERROR}, True),   # error abierto
     ],
-    ids=["sin_node_errors", "vacio", "mensaje_vacio", "error_pendiente"],
+    ids=["sin_node_errors", "vacio", "error_abierto"],
 )
 def test_has_unresolved_errors(node_errors, expected):
-    """Solo cuenta como error pendiente una clave de node_errors con mensaje."""
+    """Cuenta como error pendiente cualquier error abierto en node_errors."""
     state = {} if node_errors is None else {"node_errors": node_errors}
     assert has_unresolved_errors(state) is expected
 
@@ -43,23 +47,22 @@ def test_finalize_completes_without_errors():
     assert finalize_pipeline({"node_errors": {}}) == {"pipeline_status": "completed"}
 
 
-def test_finalize_synthesizes_fatal_from_unresolved_errors():
+def test_finalize_closes_open_error_as_unresolved():
     """
-    Con errores pendientes y sin finalización (caso H1), el cierre sintetiza un fatal
-    UNRESOLVED_NODE_ERROR con el nodo y la fase del primer error, e incluye todos los mensajes.
+    Con un error abierto y sin finalización (caso H1), el cierre lo convierte en un
+    fatal `unresolved` que conserva el code, el nodo y la fase del error (D4 de H4).
     """
-    updates = finalize_pipeline({
-        "node_errors": {"Deduplicate": "Job FAILED", "PreDedupSanitizer": "Lote en cuarentena"},
-    })
+    sanitizer = build_error("SANITIZER_INPUT_UNREADABLE", "PreDedupSanitizer", "ilegible", path="/x.csv")
+    updates = finalize_pipeline({"node_errors": {"Deduplicate": _DEDUP_ERROR, "PreDedupSanitizer": sanitizer}})
 
     assert updates["pipeline_status"] == "failed"
-    assert updates["termination"] == {
-        "kind": "fatal",
-        "code": "UNRESOLVED_NODE_ERROR",
-        "phase": "CrosswalkDedup",
-        "node": "Deduplicate",
-        "message": "Deduplicate: Job FAILED; PreDedupSanitizer: Lote en cuarentena",
-    }
+    termination = updates["termination"]
+    assert (termination["kind"], termination["code"], termination["phase"], termination["node"]) == (
+        "fatal", "DEDUP_DATA_REJECTED", "CrosswalkDedup", "Deduplicate",
+    )
+    assert termination["message"] == "Job FAILED"
+    assert termination["cause"].category is ErrorCategory.UNRESOLVED
+    assert termination["cause"].escalations[-1].by == "FinalizePipeline"
 
 
 @pytest.mark.parametrize(
@@ -73,7 +76,7 @@ def test_finalize_keeps_existing_termination(kind, expected_status):
     """
     termination = build_termination(kind, "TEST_CODE", "Export", "ImportToDspace", "mensaje")
 
-    updates = finalize_pipeline({"termination": termination, "node_errors": {"Deduplicate": "FAILED"}})
+    updates = finalize_pipeline({"termination": termination, "node_errors": {"Deduplicate": _DEDUP_ERROR}})
 
     assert updates == {"pipeline_status": expected_status}
 

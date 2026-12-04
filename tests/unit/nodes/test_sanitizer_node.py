@@ -189,6 +189,7 @@ def test_pre_dedup_sanitizer_all_quarantined(tmp_path: Path):
     }
 
     result = pre_dedup_sanitizer(state)
-    assert "node_errors" in result
-    assert "PreDedupSanitizer" in result["node_errors"]
+    # Un lote vacío no es un error: es una finalización empty_batch (H4, D4)
+    assert "node_errors" not in result
+    assert (result["termination"]["kind"], result["termination"]["code"]) == ("empty_batch", "EMPTY_BATCH")
 

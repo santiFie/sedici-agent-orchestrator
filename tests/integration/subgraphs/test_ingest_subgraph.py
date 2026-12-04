@@ -175,7 +175,8 @@ class TestIngestSubgraphMinioBuckets:
 
         # 1. Si el bucket existe y MinIO procesó objetos
         node_errors = final_state.get("node_errors", {})
-        if "PDFIngest_errors" not in node_errors:
+        termination = final_state.get("termination")
+        if "PDFIngest" not in node_errors and termination is None:
             # Debe haberse generado el CSV fuente desde PDFs
             assert expected_source_csv.is_file(), f"Se esperaba {expected_source_csv} tras PDFIngest."
             assert final_state.get("source_csv_path") == str(expected_source_csv)
@@ -192,7 +193,10 @@ class TestIngestSubgraphMinioBuckets:
                 f"Columnas encontradas: {list(df_curated.columns)}"
             )
         else:
-            # 2. Si el bucket no existe en el servidor MinIO o falló la conexión
-            # Verificamos que el subgrafo manejó la anomalía de forma controlada sin crashear
-            assert "PDFIngest_errors" in node_errors
-            assert expected_source_csv.is_file(), "Incluso ante error de listado se debe generar un CSV vacío de resguardo."
+            # 2. Si el bucket no existe en el servidor MinIO o falló la conexión (H4):
+            # el error queda registrado con el ErrorContract y el subgrafo no sigue a CurateMetadata
+            if termination is not None:
+                assert termination["code"] in {"MINIO_BUCKET_NOT_FOUND", "PDF_ALL_FAILED"}
+            else:
+                assert node_errors["PDFIngest"].code == "MINIO_LIST_FAILED"
+            assert not expected_curated_csv.is_file()

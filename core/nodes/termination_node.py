@@ -3,8 +3,8 @@ Nodo FinalizePipeline — cierre del pipeline.
 
 Es el único destino de los gates entre fases y el último nodo del flujo normal.
 Fija `pipeline_status` según la finalización registrada en el estado y, si una
-fase terminó con errores sin resolver en `node_errors` pero sin finalización,
-la sintetiza como fatal (`UNRESOLVED_NODE_ERROR`). Ese caso es el hallazgo H1:
+fase terminó con un error abierto en `node_errors` pero sin finalización, lo
+cierra como `unresolved` conservando su code (D4). Ese caso es el hallazgo H1:
 un subgrafo que llega a su END con un error pendiente.
 """
 
@@ -16,6 +16,7 @@ from typing import Any, get_args
 from langsmith import traceable
 
 from core.errors.profiles import UNKNOWN_PHASE, phase_map
+from core.errors.report import close_unresolved
 from core.state import PipelineTermination
 
 logger = logging.getLogger(__name__)
@@ -23,11 +24,8 @@ logger = logging.getLogger(__name__)
 # Tipos de finalización válidos, tomados del contrato del estado
 _TERMINATION_KINDS: tuple[str, ...] = get_args(PipelineTermination.__annotations__["kind"])
 
-# Fase a la que pertenece cada nodo que puede dejar una clave en node_errors.
-# Se usa para completar `phase` cuando FinalizePipeline sintetiza la finalización.
-# La fuente es el registro de perfiles (D11); acá solo se agrega la clave histórica
-# de PDFIngest, que desaparece cuando se migre ese nodo (F3).
-PHASE_OF: dict[str, str] = {**phase_map(), "PDFIngest_errors": "Ingest"}
+# Fase a la que pertenece cada nodo. La fuente es el registro de perfiles (D11).
+PHASE_OF: dict[str, str] = phase_map()
 
 
 def phase_of(node: str) -> str:
@@ -57,10 +55,9 @@ def build_termination(
 
 def has_unresolved_errors(state: dict) -> bool:
     """
-    Indica si quedan errores sin resolver en `node_errors`.
+    Indica si quedan errores abiertos en `node_errors`.
 
-    Un nodo que resuelve su error borra la clave (`.pop()`); una clave con un
-    valor vacío tampoco cuenta como error pendiente.
+    Un nodo que resuelve su error borra la clave (`clear_error`).
     """
     return any(state.get("node_errors", {}).values())
 
@@ -71,8 +68,8 @@ def finalize_pipeline(state: dict) -> dict[str, Any]:
     Cierre del pipeline: fija `pipeline_status` a partir de la finalización.
 
       - Sin finalización ni errores pendientes → "completed".
-      - Errores pendientes sin finalización    → se sintetiza un fatal
-                                                 `UNRESOLVED_NODE_ERROR` → "failed".
+      - Errores abiertos sin finalización      → el primero se cierra como
+                                                 `unresolved`, con su code → "failed".
       - Finalización "empty_batch"             → "completed".
       - Finalización "fatal" o "human_abort"   → "failed".
     """
@@ -80,15 +77,13 @@ def finalize_pipeline(state: dict) -> dict[str, Any]:
     termination = state.get("termination")
 
     if termination is None and has_unresolved_errors(state):
-        pending = {name: msg for name, msg in state["node_errors"].items() if msg}
-        node = next(iter(pending))
-        termination = build_termination(
-            kind="fatal",
-            code="UNRESOLVED_NODE_ERROR",
-            phase=phase_of(node),
-            node=node,
-            message="; ".join(f"{name}: {msg}" for name, msg in pending.items()),
-        )
+        pending = [err for err in state["node_errors"].values() if err]
+        termination = close_unresolved(pending[0], by="FinalizePipeline")
+        if len(pending) > 1:
+            logger.warning(
+                "[FinalizePipeline] Otros errores abiertos al cerrar: %s",
+                ", ".join(f"{err.node}: {err.code}" for err in pending[1:]),
+            )
         updates["termination"] = termination
 
     if termination is None:

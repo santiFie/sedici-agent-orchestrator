@@ -17,6 +17,8 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 import pytest
 
+from core.errors.report import build_error
+
 from core.agent.dedup_recovery.agent import (
     build_recovery_system_prompt,
     dedup_recovery_node,
@@ -30,6 +32,11 @@ from core.memory.episodic_memory.models import (
     EpisodePayload,
     EpisodeQueryResult,
 )
+
+
+def _dedup_error(detail: str):
+    """Error abierto de Deduplicate con el texto del servicio en `detail` (H4)."""
+    return build_error("DEDUP_DATA_REJECTED", "Deduplicate", f"El deduplicador rechazó el lote: {detail}", detail=detail)
 
 
 @pytest.fixture
@@ -215,7 +222,7 @@ def test_dedup_recovery_node_auto_repair_success(
     mock_tx_instance.validate.return_value = MagicMock(is_valid=True)
 
     state = {
-        "node_errors": {"Deduplicate": "Error en fecha"},
+        "node_errors": {"Deduplicate": _dedup_error("Error en fecha")},
         "dedup_error": "Error en fecha",
         "source_name": "scopus",
         "generic_source_csv_path": "/tmp/test.csv",
@@ -235,7 +242,7 @@ def test_dedup_recovery_node_auto_repair_success(
     mock_persist.assert_called_once_with(decision, "Error en fecha", "scopus", resolved_by="autonomous")
     assert result["dedup_retry_count"] == 1
     assert correction_dict in result["applied_corrections"]
-    assert "Deduplicate" not in result["node_errors"]
+    assert result["node_errors"] == {"Deduplicate": None}  # clear_error: el reducer lo borra
     assert result["dedup_error"] is None
     assert result["dedup_recovery_diagnosis"]["strategy"] == "value_mapping"
 
@@ -272,7 +279,7 @@ def test_dedup_recovery_node_auto_repair_rollback_on_invalid_validation(
     mock_tx_instance.validate.return_value = MagicMock(is_valid=False, errors=["Columnas perdidas"])
 
     state = {
-        "node_errors": {"Deduplicate": "Error en fecha"},
+        "node_errors": {"Deduplicate": _dedup_error("Error en fecha")},
         "source_name": "scopus",
         "generic_source_csv_path": "/tmp/test.csv",
         "dedup_retry_count": 0,
@@ -318,7 +325,7 @@ def test_dedup_recovery_node_non_autorepairable_defers_to_human_review(
     mock_invoke.return_value = decision
 
     state = {
-        "node_errors": {"Deduplicate": "Fallo ambiguo"},
+        "node_errors": {"Deduplicate": _dedup_error("Fallo ambiguo")},
         "source_name": "crossref",
         "generic_source_csv_path": "/tmp/test.csv",
         "dedup_retry_count": 0,

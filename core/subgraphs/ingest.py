@@ -14,6 +14,8 @@ Topología:
     ├─ (csv)       → ValidateInputCSVs → END
     └─ (pdf_minio) → PDFIngest → CurateMetadata → ValidateInputCSVs → END
 
+  Un error de PDFIngest o de CurateMetadata va a END (router de escalamiento, H4).
+
 La curación solo se aplica cuando los metadatos fueron generados
 automáticamente desde PDFs, ya que los CSV provistos por el usuario
 se asumen correctos.
@@ -21,6 +23,7 @@ se asumen correctos.
 
 from langgraph.graph import END, START, StateGraph
 
+from core.errors.escalation import error_destinations, make_error_router
 from core.state import State
 from core.nodes.ingest_nodes import pdf_ingest_node, route_input_source
 from core.nodes.curation_nodes import curate_metadata_node
@@ -49,8 +52,17 @@ async def build_ingest_subgraph():
             "pdf_minio": "PDFIngest",
         },
     )
-    graph.add_edge("PDFIngest", "CurateMetadata")
-    graph.add_edge("CurateMetadata", "ValidateInputCSVs")
+    # Un error de PDFIngest o CurateMetadata corta el subgrafo: el gate de la fase lo lee
+    graph.add_conditional_edges(
+        "PDFIngest",
+        make_error_router("PDFIngest", "CurateMetadata"),
+        error_destinations("PDFIngest", "CurateMetadata"),
+    )
+    graph.add_conditional_edges(
+        "CurateMetadata",
+        make_error_router("CurateMetadata", "ValidateInputCSVs"),
+        error_destinations("CurateMetadata", "ValidateInputCSVs"),
+    )
     graph.add_edge("ValidateInputCSVs", END)
 
     return graph.compile(name="IngestSubgraph")

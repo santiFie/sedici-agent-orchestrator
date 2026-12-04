@@ -58,15 +58,17 @@ class TestCrosswalkRunner:
 
         assert os.path.isfile(nested_out)
 
-    def test_run_raises_runtime_error_on_api_error(self, tmp_path):
+    def test_run_propagates_api_error_unwrapped(self, tmp_path):
+        """D7 de H4: la excepción del cliente se propaga tal cual, para que la clasifique el error_handler."""
         with patch("core.nodes.crosswalk_nodes.CrosswalkClient") as mock_client_cls:
             mock_client = MagicMock()
-            mock_client.run_crosswalk.side_effect = CrosswalkApiError("Job 42 failed")
+            mock_client.run_crosswalk.side_effect = CrosswalkApiError("Job 42 failed", job_id=42)
             mock_client_cls.return_value = mock_client
 
             runner = CrosswalkRunner()
-            with pytest.raises(RuntimeError, match="Error de API durante el crosswalk"):
+            with pytest.raises(CrosswalkApiError, match="Job 42 failed") as info:
                 runner.run("in.csv", "cfg.json", "out.csv")
+            assert info.value.job_id == 42
 
 
 class TestCrosswalkNodes:

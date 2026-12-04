@@ -25,6 +25,9 @@ Topología:
 
 Los HITL van en nodos propios: el LLM corre antes y su resultado queda en el
 checkpoint, así que al reanudar no se vuelve a ejecutar (H3).
+
+Una finalización (`termination`) de cualquier nodo corta el subgrafo hacia END,
+donde el gate de la fase la lee (H4).
 """
 
 import shutil
@@ -32,6 +35,7 @@ import shutil
 from langgraph.graph import END, START, StateGraph
 from langsmith import traceable
 
+from core.errors.escalation import error_destinations, make_error_router
 from core.state import State
 from core.nodes.source_to_generic.node import (
     finalize_source_crosswalk_config,
@@ -58,6 +62,8 @@ def route_source_crosswalk(state: State) -> str:
 
 def route_post_source_crosswalk(state: State) -> str:
     """Si quedó un borrador pendiente (regex desconocido), pasa por la validación humana."""
+    if state.get("termination"):
+        return END
     if state.get("source_crosswalk_draft"):
         return "SeparatorRegexReview"
     return "MapSourceToGeneric"
@@ -68,6 +74,8 @@ def route_post_deduplicate(state: State) -> str:
     Evalúa el resultado de la deduplicación.
     Si falló y aún no superó el reintento permitido (1), encamina a recuperación reactiva.
     """
+    if state.get("termination"):
+        return END
     if state.get("node_errors", {}).get("Deduplicate"):
         if state.get("dedup_retry_count", 0) < 1:
             return "DedupRecoveryNode"
@@ -90,7 +98,7 @@ def route_post_recovery(state: State) -> str:
     Evalúa la decisión del operador en DedupHumanReview.
     Si la anomalía fue subsanada, reintenta Deduplicate; caso contrario, finaliza.
     """
-    if state.get("pipeline_status") == "failed":
+    if state.get("termination"):
         return END
     if not state.get("node_errors", {}).get("Deduplicate"):
         return "Deduplicate"
@@ -140,20 +148,34 @@ async def build_crosswalk_dedup_subgraph():
     graph.add_conditional_edges("GenerateSourceCrosswalkConfig", route_post_source_crosswalk, {
         "SeparatorRegexReview": "SeparatorRegexReview",
         "MapSourceToGeneric": "MapSourceToGeneric",
+        END: END,
     })
     graph.add_edge("SeparatorRegexReview",          "FinalizeSourceCrosswalkConfig")
-    graph.add_edge("FinalizeSourceCrosswalkConfig", "MapSourceToGeneric")
+    graph.add_conditional_edges(
+        "FinalizeSourceCrosswalkConfig",
+        make_error_router("FinalizeSourceCrosswalkConfig", "MapSourceToGeneric"),
+        error_destinations("FinalizeSourceCrosswalkConfig", "MapSourceToGeneric"),
+    )
 
     # Ambas rutas de la fuente generan generic_source.csv y pasan por EnrichmentSubgraph
     graph.add_edge("MapSourceToGeneric",    "EnrichmentSubgraph")
     graph.add_edge("BypassSourceCrosswalk", "EnrichmentSubgraph")
 
     # Tras procesar y enriquecer la fuente, se mapea SEDICI
-    graph.add_edge("EnrichmentSubgraph",    "MapSediciToGeneric")
+    graph.add_conditional_edges(
+        "EnrichmentSubgraph",
+        make_error_router("EnrichmentSubgraph", "MapSediciToGeneric"),
+        error_destinations("EnrichmentSubgraph", "MapSediciToGeneric"),
+    )
     
     # Capa preventiva: sanitiza generic_source antes de la deduplicación
     graph.add_edge("MapSediciToGeneric",    "PreDedupSanitizer")
-    graph.add_edge("PreDedupSanitizer",     "Deduplicate")
+    # Un lote vacío (empty_batch) o un CSV ilegible no llegan al deduplicador
+    graph.add_conditional_edges(
+        "PreDedupSanitizer",
+        make_error_router("PreDedupSanitizer", "Deduplicate"),
+        error_destinations("PreDedupSanitizer", "Deduplicate"),
+    )
 
     # Borde condicional reactivo post-deduplicación
     graph.add_conditional_edges(

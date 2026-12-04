@@ -39,7 +39,8 @@ from core.utils.get_local_model import FallbackLLM
 from core.utils.hitl import CodeBlock, HitlOption, HitlRequest, TableBlock, ask_human
 from core.utils.prompt_loader import load_agent_prompt
 from core.nodes.crosswalk_base.models import CrosswalkColumnMapping
-from core.nodes.crosswalk_base.base import BaseCrosswalkGenerator
+from core.errors.report import build_error, report
+from core.nodes.crosswalk_base.base import BaseCrosswalkGenerator, CrosswalkConfigInvalidError
 from core.nodes.crosswalk_base.helpers import build_mapping_entry
 from core.nodes.source_to_generic.helpers import (
     GENERIC_COLUMNS,
@@ -463,7 +464,7 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
                     f"NO devuelvas texto explicativo fuera de la llamada a la herramienta."
                 )
                 print("[Fase 4] Validación determinista solicitando reintento con feedback")
-                return {"ok": False, "retry_feedback": feedback}
+                return {"ok": False, "retry_feedback": feedback, "missing": list(validation["missing"])}
             else:
                 print("[Fase 4] La validación falló por problemas de separación, pero los mapeos de columnas son correctos.")
                 return {"ok": False}
@@ -508,7 +509,24 @@ def generate_source_crosswalk_config(state: dict[str, Any]) -> dict[str, Any]:
                 "separator_review": context["separator_review"],
             },
         }
-    return generator.finalize_config(draft, context)
+    return _finalize_or_report(generator, draft, context, "GenerateSourceCrosswalkConfig")
+
+
+def _finalize_or_report(
+    generator: "SourceToGenericCrosswalkGenerator",
+    draft: dict[str, Any],
+    context: dict[str, Any],
+    node: str,
+) -> dict[str, Any]:
+    """Guarda y valida el config; si sigue inválido, devuelve `CROSSWALK_CONFIG_INVALID` (fatal)."""
+    try:
+        return generator.finalize_config(draft, context)
+    except CrosswalkConfigInvalidError as exc:
+        logger.error("[%s] %s", node, exc)
+        return report(build_error(
+            "CROSSWALK_CONFIG_INVALID", node, str(exc),
+            config_path=exc.config_path, missing_columns=exc.missing_columns, attempts=exc.attempts,
+        ))
 
 
 class RegexFields(BaseModel):
@@ -614,4 +632,7 @@ def finalize_source_crosswalk_config(state: dict[str, Any]) -> dict[str, Any]:
 
     generator = SourceToGenericCrosswalkGenerator()
     context = generator.restore_context(state, draft)
-    return {**generator.finalize_config(draft, context), "source_crosswalk_draft": None}
+    return {
+        **_finalize_or_report(generator, draft, context, "FinalizeSourceCrosswalkConfig"),
+        "source_crosswalk_draft": None,
+    }

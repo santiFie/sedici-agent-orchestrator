@@ -140,5 +140,5 @@ class DspaceTargetContext(ErrorContext):
 
 class DspaceProcessContext(ErrorContext):
     collection: str
-    process_id: Optional[int] = None
+    process_id: Optional[str] = None  # DSpace devuelve el processId como texto
     mapfile_path: Optional[str] = None

@@ -29,6 +29,7 @@ from core.agent.metadata_curator_agent import (
     construir_mensaje_curacion,
     parsear_respuesta_agente,
 )
+from core.errors.report import build_error, report
 from core.state import State
 from core.utils.config import config
 from core.utils.heuristic_detectors import triar_registros
@@ -545,11 +546,9 @@ async def curate_metadata_node(state: State) -> dict[str, Any]:
 
     if not os.path.isfile(source_csv):
         logger.error("[CurateMetadata] CSV fuente no encontrado: '%s'", source_csv)
-        return {
-            "curated_csv_path": source_csv,
-            "pending_to_review_csv_path": None,
-            "curation_stats": {"error": f"CSV no encontrado: {source_csv}"},
-        }
+        return report(build_error(
+            "SOURCE_CSV_MISSING", "CurateMetadata", f"No existe el CSV a curar: '{source_csv}'.", path=source_csv,
+        ))
 
     output_csv = os.path.join(workspace_dir, "curated_from_pdfs.csv")
     pending_csv = os.path.join(workspace_dir, "pending_to_review.csv")

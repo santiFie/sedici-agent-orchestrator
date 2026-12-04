@@ -21,6 +21,22 @@ from core.nodes.crosswalk_base.helpers import (
 logger = logging.getLogger(__name__)
 
 
+class CrosswalkConfigInvalidError(Exception):
+    """
+    El config generado sigue sin pasar la validación funcional (faltan columnas críticas)
+    después de los reintentos con feedback. Los nodos lo reportan como `CROSSWALK_CONFIG_INVALID`.
+    """
+
+    def __init__(self, config_path: str, missing_columns: list[str], attempts: int) -> None:
+        super().__init__(
+            f"El config de crosswalk '{config_path}' sigue sin columnas críticas después de "
+            f"{attempts} validación(es): {', '.join(missing_columns) or 'sin detalle'}."
+        )
+        self.config_path = config_path
+        self.missing_columns = missing_columns
+        self.attempts = attempts
+
+
 class BaseCrosswalkGenerator(ABC):
     """
     Template Method para la generación de archivos de configuración de crosswalk.
@@ -90,7 +106,13 @@ class BaseCrosswalkGenerator(ABC):
         }
 
     def finalize_config(self, draft: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
-        """Pasos 8 a 10: guardado, validación funcional (con reintento) y resultado."""
+        """
+        Pasos 8 a 10: guardado, validación funcional (con reintento) y resultado.
+
+        Raises:
+            CrosswalkConfigInvalidError: si la última validación todavía pide un reintento
+                (faltan columnas críticas). Antes de H4 ese resultado se ignoraba.
+        """
         det_mappings = draft["det_mappings"]
         remaining_cols = draft["remaining_cols"]
         settings = draft["settings"]
@@ -101,7 +123,8 @@ class BaseCrosswalkGenerator(ABC):
 
         # 9. Validación funcional post-guardado (Hook)
         val_result = self.post_validate(config_path, context)
-        if val_result and not val_result.get("ok", True) and val_result.get("retry_feedback") and remaining_cols:
+        attempts = 1
+        if _needs_retry(val_result) and remaining_cols:
             print(f"[{self.__class__.__name__}] Reintentando mapeo con feedback de validación...")
             retry_raw = self.execute_llm_mapping(
                 context, remaining_cols, feedback=val_result["retry_feedback"]
@@ -109,7 +132,11 @@ class BaseCrosswalkGenerator(ABC):
             retry_mappings = self.validate_mappings(retry_raw, context)
             all_mappings = self.merge_mappings(det_mappings, retry_mappings, context)
             config_path = self.save_config_file(all_mappings, settings, output_path)
-            self.post_validate(config_path, context)
+            val_result = self.post_validate(config_path, context)
+            attempts = 2
+
+        if _needs_retry(val_result):
+            raise CrosswalkConfigInvalidError(config_path, list(val_result.get("missing", [])), attempts)
 
         # 10. Construcción del resultado final
         return self.build_result(config_path, context)
@@ -290,3 +317,8 @@ class BaseCrosswalkGenerator(ABC):
         Si devuelve dict con ok=False y retry_feedback, el template method reintenta el LLM.
         """
         return None
+
+
+def _needs_retry(val_result: Optional[dict[str, Any]]) -> bool:
+    """True si la validación funcional falló por columnas críticas (pide reintento con feedback)."""
+    return bool(val_result) and not val_result.get("ok", True) and bool(val_result.get("retry_feedback"))

@@ -32,6 +32,7 @@ from core.nodes.source_to_generic.node import (
     generate_source_crosswalk_config,
     review_separator_regex,
 )
+from core.errors.report import build_error
 from core.state import State
 from core.subgraphs.crosswalk_dedup import route_post_recovery_attempt, route_post_source_crosswalk
 
@@ -101,7 +102,9 @@ def recovery_flow(monkeypatch):
 
 
 _DEDUP_STATE = {
-    "node_errors": {"Deduplicate": "Valor de fecha inválido: 'June 2020'"},
+    "node_errors": {"Deduplicate": build_error(
+        "DEDUP_DATA_REJECTED", "Deduplicate", "Rechazado", detail="Valor de fecha inválido: 'June 2020'",
+    )},
     "source_name": "scopus",
     "generic_source_csv_path": "/tmp/generic_source.csv",
     "dedup_retry_count": 0,
@@ -130,7 +133,9 @@ def test_abort_is_never_discarded(recovery_flow):
 
     assert recovery_flow.llm.call_count == 1
     assert recovery_flow.executed == []
-    assert result["pipeline_status"] == "failed"
+    # Desde H4 el abort es una finalización human_abort, no un error abierto
+    assert (result["termination"]["kind"], result["termination"]["code"]) == ("human_abort", "DEDUP_ABORTED")
+    assert "Deduplicate" not in result["node_errors"]
 
 
 def test_missing_manual_csv_asks_again(recovery_flow, tmp_path):

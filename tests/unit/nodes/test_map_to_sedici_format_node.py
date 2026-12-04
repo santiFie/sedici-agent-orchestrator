@@ -7,7 +7,7 @@ Función principal: map_to_sedici_format
 Verifica:
   - Invocación exitosa de map_to_sedici_format delegando en CrosswalkRunner.
   - Creación automática de directorios de salida.
-  - Captura y transformación de excepciones (CrosswalkApiError -> RuntimeError).
+  - Propagación de excepciones sin envolver (D7 de H4).
   - Manejo de columnas espurias ('Unnamed: 0') junto con el filtro de saf_node.
   - Resiliencia del filtrado en Crosswalk ante claves None (campos no delimitados).
 """
@@ -118,31 +118,31 @@ def test_crosswalk_runner_creates_parent_directories(tmp_path):
 # 2. Tests de manejo de errores
 # ===========================================================================
 
-def test_map_to_sedici_format_raises_runtime_error_on_api_error(mock_crosswalk_state):
+def test_map_to_sedici_format_propagates_api_error(mock_crosswalk_state):
     """
     Verifica que cuando la API de crosswalk falla arrojando CrosswalkApiError,
-    el nodo map_to_sedici_format propague RuntimeError con mensaje explicativo.
+    el nodo map_to_sedici_format la propague sin envolver (la clasifica el error_handler).
     """
     with patch("core.nodes.crosswalk_nodes.CrosswalkClient") as mock_client_cls:
         mock_client = MagicMock()
         mock_client.run_crosswalk.side_effect = CrosswalkApiError("400 Bad Request: Config inválido")
         mock_client_cls.return_value = mock_client
 
-        with pytest.raises(RuntimeError, match="Error de API durante el crosswalk"):
+        with pytest.raises(CrosswalkApiError, match="400 Bad Request"):
             map_to_sedici_format(mock_crosswalk_state)
 
 
-def test_map_to_sedici_format_raises_runtime_error_on_unexpected_exception(mock_crosswalk_state):
+def test_map_to_sedici_format_propagates_unexpected_exception(mock_crosswalk_state):
     """
-    Verifica que ante errores inesperados (ej. problemas de I/O o red),
-    el nodo map_to_sedici_format lance RuntimeError.
+    Verifica que ante errores inesperados (ej. problemas de I/O) el nodo
+    map_to_sedici_format propague la excepción original (D7 de H4).
     """
     with patch("core.nodes.crosswalk_nodes.CrosswalkClient") as mock_client_cls:
         mock_client = MagicMock()
         mock_client.run_crosswalk.side_effect = IOError("Error de disco simulado")
         mock_client_cls.return_value = mock_client
 
-        with pytest.raises(RuntimeError, match="Error durante la ejecución del crosswalk"):
+        with pytest.raises(IOError, match="Error de disco simulado"):
             map_to_sedici_format(mock_crosswalk_state)
 
 
