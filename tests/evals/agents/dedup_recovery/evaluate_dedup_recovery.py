@@ -20,7 +20,6 @@ Uso:
 from __future__ import annotations
 
 import asyncio
-import contextvars
 import csv
 import json
 import os
@@ -153,18 +152,7 @@ async def predict(inputs: dict[str, Any]) -> dict[str, Any]:
         tmp_csv.close()
 
     try:
-        ctx = contextvars.copy_context()
-        loop = asyncio.get_running_loop()
-        decision = await loop.run_in_executor(
-            None,
-            ctx.run,
-            invoke_recovery_agent,
-            error_msg,
-            source_name,
-            tmp_csv_path,
-            episodes,
-            None,
-        )
+        decision = await invoke_recovery_agent(error_msg, source_name, tmp_csv_path, episodes, None)
 
         return {
             "decision": decision.model_dump(),

@@ -63,20 +63,21 @@ class TrajectoryTrackingTargetGenerator(TargetSediciCrosswalkGenerator):
         super().__init__()
         self.tools_executed: list[str] = []
 
-    def execute_llm_mapping(
+    async def execute_llm_mapping(
         self,
         context: dict[str, Any],
         remaining_columns: list[str],
         feedback: str | None = None,
     ) -> list[dict[str, Any]]:
         self.tools_executed.append("save_column_mappings")
-        return super().execute_llm_mapping(context, remaining_columns, feedback=feedback)
+        return await super().execute_llm_mapping(context, remaining_columns, feedback=feedback)
 
 
+@pytest.mark.asyncio
 @pytest.mark.eval
 @pytest.mark.langsmith(test_suite_name="Target_Crosswalk_Format_Robustness")
 @pytest.mark.parametrize("case", _load_format_cases(), ids=lambda c: c["id_caso"])
-def test_target_crosswalk_formats_eval(case: dict[str, Any], tmp_path: Path):
+async def test_target_crosswalk_formats_eval(case: dict[str, Any], tmp_path: Path):
     """
     Evalúa la generación del crosswalk hacia SEDICI según los distintos formatos de columnas.
     """
@@ -126,7 +127,7 @@ def test_target_crosswalk_formats_eval(case: dict[str, Any], tmp_path: Path):
         "source_crosswalk_config": source_cfg_path,
     }
 
-    result_state = generator.generate_config(state)
+    result_state = await generator.generate_config(state)
     target_config_path = result_state.get("sedici_target_crosswalk_config")
     assert target_config_path and os.path.isfile(target_config_path), (
         f"El agente no generó el archivo de configuración en disco para '{case['id_caso']}'"

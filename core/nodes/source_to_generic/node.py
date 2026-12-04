@@ -104,7 +104,7 @@ def _build_fallback_mappings(head_rows: list[dict]) -> list[dict]:
 # Fase 2b — Agente ReAct focalizado para inferencia de regex
 # ---------------------------------------------------------------------------
 
-def _phase2b_react_regex(
+async def _phase2b_react_regex(
     llm: BaseChatModel,
     csv_path: str,
     column: str,
@@ -167,7 +167,7 @@ def _phase2b_react_regex(
     sub_messages: list = [SystemMessage(content=react_prompt)]
 
     for _ in range(5):
-        response = sub_llm.invoke(sub_messages)
+        response = await sub_llm.ainvoke(sub_messages)
         sub_messages.append(response)
 
         if not response.tool_calls:
@@ -243,8 +243,8 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
 
     max_llm_iterations = 3
 
-    def get_existing_config(self, state: dict[str, Any]) -> Optional[dict[str, Any]]:
-        return get_existing_config(state)
+    async def get_existing_config(self, state: dict[str, Any]) -> Optional[dict[str, Any]]:
+        return await get_existing_config(state)
 
     def prepare_context(self, state: dict[str, Any]) -> dict[str, Any]:
         csv_path = state["source_csv_path"]
@@ -276,7 +276,7 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
         state = context["state"]
 
         @tool
-        def enrich_source_columns_from_doi(
+        async def enrich_source_columns_from_doi(
             doi_column: str,
             target_fields: list[str],
         ) -> str:
@@ -295,7 +295,7 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
             try:
                 out_path = os.path.join(base_dir, f"augmented_{source_name}.csv")
                 fields_list = [target_fields] if isinstance(target_fields, str) else list(target_fields)
-                added_cols, aug_path, samples_by_field = enrich_source_with_crossref_doi(
+                added_cols, aug_path, samples_by_field = await enrich_source_with_crossref_doi(
                     csv_path=context["csv_path"],
                     doi_column=doi_column,
                     target_fields=fields_list,
@@ -366,7 +366,7 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
             return _build_fallback_mappings(context["head_rows"])
         return validated
 
-    def resolve_separator_settings(
+    async def resolve_separator_settings(
         self,
         mappings: list[dict[str, Any]],
         context: dict[str, Any],
@@ -406,13 +406,13 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
 
             if sample_values:
                 print(f"[Fase 2a] Analizando {len(sample_values)} valores de muestra de columnas: {sorted(set(multi_value_cols))}")
-                separator_info = detect_separator(sample_values, llm)
+                separator_info = await detect_separator(sample_values, llm)
                 print(f"[Fase 2a] Resultado: type={separator_info['type']!r}, value={separator_info['value']!r}")
 
         # Fase 2b: ReAct focalizado si no se clasificó
         if separator_info["type"] == "unknown" and multi_value_cols:
             print("[Fase 2b] Lanzando agente ReAct para inferencia de regex")
-            detected_regex = _phase2b_react_regex(
+            detected_regex = await _phase2b_react_regex(
                 llm=llm,
                 csv_path=csv_path,
                 column=multi_value_cols[0],
@@ -442,12 +442,12 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
         context["augmented_path"] = augmented_path
         return context
 
-    def post_validate(self, config_path: str, context: dict[str, Any]) -> Optional[dict[str, Any]]:
+    async def post_validate(self, config_path: str, context: dict[str, Any]) -> Optional[dict[str, Any]]:
         """Fase 4: Validación funcional determinista (sin LLM) con CrosswalkClient."""
         csv_path = context["csv_path"]
         print("[generate_source_crosswalk_config] Fase 4: validación determinista")
         try:
-            validation = _validate_config_deterministic(csv_path, config_path)
+            validation = await _validate_config_deterministic(csv_path, config_path)
             print(f"[Fase 4] {validation['message']}")
         except Exception as e:
             print(f"[Fase 4] Error en validación determinista: {repr(e)}")
@@ -487,7 +487,7 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
 # ---------------------------------------------------------------------------
 
 @traceable(name="generate_source_crosswalk_config", run_type="tool")
-def generate_source_crosswalk_config(state: dict[str, Any]) -> dict[str, Any]:
+async def generate_source_crosswalk_config(state: dict[str, Any]) -> dict[str, Any]:
     """
     Paso 2a (agente) — Genera el crosswalk config en cuatro fases:
     mapping LLM → detección Python → construcción config → validación determinista.
@@ -498,12 +498,12 @@ def generate_source_crosswalk_config(state: dict[str, Any]) -> dict[str, Any]:
         No llama a `interrupt()` (H3).
     """
     generator = SourceToGenericCrosswalkGenerator()
-    existing = generator.get_existing_config(state)
+    existing = await generator.get_existing_config(state)
     if existing:
         return existing
 
     context = generator.prepare_context(state)
-    draft = generator.draft_config(context)
+    draft = await generator.draft_config(context)
     if context.get("separator_review"):
         return {
             "source_crosswalk_draft": {
@@ -512,10 +512,10 @@ def generate_source_crosswalk_config(state: dict[str, Any]) -> dict[str, Any]:
                 "separator_review": context["separator_review"],
             },
         }
-    return _finalize_or_report(generator, draft, context, "GenerateSourceCrosswalkConfig")
+    return await _finalize_or_report(generator, draft, context, "GenerateSourceCrosswalkConfig")
 
 
-def _finalize_or_report(
+async def _finalize_or_report(
     generator: "SourceToGenericCrosswalkGenerator",
     draft: dict[str, Any],
     context: dict[str, Any],
@@ -523,7 +523,7 @@ def _finalize_or_report(
 ) -> dict[str, Any]:
     """Guarda y valida el config; si sigue inválido, devuelve `CROSSWALK_CONFIG_INVALID` (fatal)."""
     try:
-        return generator.finalize_config(draft, context)
+        return await generator.finalize_config(draft, context)
     except CrosswalkConfigInvalidError as exc:
         logger.error("[%s] %s", node, exc)
         return report(build_error(
@@ -651,7 +651,7 @@ def build_regex_review_request(review: SeparatorReview, options: list[HitlOption
 
 
 @traceable(name="FinalizeSourceCrosswalkConfig", run_type="tool")
-def finalize_source_crosswalk_config(state: dict[str, Any]) -> dict[str, Any]:
+async def finalize_source_crosswalk_config(state: dict[str, Any]) -> dict[str, Any]:
     """
     Paso 1b — Guarda y valida el config a partir del borrador de GenerateSourceCrosswalkConfig.
 
@@ -672,6 +672,6 @@ def finalize_source_crosswalk_config(state: dict[str, Any]) -> dict[str, Any]:
     generator = SourceToGenericCrosswalkGenerator()
     context = generator.restore_context(state, draft)
     return {
-        **_finalize_or_report(generator, draft, context, "FinalizeSourceCrosswalkConfig"),
+        **(await _finalize_or_report(generator, draft, context, "FinalizeSourceCrosswalkConfig")),
         "source_crosswalk_draft": None,
     }

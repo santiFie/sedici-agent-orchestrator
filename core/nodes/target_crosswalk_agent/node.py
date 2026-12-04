@@ -47,7 +47,7 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
         super().__init__()
         self.last_omitted_columns: list[str] = []
 
-    def get_existing_config(self, state: dict[str, Any]) -> Optional[dict[str, Any]]:
+    async def get_existing_config(self, state: dict[str, Any]) -> Optional[dict[str, Any]]:
         existing_target_config = state.get("sedici_target_crosswalk_config")
         if not existing_target_config:
             return None
@@ -93,7 +93,7 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
             f"[GenerateSediciTargetConfig] Incompatibilidad en config del usuario: {compat_result.get('message')}. "
             "Activando agente LLM para autorreparación..."
         )
-        return self._repair_user_config(
+        return await self._repair_user_config(
             state=state,
             user_config_path=existing_target_config,
             compat_result=compat_result,
@@ -101,7 +101,7 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
             catalog=catalog,
         )
 
-    def _repair_user_config(
+    async def _repair_user_config(
         self,
         state: dict[str, Any],
         user_config_path: str,
@@ -145,7 +145,7 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
             item.get("mapping", {}).get("left", "")
             for item in compat_result.get("incompatible_mappings", [])
         ]
-        raw_repaired = self.execute_llm_mapping(repair_context, remaining_cols_to_repair)
+        raw_repaired = await self.execute_llm_mapping(repair_context, remaining_cols_to_repair)
 
         # Nivel 3: Guardrail determinista sobre los mappings reparados
         repaired_mappings = self.validate_mappings(raw_repaired, repair_context)
@@ -270,7 +270,7 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
         print(f"[GenerateSediciTargetConfig] Nivel 3 guardrail validó {len(level2_mappings)} mapeos del LLM")
         return level2_mappings
 
-    def resolve_separator_settings(
+    async def resolve_separator_settings(
         self,
         mappings: list[dict[str, Any]],
         context: dict[str, Any],
@@ -289,7 +289,7 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
 
 
 @traceable(name="GenerateSediciTargetCrosswalkConfig", run_type="chain")
-def generate_sedici_target_crosswalk_config(state: dict[str, Any]) -> dict[str, Any]:
+async def generate_sedici_target_crosswalk_config(state: dict[str, Any]) -> dict[str, Any]:
     """
     Paso 4b — Generación de configuración de crosswalk al formato SEDICI/DSpace.
 
@@ -302,4 +302,4 @@ def generate_sedici_target_crosswalk_config(state: dict[str, Any]) -> dict[str, 
         Dict con la actualización de ``sedici_target_crosswalk_config``.
     """
     generator = TargetSediciCrosswalkGenerator()
-    return generator.generate_config(state)
+    return await generator.generate_config(state)

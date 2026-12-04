@@ -297,7 +297,8 @@ class TestConfigSerializationAndNode:
         assert mappings[1]["left"] == "PMID"
         assert options["replace_separator"] == "||"
 
-    def test_node_reuses_existing_romero_config(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_node_reuses_existing_romero_config(self, tmp_path):
         """Verifica que si la fuente es Romero y ya tiene config, no la sobreescribe."""
         cfg_romero = tmp_path / "config_romero_to_sedici.json"
         cfg_romero.write_text("[]")
@@ -308,10 +309,11 @@ class TestConfigSerializationAndNode:
             "reconciled_csv_path": str(tmp_path / "dummy.csv"),
             "workspace_dir": str(tmp_path),
         }
-        res = generate_sedici_target_crosswalk_config(state)
+        res = await generate_sedici_target_crosswalk_config(state)
         assert res["sedici_target_crosswalk_config"] == str(cfg_romero)
 
-    def test_node_full_execution_pubmed(self, sample_pubmed_csv, sample_source_crosswalk_config, tmp_path):
+    @pytest.mark.asyncio
+    async def test_node_full_execution_pubmed(self, sample_pubmed_csv, sample_source_crosswalk_config, tmp_path):
         """Prueba la ejecución integral del nodo con el CSV y config de muestra de PubMed."""
         state = {
             "source_name": "pubmed_test",
@@ -319,7 +321,7 @@ class TestConfigSerializationAndNode:
             "reconciled_csv_path": sample_pubmed_csv,
             "source_crosswalk_config": sample_source_crosswalk_config,
         }
-        res = generate_sedici_target_crosswalk_config(state)
+        res = await generate_sedici_target_crosswalk_config(state)
         target_config = res["sedici_target_crosswalk_config"]
 
         assert os.path.isfile(target_config)
@@ -394,7 +396,8 @@ class TestUserConfigCompatibilityAndResilience:
         assert len(res["invalid_target_fields"]) == 1
         assert res["invalid_target_fields"][0]["mapping"]["replace"] == "sedici.invented.field"
 
-    def test_node_reuses_compatible_user_config(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_node_reuses_compatible_user_config(self, tmp_path):
         """Verifica que si la config provista por el usuario es 100% compatible, se reutilice directamente."""
         csv_file = tmp_path / "reconciled.csv"
         csv_file.write_text("Title,Authors\nTest Title,Author 1\n")
@@ -415,10 +418,11 @@ class TestUserConfigCompatibilityAndResilience:
             "reconciled_csv_path": str(csv_file),
             "sedici_target_crosswalk_config": str(cfg_file),
         }
-        res = generate_sedici_target_crosswalk_config(state)
+        res = await generate_sedici_target_crosswalk_config(state)
         assert res["sedici_target_crosswalk_config"] == str(cfg_file)
 
-    def test_node_resilience_repairs_incompatible_user_config(self, tmp_path, monkeypatch):
+    @pytest.mark.asyncio
+    async def test_node_resilience_repairs_incompatible_user_config(self, tmp_path, monkeypatch):
         """
         Verifica que ante una incompatibilidad en la config provista por el usuario,
         el agente invoque al LLM para corregirla y guarde la configuración reparada.
@@ -438,7 +442,7 @@ class TestUserConfigCompatibilityAndResilience:
         cfg_file.write_text(json.dumps(content))
 
         # Simulamos la corrección del LLM que mapea Author_Names
-        def mock_execute_llm(self, context, remaining_cols, feedback=None):
+        async def mock_execute_llm(self, context, remaining_cols, feedback=None):
             return [{"left": "Author_Names", "replace": "sedici.creator.person[es]"}]
 
         from core.nodes.target_crosswalk_agent.node import TargetSediciCrosswalkGenerator
@@ -450,7 +454,7 @@ class TestUserConfigCompatibilityAndResilience:
             "reconciled_csv_path": str(csv_file),
             "sedici_target_crosswalk_config": str(cfg_file),
         }
-        res = generate_sedici_target_crosswalk_config(state)
+        res = await generate_sedici_target_crosswalk_config(state)
         repaired_path = res["sedici_target_crosswalk_config"]
 
         assert os.path.isfile(repaired_path)

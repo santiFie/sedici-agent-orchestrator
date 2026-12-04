@@ -14,7 +14,7 @@ Verifica:
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from core.errors.contract import ErrorCategory
@@ -102,13 +102,14 @@ def test_build_recovery_system_prompt():
 # 3. Plomería e Integración de invoke_recovery_agent
 # ---------------------------------------------------------------------------
 
-def test_invoke_recovery_agent_prompt_and_message_structure():
+@pytest.mark.asyncio
+async def test_invoke_recovery_agent_prompt_and_message_structure():
     """
     Verifica que invoke_recovery_agent extraiga el contexto del error determinísticamente
     y configure las llamadas al LLM con los tipos y contenidos exactos esperados.
     """
     mock_llm = MagicMock()
-    mock_structured = MagicMock()
+    mock_structured = MagicMock(ainvoke=AsyncMock())
     mock_llm.with_structured_output.return_value = mock_structured
 
     fake_decision = RecoveryDecision(
@@ -119,13 +120,13 @@ def test_invoke_recovery_agent_prompt_and_message_structure():
         target_column="date",
         reasoning="Razón de prueba",
     )
-    mock_structured.invoke.return_value = fake_decision
+    mock_structured.ainvoke.return_value = fake_decision
 
     error_msg = "Error al comparar fechas: 1999, June — invalid literal for int() with base 10: 'June'"
     source_name = "unlp_doaj"
     csv_path = "/tmp/test.csv"
 
-    decision = invoke_recovery_agent(
+    decision = await invoke_recovery_agent(
         error_msg=error_msg,
         source_name=source_name,
         csv_path=csv_path,
@@ -137,8 +138,8 @@ def test_invoke_recovery_agent_prompt_and_message_structure():
     mock_llm.with_structured_output.assert_called_once_with(RecoveryDecision)
 
     # 2. Verifica estructura de mensajes enviados al LLM
-    mock_structured.invoke.assert_called_once()
-    call_args = mock_structured.invoke.call_args[0][0]
+    mock_structured.ainvoke.assert_called_once()
+    call_args = mock_structured.ainvoke.call_args[0][0]
     assert len(call_args) == 2
 
     system_msg, human_msg = call_args
@@ -156,16 +157,17 @@ def test_invoke_recovery_agent_prompt_and_message_structure():
     assert decision == fake_decision
 
 
+@pytest.mark.asyncio
 @patch("core.agent.dedup_recovery.agent.FallbackLLM")
-def test_invoke_recovery_agent_resolves_fallback_when_llm_is_none(mock_fallback_class):
+async def test_invoke_recovery_agent_resolves_fallback_when_llm_is_none(mock_fallback_class):
     """Verifica que si no se pasa LLM, se inicialice FallbackLLM con la configuración estándar."""
     mock_fallback_instance = MagicMock()
     mock_resolved_llm = MagicMock()
-    mock_structured = MagicMock()
+    mock_structured = MagicMock(ainvoke=AsyncMock())
     mock_fallback_class.return_value = mock_fallback_instance
     mock_fallback_instance.resolve.return_value = mock_resolved_llm
     mock_resolved_llm.with_structured_output.return_value = mock_structured
-    mock_structured.invoke.return_value = RecoveryDecision(
+    mock_structured.ainvoke.return_value = RecoveryDecision(
         diagnosis="Diag",
         confidence="high",
         is_ambiguous=False,
@@ -173,7 +175,7 @@ def test_invoke_recovery_agent_resolves_fallback_when_llm_is_none(mock_fallback_
         reasoning="Reason",
     )
 
-    invoke_recovery_agent(
+    await invoke_recovery_agent(
         error_msg="Error genérico",
         source_name="fuente_prueba",
         csv_path="/tmp/fake.csv",
@@ -189,11 +191,12 @@ def test_invoke_recovery_agent_resolves_fallback_when_llm_is_none(mock_fallback_
 # 4. Orquestación del Nodo LangGraph (dedup_recovery_node)
 # ---------------------------------------------------------------------------
 
+@pytest.mark.asyncio
 @patch("core.agent.dedup_recovery.agent.persist_success_episode")
 @patch("core.agent.dedup_recovery.agent.CsvTransaction")
 @patch("core.agent.dedup_recovery.agent.invoke_recovery_agent")
 @patch("core.agent.dedup_recovery.agent.retrieve_relevant_episodes")
-def test_dedup_recovery_node_auto_repair_success(
+async def test_dedup_recovery_node_auto_repair_success(
     mock_retrieve,
     mock_invoke,
     mock_tx_cls,
@@ -235,7 +238,7 @@ def test_dedup_recovery_node_auto_repair_success(
         "execute",
         return_value=StrategyResult(status="ok", modified_count=1, corrections=[correction_dict]),
     ):
-        result = dedup_recovery_node(state)
+        result = await dedup_recovery_node(state)
 
     mock_tx_instance.commit.assert_called_once()
     mock_persist.assert_called_once_with(
@@ -246,10 +249,11 @@ def test_dedup_recovery_node_auto_repair_success(
     assert result["node_errors"] == {"Deduplicate": None}  # clear_error: el reducer lo borra
 
 
+@pytest.mark.asyncio
 @patch("core.agent.dedup_recovery.agent.CsvTransaction")
 @patch("core.agent.dedup_recovery.agent.invoke_recovery_agent")
 @patch("core.agent.dedup_recovery.agent.retrieve_relevant_episodes")
-def test_dedup_recovery_node_auto_repair_rollback_on_invalid_validation(
+async def test_dedup_recovery_node_auto_repair_rollback_on_invalid_validation(
     mock_retrieve,
     mock_invoke,
     mock_tx_cls,
@@ -288,7 +292,7 @@ def test_dedup_recovery_node_auto_repair_rollback_on_invalid_validation(
         "execute",
         return_value=StrategyResult(status="ok", modified_count=1),
     ):
-        result = dedup_recovery_node(state)
+        result = await dedup_recovery_node(state)
 
     mock_tx_instance.rollback.assert_called_once()
     mock_tx_instance.commit.assert_not_called()
@@ -300,10 +304,11 @@ def test_dedup_recovery_node_auto_repair_rollback_on_invalid_validation(
     assert err.context["detail"] == "Error en fecha"  # el texto original se conserva (regla 3)
 
 
+@pytest.mark.asyncio
 @patch("core.agent.dedup_recovery.agent.CsvTransaction")
 @patch("core.agent.dedup_recovery.agent.invoke_recovery_agent")
 @patch("core.agent.dedup_recovery.agent.retrieve_relevant_episodes")
-def test_dedup_recovery_node_non_autorepairable_defers_to_human_review(
+async def test_dedup_recovery_node_non_autorepairable_defers_to_human_review(
     mock_retrieve,
     mock_invoke,
     mock_tx_cls,
@@ -330,7 +335,7 @@ def test_dedup_recovery_node_non_autorepairable_defers_to_human_review(
         "generic_source_csv_path": "/tmp/test.csv",
     }
 
-    res = dedup_recovery_node(state)
+    res = await dedup_recovery_node(state)
 
     mock_tx_cls.assert_not_called()
     err = res["node_errors"]["Deduplicate"]

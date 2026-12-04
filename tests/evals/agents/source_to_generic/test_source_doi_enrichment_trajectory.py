@@ -76,10 +76,11 @@ class TrajectoryTrackingGenerator(SourceToGenericCrosswalkGenerator):
         return instrumented_tools
 
 
+@pytest.mark.asyncio
 @pytest.mark.eval
 @pytest.mark.langsmith(test_suite_name="Source_To_Generic_DOI_Enrichment_Trajectory")
 @pytest.mark.parametrize("case", _load_cases(), ids=lambda c: c["id_caso"])
-def test_doi_enrichment_trajectory(case: dict[str, Any], require_real_llm, tmp_path: Path):
+async def test_doi_enrichment_trajectory(case: dict[str, Any], require_real_llm, tmp_path: Path):
     """
     Verifica que el agente decida invocar o abstenerse de llamar a Crossref según el caso.
     """
@@ -108,7 +109,7 @@ def test_doi_enrichment_trajectory(case: dict[str, Any], require_real_llm, tmp_p
     }
     context = generator.prepare_context(state)
 
-    raw_mappings = generator.execute_llm_mapping(context, context["columns"])
+    raw_mappings = await generator.execute_llm_mapping(context, context["columns"])
 
     # Reconstruir la secuencia de herramientas ejecutadas
     tools_executed = [call["name"] for call in generator.tool_calls_log]

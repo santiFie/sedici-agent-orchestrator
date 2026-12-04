@@ -11,7 +11,7 @@ Cubren lo que antes se perdía o cortaba mal:
 from __future__ import annotations
 
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -38,7 +38,7 @@ class _Generator(BaseCrosswalkGenerator):
     def build_prompt(self, context, remaining_columns, feedback=None):  # pragma: no cover
         return ""
 
-    def resolve_separator_settings(self, mappings, context):  # pragma: no cover
+    async def resolve_separator_settings(self, mappings, context):  # pragma: no cover
         return {}
 
     def build_result(self, config_path, context):
@@ -48,8 +48,8 @@ class _Generator(BaseCrosswalkGenerator):
 def _generator(validations: list[Any]) -> _Generator:
     generator = _Generator()
     generator.save_config_file = MagicMock(return_value="/cfg.json")
-    generator.post_validate = MagicMock(side_effect=validations)
-    generator.execute_llm_mapping = MagicMock(return_value=[])
+    generator.post_validate = AsyncMock(side_effect=validations)
+    generator.execute_llm_mapping = AsyncMock(return_value=[])
     generator.validate_mappings = MagicMock(return_value=[])
     return generator
 
@@ -60,28 +60,32 @@ _FAILED = {"ok": False, "retry_feedback": "faltan columnas", "missing": ["dc.tit
 
 class TestCrosswalkValidation:
 
-    def test_second_validation_failure_is_no_longer_ignored(self):
+    @pytest.mark.asyncio
+    async def test_second_validation_failure_is_no_longer_ignored(self):
         """Antes de H4, `finalize_config` no leía la validación del reintento."""
         generator = _generator([_FAILED, _FAILED])
         with pytest.raises(CrosswalkConfigInvalidError) as info:
-            generator.finalize_config(_DRAFT, {"output_config_path": "/cfg.json"})
+            await generator.finalize_config(_DRAFT, {"output_config_path": "/cfg.json"})
         assert (info.value.missing_columns, info.value.attempts) == (["dc.title"], 2)
         assert generator.execute_llm_mapping.call_count == 1
 
-    def test_retry_that_fixes_the_config_passes(self):
+    @pytest.mark.asyncio
+    async def test_retry_that_fixes_the_config_passes(self):
         generator = _generator([_FAILED, {"ok": True}])
-        assert generator.finalize_config(_DRAFT, {"output_config_path": "/cfg.json"}) == {"config": "/cfg.json"}
+        assert await generator.finalize_config(_DRAFT, {"output_config_path": "/cfg.json"}) == {"config": "/cfg.json"}
 
-    def test_separator_only_failure_is_tolerated(self):
+    @pytest.mark.asyncio
+    async def test_separator_only_failure_is_tolerated(self):
         """Una validación que falla solo por separadores (sin `retry_feedback`) se acepta, como antes."""
         generator = _generator([{"ok": False}])
-        assert generator.finalize_config(_DRAFT, {"output_config_path": "/cfg.json"}) == {"config": "/cfg.json"}
+        assert await generator.finalize_config(_DRAFT, {"output_config_path": "/cfg.json"}) == {"config": "/cfg.json"}
 
-    def test_node_reports_crosswalk_config_invalid(self):
+    @pytest.mark.asyncio
+    async def test_node_reports_crosswalk_config_invalid(self):
         generator = MagicMock()
-        generator.finalize_config.side_effect = CrosswalkConfigInvalidError("/cfg.json", ["dc.title"], 2)
+        generator.finalize_config = AsyncMock(side_effect=CrosswalkConfigInvalidError("/cfg.json", ["dc.title"], 2))
 
-        update = _finalize_or_report(generator, _DRAFT, {}, "GenerateSourceCrosswalkConfig")
+        update = await _finalize_or_report(generator, _DRAFT, {}, "GenerateSourceCrosswalkConfig")
 
         termination = update["termination"]
         assert (termination["code"], termination["node"]) == ("CROSSWALK_CONFIG_INVALID", "GenerateSourceCrosswalkConfig")
@@ -93,7 +97,8 @@ class TestCrosswalkValidation:
 # ---------------------------------------------------------------------------
 
 def _recorder(name: str, calls: list[str], update: dict | None = None):
-    def node(state: dict) -> dict:
+    # Async: algunos nodos reemplazados tienen `TimeoutPolicy`, que LangGraph solo acepta async
+    async def node(state: dict) -> dict:
         calls.append(name)
         return update or {}
 
@@ -185,6 +190,17 @@ class TestStepMode:
         monkeypatch.setattr(graph_module, "PIPELINE_STEPS", steps)
         monkeypatch.setattr(graph_module, "_NODE_FUNCTIONS", functions)
         return graph_module.run_pipeline_until_step(state, stop_after)
+
+    def test_async_nodes_are_awaited(self, monkeypatch):
+        """Un nodo async devuelve una corrutina: el paso a paso espera su resultado en lugar de descartarlo."""
+        async def mapping(state: dict) -> dict:
+            return {"generic_source_csv_path": "/gen.csv"}
+
+        state: dict = {}
+        results = self._run(monkeypatch, {"MapSourceToGeneric": mapping}, "MapSourceToGeneric", state)
+
+        assert results["MapSourceToGeneric"] == {"generic_source_csv_path": "/gen.csv"}
+        assert state["generic_source_csv_path"] == "/gen.csv"
 
     def test_clear_error_does_not_drop_other_errors(self, monkeypatch):
         """El paso a paso combina node_errors por clave, como el reducer del grafo compilado."""

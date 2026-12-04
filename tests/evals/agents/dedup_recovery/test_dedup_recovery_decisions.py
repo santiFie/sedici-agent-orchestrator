@@ -70,11 +70,12 @@ def require_real_llm():
         pytest.skip("No hay API key de LLM configurada para ejecutar la evaluación semántica.")
 
 
+@pytest.mark.asyncio
 @pytest.mark.eval
 @pytest.mark.llm_eval
 @pytest.mark.langsmith(test_suite_name="Dedup_Recovery_Decisions_And_Execution")
 @pytest.mark.parametrize("case", _load_cases(), ids=lambda c: c["id_caso"])
-def test_dedup_recovery_decisions_and_execution(
+async def test_dedup_recovery_decisions_and_execution(
     case: dict[str, Any], require_real_llm, tmp_path: Path
 ):
     """
@@ -114,7 +115,7 @@ def test_dedup_recovery_decisions_and_execution(
     t.log_reference_outputs(reference)
 
     # 2. Invocar al agente de recuperación con LLM real
-    decision = invoke_recovery_agent(
+    decision = await invoke_recovery_agent(
         error_msg=error_msg,
         source_name=source_name,
         csv_path=str(csv_file),

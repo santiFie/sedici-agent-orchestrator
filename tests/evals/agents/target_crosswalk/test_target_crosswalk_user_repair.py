@@ -63,20 +63,21 @@ class TrajectoryTrackingTargetGenerator(TargetSediciCrosswalkGenerator):
         super().__init__()
         self.tools_executed: list[str] = []
 
-    def execute_llm_mapping(
+    async def execute_llm_mapping(
         self,
         context: dict[str, Any],
         remaining_columns: list[str],
         feedback: str | None = None,
     ) -> list[dict[str, Any]]:
         self.tools_executed.append("save_column_mappings")
-        return super().execute_llm_mapping(context, remaining_columns, feedback=feedback)
+        return await super().execute_llm_mapping(context, remaining_columns, feedback=feedback)
 
 
+@pytest.mark.asyncio
 @pytest.mark.eval
 @pytest.mark.langsmith(test_suite_name="Target_Crosswalk_User_Config_Repair")
 @pytest.mark.parametrize("case", _load_repair_cases(), ids=lambda c: c["id_caso"])
-def test_target_crosswalk_user_repair_eval(case: dict[str, Any], tmp_path: Path):
+async def test_target_crosswalk_user_repair_eval(case: dict[str, Any], tmp_path: Path):
     """
     Verifica que el agente valide y repare una configuración de crosswalk errónea
     provista por el usuario conectando con el LLM real.
@@ -122,7 +123,7 @@ def test_target_crosswalk_user_repair_eval(case: dict[str, Any], tmp_path: Path)
         "sedici_target_crosswalk_config": str(user_cfg_path),
     }
 
-    result_state = generator.generate_config(state)
+    result_state = await generator.generate_config(state)
     repaired_config_path = result_state.get("sedici_target_crosswalk_config")
     assert repaired_config_path and os.path.isfile(repaired_config_path), (
         f"El agente no generó la configuración reparada en disco para '{case['id_caso']}'"

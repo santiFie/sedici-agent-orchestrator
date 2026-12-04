@@ -33,6 +33,7 @@ Enriquecimiento opcional (via state["enrichment_enabled"]):
 """
 
 import asyncio
+import inspect
 from typing import Any
 
 from langgraph.graph import END, START, StateGraph
@@ -158,11 +159,22 @@ def get_step_label(node_name: str) -> str:
 
 def run_pipeline_until_step(state: dict, stop_after: str) -> dict[str, dict]:
     """
+    Versión síncrona de `arun_pipeline_until_step`, para scripts y tests sync.
+
+    Usa `asyncio.run`, así que no se puede llamar con un event loop corriendo
+    en el mismo hilo: desde código async, usar `arun_pipeline_until_step`.
+    """
+    return asyncio.run(arun_pipeline_until_step(state, stop_after))
+
+
+async def arun_pipeline_until_step(state: dict, stop_after: str) -> dict[str, dict]:
+    """
     Ejecuta el pipeline secuencialmente hasta el paso indicado (inclusive).
 
     A diferencia de compilar un subgrafo, esta función ejecuta las funciones
     de los nodos directamente en orden, lo cual es más simple y predecible
-    para tests de evaluación.
+    para tests de evaluación. Los nodos pueden ser sync o async: si un nodo
+    devuelve una corrutina, se espera su resultado.
 
     Args:
         state:      diccionario con el estado inicial del pipeline.
@@ -189,6 +201,8 @@ def run_pipeline_until_step(state: dict, stop_after: str) -> dict[str, dict]:
         fn = _NODE_FUNCTIONS[node_name]
         try:
             result = fn(state)
+            if inspect.isawaitable(result):
+                result = await result
             results[node_name] = result if isinstance(result, dict) else {}
             if isinstance(result, dict):
                 # node_errors se combina por clave, como lo hace su reducer en el grafo compilado

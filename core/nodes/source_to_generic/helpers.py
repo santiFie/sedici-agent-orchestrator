@@ -130,7 +130,7 @@ def _format_csv_head_for_prompt(head_rows: list[dict]) -> str:
 # Validación del crosswalk sobre una muestra de filas
 # ---------------------------------------------------------------------------
 
-def _create_validation_sample(
+async def _create_validation_sample(
     csv_path: str, config_path: str, n: int = 3
 ) -> list[dict]:
     """
@@ -166,12 +166,12 @@ def _create_validation_sample(
     tf_in.close()
 
     try:
-        client = CrosswalkClient()
-        result_bytes = client.run_crosswalk(
-            csv_path=tf_in.name,
-            config_path=config_path,
-            description={"source": "validation_sample", "rows": n},
-        )
+        async with CrosswalkClient() as client:
+            result_bytes = await client.run_crosswalk(
+                csv_path=tf_in.name,
+                config_path=config_path,
+                description={"source": "validation_sample", "rows": n},
+            )
         # Parsear el CSV resultante desde los bytes devueltos
         reader = _csv_mod.DictReader(io.StringIO(result_bytes.decode("utf-8")))
         return list(reader)
@@ -270,7 +270,7 @@ def save_custom_regex(pattern: str) -> None:
         json.dump(customs, f, indent=2, ensure_ascii=False)
 
 
-def detect_separator(values: list[str], llm: Optional[BaseChatModel] = None) -> dict[str, str]:
+async def detect_separator(values: list[str], llm: Optional[BaseChatModel] = None) -> dict[str, str]:
     """
     Detecta deterministamente candidatos a separador en una lista de valores
     de una columna multivaluada, y usa un LLM como supervisor de la partición resultante.
@@ -325,7 +325,7 @@ def detect_separator(values: list[str], llm: Optional[BaseChatModel] = None) -> 
     
     from langchain_core.messages import SystemMessage
     try:
-        response = llm.invoke([SystemMessage(content=prompt)]).content.strip()
+        response = (await llm.ainvoke([SystemMessage(content=prompt)])).content.strip()
         print(f"[detect_separator] LLM response:\n{response}")
         
         import re
@@ -350,7 +350,7 @@ def detect_separator(values: list[str], llm: Optional[BaseChatModel] = None) -> 
 # Validación determinista del config generado (sin LLM)
 # ---------------------------------------------------------------------------
 
-def _validate_config_deterministic(
+async def _validate_config_deterministic(
     csv_path: str, config_path: str, n: int = 3
 ) -> dict[str, Any]:
     """
@@ -378,7 +378,7 @@ def _validate_config_deterministic(
         "type", "date", "author", "title", "issn", "citation", "subject", "description", "isbn"
     }
 
-    result = _create_validation_sample(csv_path, config_path, n=n)
+    result = await _create_validation_sample(csv_path, config_path, n=n)
     if not result:
         return {
             "ok": False,
@@ -445,7 +445,7 @@ def _validate_config_deterministic(
 # [Legado] Validación del separador multivalor con un LLM secundario
 # ---------------------------------------------------------------------------
 
-def _validate_separator_with_llm(csv_path: str, config_path: str) -> str:
+async def _validate_separator_with_llm(csv_path: str, config_path: str) -> str:
     """
     Valida la configuración del separador multivalor del crosswalk generado
     comparándola contra valores reales de las columnas author/subject del CSV
@@ -535,7 +535,7 @@ def _validate_separator_with_llm(csv_path: str, config_path: str) -> str:
             groq_model=getattr(config, "SEARCHER_MODEL", "openai/gpt-oss-120b"),
             openrouter_model=getattr(config, "SEARCHER_MODEL", "openai/gpt-oss-120b"),
         ).resolve()
-        response = validator_llm.invoke(prompt)
+        response = await validator_llm.ainvoke(prompt)
         return response.content
 
     except Exception as exc:
@@ -546,7 +546,7 @@ def _validate_separator_with_llm(csv_path: str, config_path: str) -> str:
 # Pre-enriquecimiento de columnas mediante Crossref
 # ---------------------------------------------------------------------------
 
-def enrich_source_with_crossref_doi(
+async def enrich_source_with_crossref_doi(
     csv_path: str,
     doi_column: str,
     target_fields: list[str] | str = "type",
@@ -565,8 +565,8 @@ def enrich_source_with_crossref_doi(
     Returns:
         tuple (added_columns, output_csv_path, sample_values_by_field)
     """
+    import asyncio
     import csv as _csv
-    from concurrent.futures import ThreadPoolExecutor
     from core.clients.enrichers.crossref_enricher import CrossrefEnricher
 
     if isinstance(target_fields, str):
@@ -609,17 +609,22 @@ def enrich_source_with_crossref_doi(
 
     doi_to_vals: dict[str, dict[str, str]] = {}
 
-    def _fetch(doi: str) -> tuple[str, dict[str, str]]:
-        try:
-            data = enricher.enrich_by_doi(doi, schema="generic")
-            return doi, {f: str(data.get(f, "") or "") for f in fields}
-        except Exception:
-            return doi, {f: "" for f in fields}
+    # Hasta 5 consultas a Crossref a la vez (antes, un ThreadPoolExecutor de 5 hilos)
+    semaphore = asyncio.Semaphore(5)
 
-    if unique_dois:
-        with ThreadPoolExecutor(max_workers=5) as executor:
-            for doi, val_dict in executor.map(_fetch, unique_dois):
-                doi_to_vals[doi] = val_dict
+    async def _fetch(doi: str) -> tuple[str, dict[str, str]]:
+        async with semaphore:
+            try:
+                data = await enricher.enrich_by_doi(doi, schema="generic")
+                return doi, {f: str(data.get(f, "") or "") for f in fields}
+            except Exception:
+                return doi, {f: "" for f in fields}
+
+    try:
+        for doi, val_dict in await asyncio.gather(*(_fetch(doi) for doi in unique_dois)):
+            doi_to_vals[doi] = val_dict
+    finally:
+        await enricher.aclose()
 
     added_columns: list[str] = []
     for f in fields:
@@ -825,7 +830,7 @@ def validate_config_against_csv(csv_path: str, config_path: str) -> DriftReport:
     )
 
 
-def get_existing_config(state: dict[str, Any]) -> Optional[dict[str, Any]]:
+async def get_existing_config(state: dict[str, Any]) -> Optional[dict[str, Any]]:
     """
     Verifica si existe una configuración de crosswalk previa en disco para la fuente
     y valida correspondencia de esquema (Drift Detection) y funcionalidad determinista.
@@ -884,7 +889,7 @@ def get_existing_config(state: dict[str, Any]) -> Optional[dict[str, Any]]:
 
     # 2. Validación determinista obligatoria sobre el config cacheado
     try:
-        validation = _validate_config_deterministic(csv_path, config_output_path)
+        validation = await _validate_config_deterministic(csv_path, config_output_path)
         if not validation.get("ok", False):
             logger.warning(
                 f"[get_existing_config] Validación determinista fallida para '{config_output_path}' "

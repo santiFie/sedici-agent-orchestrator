@@ -94,14 +94,14 @@ class BenchmarkTargetGenerator(TargetSediciCrosswalkGenerator):
         super().__init__()
         self.tools_executed: list[str] = []
 
-    def execute_llm_mapping(
+    async def execute_llm_mapping(
         self,
         context: dict[str, Any],
         remaining_columns: list[str],
         feedback: str | None = None,
     ) -> list[dict[str, Any]]:
         self.tools_executed.append("save_column_mappings")
-        return super().execute_llm_mapping(context, remaining_columns, feedback=feedback)
+        return await super().execute_llm_mapping(context, remaining_columns, feedback=feedback)
 
 
 @traceable(name="target_crosswalk_predict")
@@ -165,8 +165,7 @@ async def predict(inputs: dict[str, Any]) -> dict[str, Any]:
         if tmp_user_cfg_path:
             state["sedici_target_crosswalk_config"] = tmp_user_cfg_path
 
-        loop = asyncio.get_running_loop()
-        result_state = await loop.run_in_executor(None, generator.generate_config, state)
+        result_state = await generator.generate_config(state)
         config_path = result_state.get("sedici_target_crosswalk_config")
 
         mappings: list[dict[str, Any]] = []

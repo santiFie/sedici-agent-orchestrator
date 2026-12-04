@@ -14,15 +14,18 @@ destino en DSpace están en test_dspace_import_flow.py.
 
 from __future__ import annotations
 
+import asyncio
+import dataclasses
+
 from types import MappingProxyType
 from typing import Any, Callable, Optional
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-import requests
+import httpx
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
-from langgraph.types import Command, RetryPolicy
+from langgraph.types import Command, RetryPolicy, TimeoutPolicy
 
 import core.agent.dedup_recovery.agent as agent_module
 import core.agent.dedup_recovery.handlers as handlers_module
@@ -60,12 +63,17 @@ class _Service:
         self.outcomes = list(outcomes)
         self.calls = 0
 
-    def detect_duplicates(self, **_: Any) -> bytes:
+    async def detect_duplicates(self, **_: Any) -> bytes:
         self.calls += 1
         outcome = self.outcomes.pop(0) if self.outcomes else _DEDUP_CSV
+        if outcome is _HANG:
+            await asyncio.sleep(3600)
         if isinstance(outcome, BaseException):
             raise outcome
         return outcome
+
+    async def aclose(self) -> None:
+        pass
 
 
 @pytest.fixture
@@ -96,8 +104,9 @@ def pipeline(monkeypatch, tmp_path):
     ):
         calls: list[str] = []
 
+        # Los stubs son async: algunos reemplazan nodos con `TimeoutPolicy`, que LangGraph solo acepta async
         def stub(name: str):
-            def node(state: dict) -> dict:
+            async def node(state: dict) -> dict:
                 calls.append(name)
                 return {}
             return node
@@ -113,7 +122,7 @@ def pipeline(monkeypatch, tmp_path):
 
         service = _Service(service_outcomes)
         monkeypatch.setattr("core.nodes.dedup_node.DeduplicatorClient", lambda: service)
-        llm = MagicMock(return_value=decision or _decision("high"))
+        llm = AsyncMock(return_value=decision or _decision("high"))
         monkeypatch.setattr(agent_module, "invoke_recovery_agent", llm)
 
         def finalize(state: dict) -> dict:
@@ -163,7 +172,8 @@ def _interrupt(values: dict) -> Optional[dict]:
     return interrupts[0].value if interrupts else None
 
 
-_DOWN = requests.ConnectionError("deduplicador caído")
+_DOWN = httpx.ConnectError("deduplicador caído")
+_HANG = object()  # el servicio no responde nunca: solo lo corta el TimeoutPolicy del nodo
 _REJECTED = DeduplicatorApiError("falló en el servidor: invalid literal for int(): 'June'", job_id=7, detail="'June'")
 
 
@@ -201,6 +211,32 @@ async def test_transient_exhausted_goes_to_review_and_retries_later(pipeline):
 
     assert run.service.calls == 4
     assert "MetadataReconciliation" in run.calls
+    assert values["pipeline_status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_node_timeout_goes_to_review_without_resubmitting(pipeline, monkeypatch):
+    """
+    Vence el `TimeoutPolicy` de Deduplicate: `DEDUP_JOB_TIMEOUT`, sin reintento
+    automático (reintentar reenviaría el job, H7) y directo a "reintentar más tarde".
+    """
+    profile = profiles_module.get_profile("Deduplicate")
+    monkeypatch.setitem(
+        profiles_module._PROFILES, "Deduplicate",
+        dataclasses.replace(profile, timeout=TimeoutPolicy(run_timeout=0.05)),
+    )
+    run = await pipeline([_HANG])
+
+    payload = _interrupt(await run(run.state))
+
+    assert run.service.calls == 1
+    assert payload["node"] == "ErrorReview[Deduplicate]"
+    assert run.paused_subgraph_values()["node_errors"]["Deduplicate"].code == "DEDUP_JOB_TIMEOUT"
+    run.llm.assert_not_called()
+
+    values = await run(Command(resume={"option_id": "retry_later"}))
+
+    assert run.service.calls == 2
     assert values["pipeline_status"] == "completed"
 
 
@@ -270,8 +306,8 @@ async def test_operator_is_asked_again_when_the_fix_is_not_enough(pipeline):
 @pytest.mark.asyncio
 async def test_unresolved_error_closes_with_its_code(pipeline, monkeypatch):
     """Un error abierto sin revisión llega al final de la fase y se cierra como unresolved con su code (D4)."""
-    client = MagicMock()
-    client.run_crosswalk.side_effect = requests.ConnectionError("crosswalk caído")
+    client = AsyncMock()
+    client.run_crosswalk.side_effect = httpx.ConnectError("crosswalk caído")
     monkeypatch.setattr("core.nodes.crosswalk_nodes.CrosswalkClient", lambda: client)
     from core.nodes.crosswalk_nodes import map_source_to_generic
 

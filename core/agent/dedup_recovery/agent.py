@@ -23,6 +23,7 @@ de dedup (`accept_proposal`, `provide_manual_csv`) y el presentador de la eviden
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from typing import Any, Mapping, Optional
@@ -91,7 +92,7 @@ def build_recovery_system_prompt(episodes_text: str) -> str:
 
 
 @traceable(name="DedupRecoveryAgent", run_type="chain")
-def invoke_recovery_agent(
+async def invoke_recovery_agent(
     error_msg: str,
     source_name: str,
     csv_path: str,
@@ -129,7 +130,7 @@ def invoke_recovery_agent(
         HumanMessage(content=user_content),
     ]
 
-    decision = structured_llm.invoke(messages)
+    decision = await structured_llm.ainvoke(messages)
     return decision
 
 
@@ -139,7 +140,7 @@ def _error_text(err: ErrorContract) -> str:
 
 
 @traceable(name="DedupRecoveryNode", run_type="chain")
-def dedup_recovery_node(state: dict) -> dict[str, Any]:
+async def dedup_recovery_node(state: dict) -> dict[str, Any]:
     """
     Nodo de Recuperación Reactiva — Se ejecuta tras un fallo en Deduplicate.
 
@@ -154,6 +155,10 @@ def dedup_recovery_node(state: dict) -> dict[str, Any]:
     No llama a `interrupt()`: el LLM corre una sola vez y su decisión queda en el
     checkpoint (H3). Cada ejecución suma un intento en `recovery_attempts["Deduplicate"]`,
     el presupuesto de N1 que lee el router de escalamiento (D10).
+
+    El nodo corre en el event loop: la consulta al LLM es async y el trabajo
+    síncrono (memoria episódica en Chroma, estrategia sobre el CSV) se hace con
+    `asyncio.to_thread`.
     """
     err: ErrorContract = state["node_errors"]["Deduplicate"]
     error_msg = _error_text(err)
@@ -169,7 +174,8 @@ def dedup_recovery_node(state: dict) -> dict[str, Any]:
     )
 
     # 1. Recuperar memoria episódica
-    episodes = retrieve_relevant_episodes(
+    episodes = await asyncio.to_thread(
+        retrieve_relevant_episodes,
         tool="deduplicator",
         source_name=source_name,
         error_msg=error_msg,
@@ -179,7 +185,7 @@ def dedup_recovery_node(state: dict) -> dict[str, Any]:
     )
 
     # 2. Decisión del agente
-    decision = invoke_recovery_agent(
+    decision = await invoke_recovery_agent(
         error_msg=error_msg,
         source_name=source_name,
         csv_path=csv_path,
@@ -193,6 +199,26 @@ def dedup_recovery_node(state: dict) -> dict[str, Any]:
         decision.is_ambiguous,
     )
 
+    return await asyncio.to_thread(
+        _apply_decision, state, err, decision, error_msg, source_name, csv_path, attempt,
+    )
+
+
+def _apply_decision(
+    state: dict,
+    err: ErrorContract,
+    decision: RecoveryDecision,
+    error_msg: str,
+    source_name: str,
+    csv_path: str,
+    attempt: dict[str, Any],
+) -> dict[str, Any]:
+    """
+    Pasos 3 y 4 de `dedup_recovery_node`: autorreparación o derivación a revisión humana.
+
+    Es síncrono (estrategia sobre el CSV, transacción y memoria episódica): el
+    nodo lo corre en un hilo.
+    """
     # Opción A: El agente cree que lo puede resolver
     repair_errors: list[str] = []
     if decision.is_auto_repairable:

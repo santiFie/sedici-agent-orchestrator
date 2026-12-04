@@ -223,17 +223,19 @@ class TestValidateConfigAgainstCsv:
 # ---------------------------------------------------------------------------
 
 class TestGetExistingConfig:
-    def test_file_not_existing_returns_none(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_file_not_existing_returns_none(self, tmp_path):
         """Si el archivo de configuración no existe en disco, retorna None."""
         state = {
             "source_csv_path": str(tmp_path / "input.csv"),
             "source_name": "never_imported",
         }
-        res = get_existing_config(state)
+        res = await get_existing_config(state)
         assert res is None
 
+    @pytest.mark.asyncio
     @patch("core.nodes.source_to_generic.helpers._validate_config_deterministic")
-    def test_successful_reuse_when_schema_matches_and_validation_passes(
+    async def test_successful_reuse_when_schema_matches_and_validation_passes(
         self, mock_deterministic, setup_test_files
     ):
         """Reutilización exitosa si el esquema del CSV coincide plenamente y la validación determinista pasa."""
@@ -250,15 +252,16 @@ class TestGetExistingConfig:
             "source_name": setup_test_files["source_name"],
         }
 
-        res = get_existing_config(state)
+        res = await get_existing_config(state)
         assert res is not None
         assert res == {"source_crosswalk_config": setup_test_files["config_path"]}
         mock_deterministic.assert_called_once_with(
             setup_test_files["csv_path"], setup_test_files["config_path"]
         )
 
+    @pytest.mark.asyncio
     @patch("core.nodes.source_to_generic.helpers._validate_config_deterministic")
-    def test_rejects_cache_on_missing_required_columns(
+    async def test_rejects_cache_on_missing_required_columns(
         self, mock_deterministic, setup_test_files, tmp_path, caplog
     ):
         """Rechazo de caché y retorno None si faltan columnas origen requeridas en el nuevo CSV."""
@@ -275,7 +278,7 @@ class TestGetExistingConfig:
         }
 
         with caplog.at_level(logging.WARNING):
-            res = get_existing_config(state)
+            res = await get_existing_config(state)
 
         assert res is None
         # La validación determinista ni siquiera debe ejecutarse si hay drift crítico
@@ -283,8 +286,9 @@ class TestGetExistingConfig:
         assert any("Drift detectado" in record.message for record in caplog.records)
         assert any("Authors" in record.message for record in caplog.records)
 
+    @pytest.mark.asyncio
     @patch("core.nodes.source_to_generic.helpers._validate_config_deterministic")
-    def test_warns_on_unmapped_columns_and_reuses_if_valid(
+    async def test_warns_on_unmapped_columns_and_reuses_if_valid(
         self, mock_deterministic, setup_test_files, tmp_path, caplog
     ):
         """Detección de drift y advertencia cuando se introducen columnas adicionales (reutilizando el config si es válido)."""
@@ -309,7 +313,7 @@ class TestGetExistingConfig:
         }
 
         with caplog.at_level(logging.WARNING):
-            res = get_existing_config(state)
+            res = await get_existing_config(state)
 
         # Se reutiliza porque no faltan requeridas y la validación determinista pasó
         assert res is not None
@@ -319,8 +323,9 @@ class TestGetExistingConfig:
         warning_records = [r for r in caplog.records if r.levelno == logging.WARNING]
         assert any("NewColumn1" in r.message and "NewColumn2" in r.message for r in warning_records)
 
+    @pytest.mark.asyncio
     @patch("core.nodes.source_to_generic.helpers._validate_config_deterministic")
-    def test_rejects_cache_when_deterministic_validation_fails(
+    async def test_rejects_cache_when_deterministic_validation_fails(
         self, mock_deterministic, setup_test_files, caplog
     ):
         """Rechazo de caché si _validate_config_deterministic falla."""
@@ -338,7 +343,7 @@ class TestGetExistingConfig:
         }
 
         with caplog.at_level(logging.WARNING):
-            res = get_existing_config(state)
+            res = await get_existing_config(state)
 
         assert res is None
         mock_deterministic.assert_called_once()
@@ -350,9 +355,10 @@ class TestGetExistingConfig:
 # ---------------------------------------------------------------------------
 
 class TestGenerateSourceCrosswalkConfigNode:
+    @pytest.mark.asyncio
     @patch("core.nodes.source_to_generic.node.get_existing_config")
     @patch("core.nodes.source_to_generic.node.FallbackLLM")
-    def test_node_returns_cached_config_without_calling_llm(
+    async def test_node_returns_cached_config_without_calling_llm(
         self, mock_llm_cls, mock_get_existing_config, setup_test_files
     ):
         """Cuando get_existing_config retorna una configuración válida, el nodo la devuelve sin instanciar ni invocar al LLM."""
@@ -364,7 +370,7 @@ class TestGenerateSourceCrosswalkConfigNode:
             "source_name": setup_test_files["source_name"],
         }
 
-        result = generate_source_crosswalk_config(state)
+        result = await generate_source_crosswalk_config(state)
 
         assert result == cached_result
         mock_get_existing_config.assert_called_once_with(state)

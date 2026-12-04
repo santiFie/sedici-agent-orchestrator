@@ -1,5 +1,10 @@
 """
 Clase base abstracta con el patrón Template Method para generadores de crosswalk.
+
+Los pasos que hacen I/O (LLM, servicio de crosswalk, Crossref) son async:
+`generate_config`, `draft_config`, `finalize_config`, `execute_llm_mapping` y
+los hooks `get_existing_config`, `resolve_separator_settings` y `post_validate`.
+Los pasos locales y deterministas siguen siendo síncronos.
 """
 
 from abc import ABC, abstractmethod
@@ -56,7 +61,7 @@ class BaseCrosswalkGenerator(ABC):
 
     max_llm_iterations: int = 4
 
-    def generate_config(self, state: dict[str, Any]) -> dict[str, Any]:
+    async def generate_config(self, state: dict[str, Any]) -> dict[str, Any]:
         """
         Método plantilla que orquesta la generación de la configuración.
 
@@ -65,17 +70,17 @@ class BaseCrosswalkGenerator(ABC):
         (LLM) queda en el checkpoint antes de preguntar (H3).
         """
         # 1. Comprobar si ya existe un config utilizable
-        existing = self.get_existing_config(state)
+        existing = await self.get_existing_config(state)
         if existing:
             return existing
 
         # 2. Preparar el contexto de ejecución
         context = self.prepare_context(state)
 
-        draft = self.draft_config(context)
-        return self.finalize_config(draft, context)
+        draft = await self.draft_config(context)
+        return await self.finalize_config(draft, context)
 
-    def draft_config(self, context: dict[str, Any]) -> dict[str, Any]:
+    async def draft_config(self, context: dict[str, Any]) -> dict[str, Any]:
         """
         Pasos 3 a 7: mapeos y separadores.
 
@@ -88,7 +93,7 @@ class BaseCrosswalkGenerator(ABC):
         # 4. Mapeo con LLM (Nivel 2) si hay columnas remanentes
         llm_mappings: list[dict[str, Any]] = []
         if remaining_cols:
-            raw_llm_mappings = self.execute_llm_mapping(context, remaining_cols)
+            raw_llm_mappings = await self.execute_llm_mapping(context, remaining_cols)
             # 5. Guardrail estático en memoria (Nivel 3)
             llm_mappings = self.validate_mappings(raw_llm_mappings, context)
 
@@ -96,7 +101,7 @@ class BaseCrosswalkGenerator(ABC):
         all_mappings = self.merge_mappings(det_mappings, llm_mappings, context)
 
         # 7. Resolución de separadores y delimitadores
-        settings = self.resolve_separator_settings(all_mappings, context)
+        settings = await self.resolve_separator_settings(all_mappings, context)
 
         return {
             "det_mappings": det_mappings,
@@ -105,7 +110,7 @@ class BaseCrosswalkGenerator(ABC):
             "settings": settings,
         }
 
-    def finalize_config(self, draft: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
+    async def finalize_config(self, draft: dict[str, Any], context: dict[str, Any]) -> dict[str, Any]:
         """
         Pasos 8 a 10: guardado, validación funcional (con reintento) y resultado.
 
@@ -122,17 +127,17 @@ class BaseCrosswalkGenerator(ABC):
         config_path = self.save_config_file(draft["mappings"], settings, output_path)
 
         # 9. Validación funcional post-guardado (Hook)
-        val_result = self.post_validate(config_path, context)
+        val_result = await self.post_validate(config_path, context)
         attempts = 1
         if _needs_retry(val_result) and remaining_cols:
             print(f"[{self.__class__.__name__}] Reintentando mapeo con feedback de validación...")
-            retry_raw = self.execute_llm_mapping(
+            retry_raw = await self.execute_llm_mapping(
                 context, remaining_cols, feedback=val_result["retry_feedback"]
             )
             retry_mappings = self.validate_mappings(retry_raw, context)
             all_mappings = self.merge_mappings(det_mappings, retry_mappings, context)
             config_path = self.save_config_file(all_mappings, settings, output_path)
-            val_result = self.post_validate(config_path, context)
+            val_result = await self.post_validate(config_path, context)
             attempts = 2
 
         if _needs_retry(val_result):
@@ -182,7 +187,7 @@ class BaseCrosswalkGenerator(ABC):
         return merged
 
     @traceable(name="execute_llm_mapping", run_type="chain")
-    def execute_llm_mapping(
+    async def execute_llm_mapping(
         self,
         context: dict[str, Any],
         remaining_columns: list[str],
@@ -225,14 +230,15 @@ class BaseCrosswalkGenerator(ABC):
             tool_map: dict[str, Callable] = {t.name: t for t in tools_list}
 
             for iteration in range(self.max_llm_iterations):
-                response = bound_llm.invoke(messages)
+                response = await bound_llm.ainvoke(messages)
                 messages.append(response)
 
                 if response.tool_calls:
                     for tc in response.tool_calls:
                         name = tc["name"]
                         if name in tool_map:
-                            res = tool_map[name].invoke(tc["args"])
+                            # `ainvoke` sirve para tools sync y async (las sync corren en un hilo)
+                            res = await tool_map[name].ainvoke(tc["args"])
                         else:
                             res = f"Tool desconocida: {name}"
                         messages.append(ToolMessage(content=str(res), tool_call_id=tc["id"]))
@@ -278,7 +284,7 @@ class BaseCrosswalkGenerator(ABC):
         pass
 
     @abstractmethod
-    def resolve_separator_settings(
+    async def resolve_separator_settings(
         self,
         mappings: list[dict[str, Any]],
         context: dict[str, Any],
@@ -293,7 +299,7 @@ class BaseCrosswalkGenerator(ABC):
 
     # Hooks opcionales
 
-    def get_existing_config(self, state: dict[str, Any]) -> Optional[dict[str, Any]]:
+    async def get_existing_config(self, state: dict[str, Any]) -> Optional[dict[str, Any]]:
         """Hook: Comprueba si ya existe un config reutilizable."""
         return None
 
@@ -311,7 +317,7 @@ class BaseCrosswalkGenerator(ABC):
         """Hook: Devuelve herramientas adicionales para el LLM (ej. Crossref)."""
         return []
 
-    def post_validate(self, config_path: str, context: dict[str, Any]) -> Optional[dict[str, Any]]:
+    async def post_validate(self, config_path: str, context: dict[str, Any]) -> Optional[dict[str, Any]]:
         """
         Hook Nivel 4: Validación funcional post-guardado.
         Si devuelve dict con ok=False y retry_feedback, el template method reintenta el LLM.

@@ -13,7 +13,7 @@ vio el operador. No requieren Docker ni LLM.
 """
 
 import json
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
@@ -67,7 +67,7 @@ def recovery_flow(monkeypatch):
     DedupRecoveryNode y ErrorReview[Deduplicate] reales. El LLM devolvería otra
     decisión si se lo volviera a llamar; `executed` registra qué decisión se aplicó.
     """
-    llm = MagicMock(side_effect=[
+    llm = AsyncMock(side_effect=[
         _decision(),
         _decision(diagnosis="Otra decisión", confidence="high", mapping_rules={"July": "07"}),
     ])
@@ -96,8 +96,8 @@ def recovery_flow(monkeypatch):
     graph = builder.compile(checkpointer=InMemorySaver())
     config = {"configurable": {"thread_id": "h3-dedup"}}
 
-    def run(value):
-        return graph.invoke(value, config)
+    async def run(value):
+        return await graph.ainvoke(value, config)
 
     run.llm = llm
     run.executed = executed
@@ -113,13 +113,14 @@ _DEDUP_STATE = {
 }
 
 
-def test_accepted_proposal_is_the_one_the_operator_saw(recovery_flow):
+@pytest.mark.asyncio
+async def test_accepted_proposal_is_the_one_the_operator_saw(recovery_flow):
     """Al reanudar no se vuelve a llamar al LLM y se aplica la propuesta mostrada."""
-    payload = _interrupt(recovery_flow(_DEDUP_STATE))
+    payload = _interrupt(await recovery_flow(_DEDUP_STATE))
     assert payload["kind"] == "error_review"
     assert [o["id"] for o in payload["options"]] == ["accept_proposal", "provide_manual_csv", "abort"]
 
-    result = recovery_flow(Command(resume={"option_id": "accept_proposal"}))
+    result = await recovery_flow(Command(resume={"option_id": "accept_proposal"}))
 
     assert recovery_flow.llm.call_count == 1
     assert [d.mapping_rules for d in recovery_flow.executed] == [{"June": "06"}]
@@ -127,11 +128,12 @@ def test_accepted_proposal_is_the_one_the_operator_saw(recovery_flow):
     assert result["recovery_attempts"] == {"Deduplicate": 1}  # un intento del agente (D10)
 
 
-def test_abort_is_never_discarded(recovery_flow):
+@pytest.mark.asyncio
+async def test_abort_is_never_discarded(recovery_flow):
     """Aunque una segunda decisión del LLM fuera autorreparable, el abort del operador se respeta."""
-    recovery_flow(_DEDUP_STATE)
+    await recovery_flow(_DEDUP_STATE)
 
-    result = recovery_flow(Command(resume={"option_id": "abort"}))
+    result = await recovery_flow(Command(resume={"option_id": "abort"}))
 
     assert recovery_flow.llm.call_count == 1
     assert recovery_flow.executed == []
@@ -140,11 +142,12 @@ def test_abort_is_never_discarded(recovery_flow):
     assert "Deduplicate" not in result["node_errors"]
 
 
-def test_missing_manual_csv_asks_again(recovery_flow, tmp_path):
+@pytest.mark.asyncio
+async def test_missing_manual_csv_asks_again(recovery_flow, tmp_path):
     """Un CSV manual inexistente vuelve a preguntar en lugar de lanzar FileNotFoundError (H8)."""
-    recovery_flow(_DEDUP_STATE)
+    await recovery_flow(_DEDUP_STATE)
 
-    payload = _interrupt(recovery_flow(Command(resume={
+    payload = _interrupt(await recovery_flow(Command(resume={
         "option_id": "provide_manual_csv", "values": {"csv_path": str(tmp_path / "no_existe.csv")},
     })))
 
@@ -153,16 +156,18 @@ def test_missing_manual_csv_asks_again(recovery_flow, tmp_path):
     assert recovery_flow.llm.call_count == 1
 
 
-def test_manual_review_strategy_offers_no_proposal(recovery_flow):
+@pytest.mark.asyncio
+async def test_manual_review_strategy_offers_no_proposal(recovery_flow):
     """Sin estrategia de corrección, no se ofrece "aplicar la propuesta"."""
     recovery_flow.llm.side_effect = [_decision(strategy="manual_review", mapping_rules={})]
 
-    payload = _interrupt(recovery_flow(_DEDUP_STATE))
+    payload = _interrupt(await recovery_flow(_DEDUP_STATE))
 
     assert [o["id"] for o in payload["options"]] == ["provide_manual_csv", "abort"]
 
 
-def test_manual_csv_replaces_the_generic_csv_in_state(recovery_flow, tmp_path):
+@pytest.mark.asyncio
+async def test_manual_csv_replaces_the_generic_csv_in_state(recovery_flow, tmp_path):
     """
     Con manual_review, el CSV corregido que indica el operador reemplaza al CSV
     genérico del estado: Deduplicate lo vuelve a leer desde esa misma ruta.
@@ -173,8 +178,8 @@ def test_manual_csv_replaces_the_generic_csv_in_state(recovery_flow, tmp_path):
     manual_csv = tmp_path / "corregido.csv"
     manual_csv.write_text("id,date\n1,2020-06\n", encoding="utf-8")
 
-    recovery_flow({**_DEDUP_STATE, "generic_source_csv_path": str(generic_csv)})
-    result = recovery_flow(Command(resume={"option_id": "provide_manual_csv", "values": {"csv_path": str(manual_csv)}}))
+    await recovery_flow({**_DEDUP_STATE, "generic_source_csv_path": str(generic_csv)})
+    result = await recovery_flow(Command(resume={"option_id": "provide_manual_csv", "values": {"csv_path": str(manual_csv)}}))
 
     assert result["generic_source_csv_path"] == str(generic_csv)
     assert generic_csv.read_text(encoding="utf-8") == "id,date\n1,2020-06\n"
@@ -202,20 +207,20 @@ def regex_flow(monkeypatch, tmp_path):
     csv_path = tmp_path / "source.csv"
     csv_path.write_text("title,authors\nUn título,Pérez Juan ; Gómez Ana\nOtro,López Eva ; Díaz Leo\n", encoding="utf-8")
 
-    mapping = MagicMock(return_value=[{"left": "title", "replace": "title"}, {"left": "authors", "replace": "author"}])
-    react = MagicMock(side_effect=[PROPOSED_REGEX, r"\s*/\s*"])
+    mapping = AsyncMock(return_value=[{"left": "title", "replace": "title"}, {"left": "authors", "replace": "author"}])
+    react = AsyncMock(side_effect=[PROPOSED_REGEX, r"\s*/\s*"])
     monkeypatch.setattr(source_helpers, "CUSTOM_REGEX_FILE", tmp_path / "custom_regexes.json")
     save_regex = MagicMock(wraps=source_helpers.save_custom_regex)
 
-    monkeypatch.setattr(source_module, "get_existing_config", lambda _state: None)
+    monkeypatch.setattr(source_module, "get_existing_config", AsyncMock(return_value=None))
     monkeypatch.setattr(source_module, "FallbackLLM", MagicMock())
-    monkeypatch.setattr(source_module, "detect_separator", lambda *_: {"type": "unknown", "value": ""})
+    monkeypatch.setattr(source_module, "detect_separator", AsyncMock(return_value={"type": "unknown", "value": ""}))
     monkeypatch.setattr(source_module, "_phase2b_react_regex", react)
     monkeypatch.setattr(source_module, "is_known_regex", lambda _regex: False)
     monkeypatch.setattr(source_module, "save_custom_regex", save_regex)
     monkeypatch.setattr(SourceToGenericCrosswalkGenerator, "execute_llm_mapping", mapping)
     monkeypatch.setattr(SourceToGenericCrosswalkGenerator, "validate_mappings", lambda self, raw, ctx: raw)
-    monkeypatch.setattr(SourceToGenericCrosswalkGenerator, "post_validate", lambda self, path, ctx: {"ok": True})
+    monkeypatch.setattr(SourceToGenericCrosswalkGenerator, "post_validate", AsyncMock(return_value={"ok": True}))
 
     builder = StateGraph(State)
     builder.add_node("GenerateSourceCrosswalkConfig", generate_source_crosswalk_config)
@@ -230,8 +235,8 @@ def regex_flow(monkeypatch, tmp_path):
     graph = builder.compile(checkpointer=InMemorySaver())
     config = {"configurable": {"thread_id": "h3-regex"}}
 
-    def run(value):
-        return graph.invoke(value, config)
+    async def run(value):
+        return await graph.ainvoke(value, config)
 
     run.state = {"source_csv_path": str(csv_path), "source_name": "test_source"}
     run.mapping = mapping
@@ -253,14 +258,15 @@ def _custom_patterns() -> list[str]:
         return [entry["pattern"] for entry in json.load(fh)]
 
 
-def test_accepted_regex_is_the_one_the_operator_saw(regex_flow):
+@pytest.mark.asyncio
+async def test_accepted_regex_is_the_one_the_operator_saw(regex_flow):
     """Al reanudar no se vuelven a llamar los LLM y se guarda el regex mostrado."""
-    payload = _interrupt(regex_flow(regex_flow.state))
+    payload = _interrupt(await regex_flow(regex_flow.state))
     assert payload["kind"] == "validate_regex"
     assert payload["evidence"][0]["code"] == PROPOSED_REGEX
     assert payload["evidence"][1]["rows"][0] == ["Pérez Juan ; Gómez Ana", "Pérez Juan | Gómez Ana"]
 
-    result = regex_flow(Command(resume={"option_id": "accept"}))
+    result = await regex_flow(Command(resume={"option_id": "accept"}))
 
     assert regex_flow.react.call_count == 1
     assert regex_flow.mapping.call_count == 1
@@ -270,27 +276,29 @@ def test_accepted_regex_is_the_one_the_operator_saw(regex_flow):
     assert result["source_crosswalk_draft"] is None
 
 
-def test_edited_regex_must_compile(regex_flow):
+@pytest.mark.asyncio
+async def test_edited_regex_must_compile(regex_flow):
     """Un regex editado que no compila vuelve a preguntar; uno válido es el que se guarda."""
-    regex_flow(regex_flow.state)
+    await regex_flow(regex_flow.state)
 
-    payload = _interrupt(regex_flow(Command(resume={"option_id": "edit", "values": {"regex": "(["}})))
+    payload = _interrupt(await regex_flow(Command(resume={"option_id": "edit", "values": {"regex": "(["}})))
     assert "no compila" in payload["feedback"]
 
-    result = regex_flow(Command(resume={"option_id": "edit", "values": {"regex": r"\s*;\s*|\s*&\s*"}}))
+    result = await regex_flow(Command(resume={"option_id": "edit", "values": {"regex": r"\s*;\s*|\s*&\s*"}}))
 
     assert regex_flow.react.call_count == 1
     assert _saved_settings(result)["separator_regex"] == r"\s*;\s*|\s*&\s*"
 
 
-def test_rejected_regex_falls_back_to_literal_separator(regex_flow):
+@pytest.mark.asyncio
+async def test_rejected_regex_falls_back_to_literal_separator(regex_flow):
     """
     Al rechazar, se usa el separador literal '||' y no se guarda nada en la base
     de regex conocidos: ni el regex rechazado ni el separador del fallback.
     """
-    regex_flow(regex_flow.state)
+    await regex_flow(regex_flow.state)
 
-    result = regex_flow(Command(resume={"option_id": "reject"}))
+    result = await regex_flow(Command(resume={"option_id": "reject"}))
 
     settings = _saved_settings(result)
     assert "separator_regex" not in settings
@@ -299,6 +307,7 @@ def test_rejected_regex_falls_back_to_literal_separator(regex_flow):
     assert _custom_patterns() == []
 
 
-def test_finalize_without_draft_is_a_no_op():
+@pytest.mark.asyncio
+async def test_finalize_without_draft_is_a_no_op():
     """Sin borrador (el config ya se generó en el paso anterior), FinalizeSourceCrosswalkConfig no hace nada."""
-    assert finalize_source_crosswalk_config({"source_crosswalk_config": "/tmp/config.json"}) == {}
+    assert await finalize_source_crosswalk_config({"source_crosswalk_config": "/tmp/config.json"}) == {}

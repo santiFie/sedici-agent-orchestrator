@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import sys
@@ -50,7 +51,8 @@ def predict_crosswalk(inputs: dict) -> dict:
         }
 
         # Ejecutar el nodo de LangGraph
-        result_state = generate_source_crosswalk_config(state)
+        # El nodo es async; `evaluate` llama a esta función de forma síncrona
+        result_state = asyncio.run(generate_source_crosswalk_config(state))
         
         # Leer el resultado generado para que el evaluador lo analice
         config_path = result_state["source_crosswalk_config"]
