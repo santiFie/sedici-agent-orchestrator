@@ -33,7 +33,7 @@ def test_episode_models():
     metadata = EpisodeMetadata(
         tool="deduplicator",
         source_name="unlp_doaj",
-        error_class="ValueError",
+        error_code="DEDUP_DATA_REJECTED",
         affected_column="date",
         resolved_by="autonomous",
     )
@@ -106,3 +106,29 @@ def test_retrieve_relevant_episodes_hierarchical(temp_memory_store: EpisodicMemo
     )
     assert len(results) > 0
     assert results[0].episode.metadata.affected_column == "date"
+
+
+def test_retrieve_filters_by_error_code(temp_memory_store: EpisodicMemoryStore):
+    """D28 de H4: con `error_code`, solo se recuperan episodios del mismo code."""
+    error_msg = "Error al comparar fechas: 2004, Agosto — invalid literal for int() with base 10: 'Agosto'"
+    kwargs = dict(tool="deduplicator", source_name="unlp_doaj", error_msg=error_msg,
+                  store=temp_memory_store, min_similarity=0.40)
+
+    same_code = retrieve_relevant_episodes(error_code="DEDUP_DATA_REJECTED", **kwargs)
+    other_code = retrieve_relevant_episodes(error_code="DEDUP_SERVICE_UNAVAILABLE", **kwargs)
+
+    assert same_code and all(r.episode.metadata.error_code == "DEDUP_DATA_REJECTED" for r in same_code)
+    assert other_code == []
+
+
+def test_saved_episode_keeps_its_code(temp_memory_store: EpisodicMemoryStore):
+    episode = Episode(
+        id="ep_code",
+        metadata=EpisodeMetadata(tool="deduplicator", source_name="x", error_code="DEDUP_DATA_REJECTED"),
+        embedding_content="Tool: deduplicator. Error: fecha",
+        payload=EpisodePayload(error_summary="fecha", transformation_strategy="value_mapping"),
+    )
+    temp_memory_store.save_episode(episode)
+
+    (result,) = temp_memory_store.search_episodes("fecha", filter_metadata={"error_code": "DEDUP_DATA_REJECTED"}, top_k=1)
+    assert result.episode.metadata.error_code == "DEDUP_DATA_REJECTED"

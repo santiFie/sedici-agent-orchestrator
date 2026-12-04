@@ -30,10 +30,9 @@ según la intención de la opción (D21), así que no tienen aristas de salida.
 
 from langgraph.graph import END, START, StateGraph
 
-from core.errors.escalation import error_destinations, make_error_router
+from core.errors.wiring import add_error_edges, add_error_review, add_node
 from core.state import State
 from core.nodes.target_crosswalk_agent import generate_sedici_target_crosswalk_config
-from core.errors.review import ErrorReview
 from core.nodes.dspace_target_node import CHANGE_COLLECTION, validate_dspace_target
 from core.nodes.import_node import approve_import, dry_run_import
 from core.nodes.pipeline_nodes import (
@@ -58,39 +57,25 @@ async def build_export_subgraph(checkpointer=None):
     """
     graph = StateGraph(State)
 
-    graph.add_node("GenerateSediciTargetConfig", generate_sedici_target_crosswalk_config)
-    graph.add_node("MapToSediciFormat",          map_to_sedici_format)
-    graph.add_node("MetadataCorrections",        metadata_corrections)
-    graph.add_node("GenerateSafToImport",        generate_saf_to_import)
-    graph.add_node("ValidateDspaceTarget",       validate_dspace_target)
-    graph.add_node("DryRunImport",               dry_run_import)
-    graph.add_node("ApproveImport",              approve_import, destinations=approve_import.destinations())
-    graph.add_node("ImportToDspace",             import_to_dspace)
+    add_node(graph, "GenerateSediciTargetConfig", generate_sedici_target_crosswalk_config)
+    add_node(graph, "MapToSediciFormat",          map_to_sedici_format)
+    add_node(graph, "MetadataCorrections",        metadata_corrections)
+    add_node(graph, "GenerateSafToImport",        generate_saf_to_import)
+    add_node(graph, "ValidateDspaceTarget",       validate_dspace_target)
+    add_node(graph, "DryRunImport",               dry_run_import)
+    add_node(graph, "ApproveImport",              approve_import, destinations=approve_import.destinations())
+    add_node(graph, "ImportToDspace",             import_to_dspace)  # pivot: nunca se reintenta solo
     for node in ("ValidateDspaceTarget", "DryRunImport"):
-        review = ErrorReview(node, options=[CHANGE_COLLECTION])
-        graph.add_node(review.node_name, review, destinations=review.destinations())
+        add_error_review(graph, node, options=[CHANGE_COLLECTION])
 
     graph.add_edge(START,                        "GenerateSediciTargetConfig")
     graph.add_edge("GenerateSediciTargetConfig", "MapToSediciFormat")
-    graph.add_edge("MapToSediciFormat",          "MetadataCorrections")
+    add_error_edges(graph, "MapToSediciFormat",    "MetadataCorrections")
     graph.add_edge("MetadataCorrections",        "GenerateSafToImport")
     # Un SAF que no se pudo generar corta antes de tocar DSpace (H4)
-    graph.add_conditional_edges(
-        "GenerateSafToImport",
-        make_error_router("GenerateSafToImport", "ValidateDspaceTarget"),
-        error_destinations("GenerateSafToImport", "ValidateDspaceTarget"),
-    )
-
-    graph.add_conditional_edges(
-        "ValidateDspaceTarget",
-        make_error_router("ValidateDspaceTarget", "DryRunImport"),
-        error_destinations("ValidateDspaceTarget", "DryRunImport"),
-    )
-    graph.add_conditional_edges(
-        "DryRunImport",
-        make_error_router("DryRunImport", "ApproveImport"),
-        error_destinations("DryRunImport", "ApproveImport"),
-    )
+    add_error_edges(graph, "GenerateSafToImport",  "ValidateDspaceTarget")
+    add_error_edges(graph, "ValidateDspaceTarget", "DryRunImport")
+    add_error_edges(graph, "DryRunImport",         "ApproveImport")
     graph.add_edge("ImportToDspace",             END)
 
     return graph.compile(checkpointer=checkpointer, name="ExportSubgraph")

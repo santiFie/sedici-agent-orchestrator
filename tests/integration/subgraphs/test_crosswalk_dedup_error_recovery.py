@@ -13,10 +13,11 @@ import pytest
 
 from core.subgraphs.crosswalk_dedup import (
     build_crosswalk_dedup_subgraph,
-    route_post_deduplicate,
-    route_post_recovery,
+    route_post_recovery_attempt,
 )
 from core.clients.deduplicator_client import DeduplicatorApiError
+from core.errors.escalation import make_error_router
+from core.errors.report import build_error
 from core.agent.dedup_recovery.agent import RecoveryDecision
 
 
@@ -65,36 +66,27 @@ def recovery_workspace(tmp_path: Path):
         "umbral_seguro": 10,
         "applied_corrections": [],
         "node_errors": {},
-        "dedup_retry_count": 0,
     }
 
 
 def test_routing_logic():
-    """Verifica las funciones de enrutamiento condicional post-deduplicate y post-recovery."""
+    """Router de escalamiento post-Deduplicate (H4) y enrutamiento post-recuperación."""
+    route_post_deduplicate = make_error_router("Deduplicate", "MetadataReconciliation")
+    error = build_error("DEDUP_DATA_REJECTED", "Deduplicate", "invalid literal for int()")
+
     # 1. Caso sin error
     assert route_post_deduplicate({"node_errors": {}}) == "MetadataReconciliation"
 
-    # 2. Caso con error en intento 0 (debe ir a recuperación)
-    state_err_0 = {
-        "node_errors": {"Deduplicate": "invalid literal for int()"},
-        "dedup_retry_count": 0,
-    }
-    assert route_post_deduplicate(state_err_0) == "DedupRecoveryNode"
+    # 2. Error con presupuesto del agente disponible → recuperación (N1)
+    assert route_post_deduplicate({"node_errors": {"Deduplicate": error}}) == "DedupRecoveryNode"
 
-    # 3. Caso con error en intento 1 (límite superado, debe finalizar)
-    state_err_1 = {
-        "node_errors": {"Deduplicate": "invalid literal for int()"},
-        "dedup_retry_count": 1,
-    }
-    assert route_post_deduplicate(state_err_1) == "__end__"
+    # 3. Presupuesto del agente agotado → revisión humana (N2)
+    state_err_1 = {"node_errors": {"Deduplicate": error}, "recovery_attempts": {"Deduplicate": 1}}
+    assert route_post_deduplicate(state_err_1) == "ErrorReview[Deduplicate]"
 
-    # 4. Caso post-recuperación exitosa (error resuelto -> reintenta Deduplicate)
-    state_recovered = {"node_errors": {}, "pipeline_status": "running"}
-    assert route_post_recovery(state_recovered) == "Deduplicate"
-
-    # 5. Caso post-recuperación fallida/abortada
-    state_aborted = {"pipeline_status": "failed"}
-    assert route_post_recovery(state_aborted) == "__end__"
+    # 4. Post-recuperación: error resuelto → reintenta Deduplicate; pendiente → revisión humana
+    assert route_post_recovery_attempt({"node_errors": {}}) == "Deduplicate"
+    assert route_post_recovery_attempt({"node_errors": {"Deduplicate": error}}) == "ErrorReview[Deduplicate]"
 
 
 @pytest.mark.asyncio
@@ -145,8 +137,8 @@ async def test_crosswalk_dedup_recovery_integration(recovery_workspace: dict):
         # 1. Verificar que Deduplicate se ejecutó 2 veces (falla inicial + 1 reintento)
         assert call_count == 2
 
-        # 2. Verificar que el reintento quedó registrado
-        assert final_state.get("dedup_retry_count") == 1
+        # 2. Verificar que el intento del agente quedó registrado (D10)
+        assert final_state.get("recovery_attempts") == {"Deduplicate": 1}
 
         # 3. Verificar que generic_source.csv fue reparado en disco
         df_generic = pd.read_csv(final_state["generic_source_csv_path"], dtype=str)

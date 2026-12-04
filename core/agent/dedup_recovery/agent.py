@@ -40,6 +40,7 @@ from core.agent.dedup_recovery.handlers import (
 from core.agent.dedup_recovery.models import RecoveryDecision
 from core.agent.dedup_recovery.transaction import CsvTransaction
 from core.errors.contract import ErrorCategory, ErrorContract
+from core.errors.escalation import count_recovery_attempt
 from core.errors.report import clear_error, escalate
 from core.errors.review import FunctionOption, OptionHandler, key_value_presenter
 from core.memory.episodic_memory.models import EpisodeQueryResult
@@ -132,12 +133,9 @@ def invoke_recovery_agent(
     return decision
 
 
-def _dedup_error_message(state: dict) -> str:
-    """Texto del servicio para el error de deduplicación que se está recuperando."""
-    err = (state.get("node_errors") or {}).get("Deduplicate")
-    if err is not None:
-        return err.context.get("detail") or err.message
-    return state.get("dedup_error") or "Error desconocido en deduplicación."
+def _error_text(err: ErrorContract) -> str:
+    """Texto del servicio para el error que se está recuperando (lo que lee el LLM y la memoria)."""
+    return err.context.get("detail") or err.message
 
 
 @traceable(name="DedupRecoveryNode", run_type="chain")
@@ -154,16 +152,19 @@ def dedup_recovery_node(state: dict) -> dict[str, Any]:
          errores de la autorreparación en el context del error para ErrorReview[Deduplicate].
 
     No llama a `interrupt()`: el LLM corre una sola vez y su decisión queda en el
-    checkpoint (H3).
+    checkpoint (H3). Cada ejecución suma un intento en `recovery_attempts["Deduplicate"]`,
+    el presupuesto de N1 que lee el router de escalamiento (D10).
     """
-    error_msg = _dedup_error_message(state)
+    err: ErrorContract = state["node_errors"]["Deduplicate"]
+    error_msg = _error_text(err)
     source_name = state.get("source_name", "unknown")
     csv_path = state.get("generic_source_csv_path", "")
-    retry_count = state.get("dedup_retry_count", 0)
+    attempt = count_recovery_attempt(state, "Deduplicate")
 
     logger.info(
-        "[DedupRecoveryNode] Iniciando análisis reactivo (intento %d/1) para '%s'.",
-        retry_count + 1,
+        "[DedupRecoveryNode] Iniciando análisis reactivo de %s (intento %d) para '%s'.",
+        err.code,
+        attempt["recovery_attempts"]["Deduplicate"],
         source_name,
     )
 
@@ -174,6 +175,7 @@ def dedup_recovery_node(state: dict) -> dict[str, Any]:
         error_msg=error_msg,
         csv_path=csv_path,
         top_k=2,
+        error_code=err.code,
     )
 
     # 2. Decisión del agente
@@ -200,16 +202,15 @@ def dedup_recovery_node(state: dict) -> dict[str, Any]:
             if result.status == "ok" and validation.is_valid:
                 tx.commit()
                 logger.info("[DedupRecoveryNode] Autorreparación validada exitosamente.")
-                persist_success_episode(decision, error_msg, source_name, resolved_by="autonomous")
+                persist_success_episode(decision, error_msg, source_name, resolved_by="autonomous", error_code=err.code)
 
                 new_corrections = list(state.get("applied_corrections", []))
                 new_corrections.extend(result.corrections)
 
                 return {
                     **clear_error("Deduplicate"),
-                    "dedup_retry_count": retry_count + 1,
+                    **attempt,
                     "applied_corrections": new_corrections,
-                    "dedup_error": None,
                 }
 
             tx.rollback()
@@ -225,12 +226,12 @@ def dedup_recovery_node(state: dict) -> dict[str, Any]:
     # Opción B: El agente solicita supervisión humana o hubo un fallo en autorreparación.
     # La decisión y los errores de la autorreparación se suman al context del error (D6, regla 3).
     logger.info("[DedupRecoveryNode] Se deriva a revisión humana (ErrorReview[Deduplicate]).")
-    err = escalate(
-        state["node_errors"]["Deduplicate"], ErrorCategory.HUMAN_RECOVERABLE,
+    escalated = escalate(
+        err, ErrorCategory.HUMAN_RECOVERABLE,
         by="DedupRecoveryNode", reason="agent_failed",
         recovery_decision=decision.model_dump(mode="json"), auto_repair_errors=repair_errors,
     )
-    return {"node_errors": {"Deduplicate": err}}
+    return {"node_errors": {"Deduplicate": escalated}, **attempt}
 
 
 class ManualCsvFields(BaseModel):
@@ -262,10 +263,10 @@ def _recovery_context(err: ErrorContract, state: Mapping[str, Any]) -> RecoveryC
     return RecoveryContext(
         state=dict(state),
         decision=_decision(err),
-        error_msg=err.context.get("detail") or err.message,
+        error_msg=_error_text(err),
         source_name=state.get("source_name", "unknown"),
         csv_path=state.get("generic_source_csv_path", ""),
-        retry_count=state.get("dedup_retry_count", 0),
+        error_code=err.code,
     )
 
 

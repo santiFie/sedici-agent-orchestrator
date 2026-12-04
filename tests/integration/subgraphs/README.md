@@ -28,7 +28,7 @@ Estas pruebas aseguran que la **topología de grafos compilada**, los **enrutado
 - **Bypass de Crosswalk para PDFs:** Verificación de que la salida curada de PDFs salte la inferencia de crosswalk y se dirija directamente al esquema genérico.
 
 ### 3. Circuito de Recuperación y Memoria Episódica (`test_crosswalk_dedup_error_recovery.py`)
-- **Enrutadores Post-Deduplicación:** Evaluación de `route_post_deduplicate` ante excepciones del deduplicador (`DeduplicatorApiError`).
+- **Enrutadores Post-Deduplicación:** Router de escalamiento de `Deduplicate` (agente con presupuesto → `ErrorReview[Deduplicate]`) y `route_post_recovery_attempt`.
 - **Autocorrección Reactiva:** Invocación del nodo `dedup_recovery_node`, consulta de memoria episódica, aplicación transaccional de estrategias de reparación sobre fechas/valores, y re-enrutamiento exitoso vía `route_post_recovery`.
 
 ### 4. ExportSubgraph (`test_export_subgraph.py`)

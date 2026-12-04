@@ -29,15 +29,16 @@ def persist_success_episode(
     error_msg: str,
     source_name: str,
     resolved_by: Literal["autonomous", "hitl"],
+    error_code: str,
 ) -> None:
-    """Registra la resolución exitosa en la base vectorial de memoria episódica."""
+    """Registra la resolución exitosa en la base vectorial de memoria episódica, indexada por `error_code` (D28)."""
     try:
         store = EpisodicMemoryStore()
         ep_id = f"ep_{uuid.uuid4().hex[:8]}"
         metadata = EpisodeMetadata(
             tool="deduplicator",
             source_name=source_name,
-            error_class="ValueError",
+            error_code=error_code,
             affected_column=decision.target_column,
             resolved_by=resolved_by,
         )
@@ -70,7 +71,7 @@ class RecoveryContext:
     error_msg: str
     source_name: str
     csv_path: str
-    retry_count: int
+    error_code: str
 
 
 class HumanActionHandler(ABC):
@@ -89,7 +90,8 @@ class AcceptProposalHandler(HumanActionHandler):
         logger.info("[AcceptProposalHandler] Aplicando propuesta del agente aprobada por operador.")
         result = context.decision.execute(context.csv_path)
         persist_success_episode(
-            context.decision, context.error_msg, context.source_name, resolved_by="hitl"
+            context.decision, context.error_msg, context.source_name, resolved_by="hitl",
+            error_code=context.error_code,
         )
 
         new_corrections = list(context.state.get("applied_corrections", []))
@@ -97,9 +99,7 @@ class AcceptProposalHandler(HumanActionHandler):
 
         return {
             **clear_error("Deduplicate"),
-            "dedup_retry_count": context.retry_count + 1,
             "applied_corrections": new_corrections,
-            "dedup_error": None,
         }
 
 
@@ -114,11 +114,8 @@ class ProvideManualCsvHandler(HumanActionHandler):
         shutil.copy(manual_csv, context.csv_path)
         logger.info("[ProvideManualCsvHandler] CSV manual inyectado exitosamente desde '%s'", manual_csv)
         persist_success_episode(
-            context.decision, context.error_msg, context.source_name, resolved_by="hitl"
+            context.decision, context.error_msg, context.source_name, resolved_by="hitl",
+            error_code=context.error_code,
         )
 
-        return {
-            **clear_error("Deduplicate"),
-            "dedup_retry_count": context.retry_count + 1,
-            "dedup_error": None,
-        }
+        return clear_error("Deduplicate")

@@ -39,7 +39,6 @@ class TestDeduplicateNode:
 
             result = deduplicate(state)
 
-            assert result["dedup_error"] is None
             assert result["node_errors"] == {"Deduplicate": None}  # clear_error
             mock_client.detect_duplicates.assert_called_once_with(
                 csv_file1_path=str(sedici_csv),
@@ -57,6 +56,10 @@ class TestDeduplicateNode:
         _log_csv_columns(non_existent, "TEST")
 
     def test_deduplicate_client_error_propagates(self, tmp_path):
+        """
+        Desde F5 el nodo no captura la excepción del servicio: la reintenta la
+        RetryPolicy y la clasifica el error_handler (ver tests/unit/errors).
+        """
         sedici_csv = tmp_path / "generic_sedici.csv"
         sedici_csv.write_text("id,title\n1,A")
         source_csv = tmp_path / "generic_source.csv"
@@ -74,11 +77,8 @@ class TestDeduplicateNode:
             mock_client.detect_duplicates.side_effect = requests.ConnectionError("Deduplicator backend down")
             mock_client_cls.return_value = mock_client
 
-            result = deduplicate(state)
-            err = result["node_errors"]["Deduplicate"]
-            assert err.code == "DEDUP_SERVICE_UNAVAILABLE"
-            assert "Deduplicator backend down" in err.context["detail"]
-            assert "Deduplicator backend down" in result["dedup_error"]
+            with pytest.raises(requests.ConnectionError, match="Deduplicator backend down"):
+                deduplicate(state)
 
     def test_deduplicate_unknown_exception_propagates(self, tmp_path):
         """D7 de H4: lo que el clasificador no reconoce no se convierte en error del nodo."""

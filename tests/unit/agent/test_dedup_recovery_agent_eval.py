@@ -48,7 +48,7 @@ def sample_relevant_episode() -> EpisodeQueryResult:
         metadata=EpisodeMetadata(
             tool="deduplicator",
             source_name="unlp_doaj",
-            error_class="ValueError",
+            error_code="DEDUP_DATA_REJECTED",
             affected_column="date",
             resolved_by="autonomous",
         ),
@@ -224,10 +224,8 @@ def test_dedup_recovery_node_auto_repair_success(
 
     state = {
         "node_errors": {"Deduplicate": _dedup_error("Error en fecha")},
-        "dedup_error": "Error en fecha",
         "source_name": "scopus",
         "generic_source_csv_path": "/tmp/test.csv",
-        "dedup_retry_count": 0,
         "applied_corrections": [{"col": "prev"}],
     }
 
@@ -240,11 +238,12 @@ def test_dedup_recovery_node_auto_repair_success(
         result = dedup_recovery_node(state)
 
     mock_tx_instance.commit.assert_called_once()
-    mock_persist.assert_called_once_with(decision, "Error en fecha", "scopus", resolved_by="autonomous")
-    assert result["dedup_retry_count"] == 1
+    mock_persist.assert_called_once_with(
+        decision, "Error en fecha", "scopus", resolved_by="autonomous", error_code="DEDUP_DATA_REJECTED",
+    )
+    assert result["recovery_attempts"] == {"Deduplicate": 1}
     assert correction_dict in result["applied_corrections"]
     assert result["node_errors"] == {"Deduplicate": None}  # clear_error: el reducer lo borra
-    assert result["dedup_error"] is None
 
 
 @patch("core.agent.dedup_recovery.agent.CsvTransaction")
@@ -282,7 +281,6 @@ def test_dedup_recovery_node_auto_repair_rollback_on_invalid_validation(
         "node_errors": {"Deduplicate": _dedup_error("Error en fecha")},
         "source_name": "scopus",
         "generic_source_csv_path": "/tmp/test.csv",
-        "dedup_retry_count": 0,
     }
 
     with patch.object(
@@ -330,7 +328,6 @@ def test_dedup_recovery_node_non_autorepairable_defers_to_human_review(
         "node_errors": {"Deduplicate": _dedup_error("Fallo ambiguo")},
         "source_name": "crossref",
         "generic_source_csv_path": "/tmp/test.csv",
-        "dedup_retry_count": 0,
     }
 
     res = dedup_recovery_node(state)

@@ -117,16 +117,21 @@ def retrieve_relevant_episodes(
     top_k: int = 2,
     store: Optional[EpisodicMemoryStore] = None,
     min_similarity: float = 0.45,
+    error_code: Optional[str] = None,
 ) -> list[EpisodeQueryResult]:
     """
     Ejecuta la recuperación jerárquica en dos niveles:
       1. Nivel local: filtro estricto por tool y source_name.
       2. Nivel global: fallback filtrando únicamente por tool si no hay coincidencias locales fuertes.
 
+    Con `error_code`, los dos niveles filtran además por el code del `ErrorContract`
+    (D28 de H4): un episodio solo se reutiliza para el mismo tipo de error.
+
     Args:
         tool: Herramienta afectada ('deduplicator', 'crosswalk', etc.).
         source_name: Nombre del repositorio origen ('unlp_doaj', 'scopus', etc.).
         error_msg: Mensaje o traza del fallo.
+        error_code: Code del error que se está recuperando (opcional).
         csv_path: Ruta al CSV involucrado para enriquecimiento determinista.
         top_k: Cantidad de resultados máximos deseados.
         store: Instancia del almacén (si es None, se crea una por defecto).
@@ -152,7 +157,8 @@ def retrieve_relevant_episodes(
     logger.debug("[EpisodicRetriever] Query formulada: %s", query_text)
 
     # Nivel 1: Búsqueda específica por repositorio (tool + source_name)
-    tier1_filter = {"$and": [{"tool": tool}, {"source_name": source_name}]}
+    code_filter = [{"error_code": error_code}] if error_code else []
+    tier1_filter = {"$and": [{"tool": tool}, {"source_name": source_name}, *code_filter]}
     try:
         tier1_results = memory_store.search_episodes(
             query_text=query_text,
@@ -169,7 +175,7 @@ def retrieve_relevant_episodes(
         logger.debug("[EpisodicRetriever] Tier 1 no arrojó resultados o falló filtro: %s", exc)
 
     # Nivel 2: Búsqueda global para la herramienta (tool)
-    tier2_filter = {"tool": tool}
+    tier2_filter = {"$and": [{"tool": tool}, *code_filter]} if code_filter else {"tool": tool}
     tier2_results = memory_store.search_episodes(
         query_text=query_text,
         filter_metadata=tier2_filter,

@@ -23,7 +23,7 @@ se asumen correctos.
 
 from langgraph.graph import END, START, StateGraph
 
-from core.errors.escalation import error_destinations, make_error_router
+from core.errors.wiring import add_error_edges, add_node
 from core.state import State
 from core.nodes.ingest_nodes import pdf_ingest_node, route_input_source
 from core.nodes.curation_nodes import curate_metadata_node
@@ -39,9 +39,9 @@ async def build_ingest_subgraph():
     """
     graph = StateGraph(State)
 
-    graph.add_node("PDFIngest", pdf_ingest_node)
-    graph.add_node("CurateMetadata", curate_metadata_node)
-    graph.add_node("ValidateInputCSVs", validate_input_csvs_node)
+    add_node(graph, "PDFIngest", pdf_ingest_node)
+    add_node(graph, "CurateMetadata", curate_metadata_node)
+    add_node(graph, "ValidateInputCSVs", validate_input_csvs_node)
 
     # El enrutamiento se hace directamente desde START con conditional_edges.
     graph.add_conditional_edges(
@@ -53,16 +53,8 @@ async def build_ingest_subgraph():
         },
     )
     # Un error de PDFIngest o CurateMetadata corta el subgrafo: el gate de la fase lo lee
-    graph.add_conditional_edges(
-        "PDFIngest",
-        make_error_router("PDFIngest", "CurateMetadata"),
-        error_destinations("PDFIngest", "CurateMetadata"),
-    )
-    graph.add_conditional_edges(
-        "CurateMetadata",
-        make_error_router("CurateMetadata", "ValidateInputCSVs"),
-        error_destinations("CurateMetadata", "ValidateInputCSVs"),
-    )
+    add_error_edges(graph, "PDFIngest", "CurateMetadata")
+    add_error_edges(graph, "CurateMetadata", "ValidateInputCSVs")
     graph.add_edge("ValidateInputCSVs", END)
 
     return graph.compile(name="IngestSubgraph")

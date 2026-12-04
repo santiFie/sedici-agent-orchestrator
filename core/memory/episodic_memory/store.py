@@ -72,7 +72,7 @@ class EpisodicMemoryStore:
         metadata_dict: dict[str, Any] = {
             "tool": episode.metadata.tool,
             "source_name": episode.metadata.source_name,
-            "error_class": episode.metadata.error_class,
+            "error_code": episode.metadata.error_code,
             "affected_column": episode.metadata.affected_column,
             "resolved_by": episode.metadata.resolved_by,
             "timestamp": episode.metadata.timestamp,
@@ -135,7 +135,7 @@ class EpisodicMemoryStore:
                 metadata = EpisodeMetadata(
                     tool=str(meta.get("tool", "")),
                     source_name=str(meta.get("source_name", "")),
-                    error_class=str(meta.get("error_class", "")),
+                    error_code=str(meta.get("error_code", "")),
                     affected_column=str(meta.get("affected_column", "")),
                     resolved_by=meta.get("resolved_by", "autonomous"),
                     timestamp=str(meta.get("timestamp", "")),
@@ -196,7 +196,7 @@ def _get_default_seed_episodes() -> list[Episode]:
             metadata=EpisodeMetadata(
                 tool="deduplicator",
                 source_name="unlp_doaj",
-                error_class="ValueError",
+                error_code="DEDUP_DATA_REJECTED",
                 affected_column="date",
                 resolved_by="autonomous",
             ),
@@ -225,7 +225,7 @@ def _get_default_seed_episodes() -> list[Episode]:
             metadata=EpisodeMetadata(
                 tool="deduplicator",
                 source_name="unlp_doaj",
-                error_class="ValueError",
+                error_code="DEDUP_DATA_REJECTED",
                 affected_column="date",
                 resolved_by="autonomous",
             ),
@@ -254,7 +254,7 @@ def _get_default_seed_episodes() -> list[Episode]:
             metadata=EpisodeMetadata(
                 tool="deduplicator",
                 source_name="scopus",
-                error_class="ValueError",
+                error_code="DEDUP_DATA_REJECTED",
                 affected_column="date",
                 resolved_by="hitl",
             ),

@@ -107,7 +107,7 @@ async def test_crosswalk_dedup_stops_after_unresolved_dedup_error(monkeypatch, t
     # La recuperación consume su único reintento sin resolver el error
     def failed_recovery(state: dict) -> dict:
         calls.append("DedupRecoveryNode")
-        return {"dedup_retry_count": state.get("dedup_retry_count", 0) + 1}
+        return {"recovery_attempts": {"Deduplicate": 1}}
 
     monkeypatch.setattr(crosswalk_dedup_module, "dedup_recovery_node", failed_recovery)
 
@@ -123,9 +123,9 @@ async def test_crosswalk_dedup_stops_after_unresolved_dedup_error(monkeypatch, t
             calls.append(self.node_name)
             return Command(goto=END)
 
-    monkeypatch.setattr(crosswalk_dedup_module, "ErrorReview", UnresolvedReview)
+    monkeypatch.setattr("core.errors.wiring.ErrorReview", UnresolvedReview)
 
-    # Deduplicate real, con el cliente HTTP caído
+    # Deduplicate real (con su error_handler), con el servicio rechazando los datos
     client = MagicMock()
     client.detect_duplicates.side_effect = DeduplicatorApiError("deduplicador no disponible")
     monkeypatch.setattr("core.nodes.dedup_node.DeduplicatorClient", lambda: client)
@@ -139,7 +139,6 @@ async def test_crosswalk_dedup_stops_after_unresolved_dedup_error(monkeypatch, t
         "generic_sedici_csv_path": str(tmp_path / "generic_sedici.csv"),
         "generic_source_csv_path": str(tmp_path / "generic_source.csv"),
         "dedup_output_csv_path": str(dedup_output),
-        "dedup_retry_count": 0,
         "node_errors": {},
     })
 

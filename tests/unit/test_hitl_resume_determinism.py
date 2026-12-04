@@ -110,7 +110,6 @@ _DEDUP_STATE = {
     )},
     "source_name": "scopus",
     "generic_source_csv_path": "/tmp/generic_source.csv",
-    "dedup_retry_count": 0,
 }
 
 
@@ -125,7 +124,7 @@ def test_accepted_proposal_is_the_one_the_operator_saw(recovery_flow):
     assert recovery_flow.llm.call_count == 1
     assert [d.mapping_rules for d in recovery_flow.executed] == [{"June": "06"}]
     assert "Deduplicate" not in result["node_errors"]
-    assert result["dedup_retry_count"] == 1
+    assert result["recovery_attempts"] == {"Deduplicate": 1}  # un intento del agente (D10)
 
 
 def test_abort_is_never_discarded(recovery_flow):
@@ -180,7 +179,7 @@ def test_manual_csv_replaces_the_generic_csv_in_state(recovery_flow, tmp_path):
     assert result["generic_source_csv_path"] == str(generic_csv)
     assert generic_csv.read_text(encoding="utf-8") == "id,date\n1,2020-06\n"
     assert "Deduplicate" not in result["node_errors"]
-    assert result["dedup_retry_count"] == 1
+    assert result["recovery_attempts"] == {"Deduplicate": 1}  # un intento del agente (D10)
     assert recovery_flow.executed == []
     assert recovery_flow.llm.call_count == 1
 

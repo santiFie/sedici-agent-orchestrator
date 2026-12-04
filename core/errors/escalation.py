@@ -24,13 +24,20 @@ from core.errors.catalog import get_spec
 from core.errors.contract import ErrorCategory, ErrorContract
 from core.errors.profiles import get_profile, review_node_name
 
-# Campo del estado con los intentos de N1 por nodo (generaliza `dedup_retry_count`, D10)
+# Campo del estado con los intentos de N1 por nodo (reemplazó a `dedup_retry_count`, D10)
 RECOVERY_ATTEMPTS_KEY = "recovery_attempts"
 
 
 def recovery_attempts(state: Mapping[str, Any], node: str) -> int:
     """Intentos del agente de N1 ya usados para el error de `node`."""
     return (state.get(RECOVERY_ATTEMPTS_KEY) or {}).get(node, 0)
+
+
+def count_recovery_attempt(state: Mapping[str, Any], node: str) -> dict[str, Any]:
+    """Update que suma un intento de N1 para el error de `node` (lo llama el agente al correr)."""
+    attempts = dict(state.get(RECOVERY_ATTEMPTS_KEY) or {})
+    attempts[node] = attempts.get(node, 0) + 1
+    return {RECOVERY_ATTEMPTS_KEY: attempts}
 
 
 def escalation_target(err: ErrorContract, state: Mapping[str, Any]) -> str:

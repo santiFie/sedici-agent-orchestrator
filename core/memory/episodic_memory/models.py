@@ -17,7 +17,10 @@ class EpisodeMetadata(BaseModel):
 
     tool: str = Field(description="Nombre de la herramienta donde ocurrió el error (ej. 'deduplicator', 'crosswalk').")
     source_name: str = Field(description="Repositorio o fuente de datos de origen (ej. 'unlp_doaj', 'scopus').")
-    error_class: str = Field(description="Tipo o clase de excepción (ej. 'ValueError', 'KeyError').")
+    error_code: str = Field(
+        default="",
+        description="Code del ErrorContract que resolvió el episodio (ej. 'DEDUP_DATA_REJECTED', D28 de H4).",
+    )
     affected_column: str = Field(default="", description="Columna del CSV donde se localizó la anomalía.")
     resolved_by: Literal["autonomous", "hitl"] = Field(
         default="autonomous",
