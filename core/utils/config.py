@@ -123,7 +123,10 @@ class Config:
 
     CURATION_ANOMALY_THRESHOLD: float = 0.3         # Score mínimo para enviar una fila al agente curador
     CURATION_MAX_CONCURRENCY: int = int(os.getenv("CURATION_MAX_CONCURRENCY", "5")) # Concurrencia máxima para procesar filas sospechosas
-    PDF_INGEST_MAX_CONCURRENCY: int = int(os.getenv("PDF_INGEST_MAX_CONCURRENCY", "3"))  # PDFs que se descargan y extraen a la vez
+    # PDFs que se descargan y extraen a la vez. El extractor real procesa de a uno (modelo local): con 3
+    # PDFs tardó 36 s contra 33 s con 1, y los PDFs encolados del lado del servicio pueden vencer el timeout
+    # de lectura. Subirlo solo si el extractor escala.
+    PDF_INGEST_MAX_CONCURRENCY: int = int(os.getenv("PDF_INGEST_MAX_CONCURRENCY", "1"))
     # Filas que se enriquecen a la vez. Es un límite global: tiene que respetar el
     # límite de concurrencia del proveedor más estricto (hoy, el polite pool de Crossref).
     ENRICHMENT_MAX_CONCURRENCY: int = int(os.getenv("ENRICHMENT_MAX_CONCURRENCY", "3"))
