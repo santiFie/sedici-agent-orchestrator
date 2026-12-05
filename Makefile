@@ -23,7 +23,7 @@ up:
 	@echo "▶  Starting Metadata Extractor..."
 	$(METADATA_EXTRACTOR_COMPOSE) up -d
 	@echo "▶  Starting local LangGraph Platform..."
-	LANGGRAPH_STARTUP_TIMEOUT=30 langgraph dev --allow-blocking
+	LANGGRAPH_STARTUP_TIMEOUT=30 langgraph dev
 
 # ─── Build images ─────────────────────────────────────────────────────────────
 # NOTE: OpenAlex MCP uses stdio transport → not in docker-compose, built standalone.
