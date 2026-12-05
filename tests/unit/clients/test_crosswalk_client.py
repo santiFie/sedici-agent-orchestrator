@@ -124,11 +124,13 @@ class TestCrosswalkClientPollingTimeout:
             poll_timeout=0.03,
         )
 
-        mock_404_resp = MagicMock(spec=httpx.Response)
-        mock_404_resp.status_code = 404
+        in_progress = MagicMock(spec=httpx.Response)
+        in_progress.is_success = True
+        in_progress.status_code = 200
+        in_progress.json.return_value = {"status": "IN_PROGRESS", "progress": 0}
 
-        with patch.object(client._session, "get", return_value=mock_404_resp):
-            with pytest.raises(CrosswalkApiError, match="Timeout: el resultado del job 42 no estuvo disponible") as info:
+        with patch.object(client._session, "get", return_value=in_progress):
+            with pytest.raises(CrosswalkApiError, match="Timeout: el job 42 no terminó") as info:
                 await client._download_result(job_id=42)
             assert info.value.timed_out is True
 
@@ -140,10 +142,12 @@ class TestCrosswalkClientPollingTimeout:
             poll_timeout=0.03,
         )
 
-        mock_404_resp = MagicMock(spec=httpx.Response)
-        mock_404_resp.status_code = 404
+        in_progress = MagicMock(spec=httpx.Response)
+        in_progress.is_success = True
+        in_progress.status_code = 200
+        in_progress.json.return_value = {"status": "IN_PROGRESS", "progress": 0}
 
-        with patch.object(client._session, "get", return_value=mock_404_resp):
+        with patch.object(client._session, "get", return_value=in_progress):
             with pytest.raises(CrosswalkApiError, match="Timeout"):
                 await client._poll_for_result(job_id=99)
 
@@ -178,12 +182,59 @@ class TestCrosswalkClientErrorHandling:
         )
 
         mock_502 = MagicMock(spec=httpx.Response)
+        mock_502.is_success = False
         mock_502.status_code = 502
         mock_502.text = "Bad Gateway"
 
         with patch.object(client._session, "get", return_value=mock_502):
-            with pytest.raises(CrosswalkApiError, match="Error inesperado al descargar resultado del job 10: 502"):
+            with pytest.raises(CrosswalkApiError, match="Error al consultar estado del job 10: 502") as info:
                 await client._download_result(job_id=10)
+            assert info.value.http_status == 502
+
+    @pytest.mark.asyncio
+    async def test_failed_job_reports_its_observations_without_waiting_for_the_timeout(self):
+        """El estado `FAILED` se detecta en el primer polling (antes se esperaban los 300 s de 404)."""
+        client = CrosswalkClient(base_url="http://localhost:8000", poll_interval=0.01, poll_timeout=60)
+
+        failed = MagicMock(spec=httpx.Response)
+        failed.is_success = True
+        failed.status_code = 200
+        failed.json.return_value = {"status": "FAILED", "progress": 0, "observations": "KeyError('title')"}
+
+        with patch.object(client._session, "get", return_value=failed):
+            with pytest.raises(CrosswalkApiError, match="falló en el servidor: KeyError") as info:
+                await client._download_result(job_id=7)
+        assert info.value.job_id == 7 and info.value.timed_out is False
+        assert "KeyError" in info.value.detail
+
+    @pytest.mark.asyncio
+    async def test_result_is_not_downloaded_while_the_job_is_in_progress(self):
+        """
+        El backend sirve `result.csv` mientras lo escribe (con 20.000 filas, el primer 200 traía 1.002
+        líneas de 20.001): no se descarga hasta que el job está `FINISHED`.
+        """
+        client = CrosswalkClient(base_url="http://localhost:8000", poll_interval=0.01, poll_timeout=5)
+        statuses = iter(["IN_PROGRESS", "IN_PROGRESS", "FINISHED"])
+        downloads = []
+
+        async def get(url, *args, **kwargs):
+            response = MagicMock(spec=httpx.Response)
+            response.is_success = True
+            response.status_code = 200
+            if url.endswith("/resources/"):
+                downloads.append(next_status[0])
+                response.content = b"id\n1\n2\n"
+            else:
+                next_status[0] = next(statuses)
+                response.json.return_value = {"status": next_status[0], "progress": 0}
+            return response
+
+        next_status = ["IN_PROGRESS"]
+        with patch.object(client._session, "get", new=get):
+            result = await client._download_result(job_id=1)
+
+        assert result == b"id\n1\n2\n"
+        assert downloads == ["FINISHED"]  # una sola descarga, con el job terminado
 
     @pytest.mark.asyncio
     async def test_jwt_token_expiration_401_triggers_renewal_and_retry(self, tmp_path: Path):
@@ -276,16 +327,20 @@ class TestCrosswalkClientFullFlow:
         submit_resp.status_code = 200
         submit_resp.json.return_value = {"id": 105}
 
-        # Mock Download (1er intento 404, 2do intento 200 OK con CSV transformado)
-        poll_404 = MagicMock(spec=httpx.Response)
-        poll_404.status_code = 404
+        # Polling del estado (1er intento IN_PROGRESS, 2do FINISHED) y descarga del CSV transformado
+        def job_status(status):
+            response = MagicMock(spec=httpx.Response)
+            response.is_success = True
+            response.status_code = 200
+            response.json.return_value = {"status": status, "progress": 0}
+            return response
 
         expected_csv_bytes = b"title,author,date\nTitulo Test,Autor Test,2024\n"
-        poll_200 = MagicMock(spec=httpx.Response)
-        poll_200.status_code = 200
-        poll_200.content = expected_csv_bytes
+        download = MagicMock(spec=httpx.Response)
+        download.status_code = 200
+        download.content = expected_csv_bytes
 
-        poll_attempts = [poll_404, poll_200]
+        poll_attempts = [job_status("IN_PROGRESS"), job_status("FINISHED")]
 
         def mock_post(url, *args, **kwargs):
             if "/api/auth/login/" in url:
@@ -296,6 +351,8 @@ class TestCrosswalkClientFullFlow:
 
         def mock_get(url, *args, **kwargs):
             if "/api/tool/crosswalk/jobs/105/resources/" in url:
+                return download
+            if "/api/tool/crosswalk/jobs/105/" in url:
                 return poll_attempts.pop(0)
             raise ValueError(f"URL inesperada: {url}")
 

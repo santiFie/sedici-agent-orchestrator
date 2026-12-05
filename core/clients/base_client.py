@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from abc import ABC, abstractmethod
 from typing import Callable, Optional
 
@@ -190,6 +191,16 @@ class JwtRestClient(ABC):
         """Construye la URL completa para un path dado."""
         return f"{self.base_url}{path}"
 
+    def _poll_sleep(self, deadline: float) -> float:
+        """
+        Espera hasta la próxima consulta: `poll_interval`, sin pasar del `deadline`.
+
+        `poll_timeout` es tiempo real (reloj monotónico), no la suma de las esperas: lo que
+        tarda cada request cuenta. Antes se sumaba solo `poll_interval` por iteración, así
+        que con requests lentos el polling duraba bastante más que `poll_timeout`.
+        """
+        return max(0.0, min(self.poll_interval, deadline - time.monotonic()))
+
     async def _poll_until(
         self,
         poll_url: str,
@@ -213,10 +224,9 @@ class JwtRestClient(ABC):
         Raises:
             JwtRestClientError: Si se supera el timeout.
         """
-        elapsed = 0.0
-        while elapsed < self.poll_timeout:
-            await asyncio.sleep(self.poll_interval)
-            elapsed += self.poll_interval
+        deadline = time.monotonic() + self.poll_timeout
+        while time.monotonic() < deadline:
+            await asyncio.sleep(self._poll_sleep(deadline))
 
             response = await self._session.get(poll_url)
 

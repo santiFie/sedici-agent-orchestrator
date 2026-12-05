@@ -8,9 +8,10 @@ Flujo de uso típico:
   1. run_crosswalk() autentica la sesión (lazy JWT) si aún no lo está.
   2. Sube el CSV + config como multipart/form-data.
   3. La API inicia el job y lo procesa en un thread (asíncrono).
-  4. Se hace polling descargando el resultado via
-     GET /api/tool/crosswalk/jobs/{id}/resources/?resource=results
-     hasta obtener 200 OK (el archivo existe cuando el thread termina).
+  4. Se hace polling de GET /api/tool/crosswalk/jobs/{id}/ hasta status == FINISHED
+     (o FAILED, con sus `observations`) y recién entonces se descarga
+     GET /api/tool/crosswalk/jobs/{id}/resources/?resource=results.
+     No se puede descargar antes: el backend sirve el archivo mientras lo escribe.
 
 Credenciales (variables de entorno o config):
   CROSSWALK_API_URL       — URL base del backend  (default: http://localhost:8000)
@@ -23,11 +24,16 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from typing import Optional
 
 from core.clients.base_client import JwtRestClient, JwtRestClientError, read_file_bytes
 
 logger = logging.getLogger(__name__)
+
+# Valores de estado que reporta el backend para los jobs de crosswalk
+_STATUS_FINISHED = "FINISHED"
+_STATUS_FAILED   = "FAILED"
 
 
 class CrosswalkApiError(JwtRestClientError):
@@ -69,8 +75,8 @@ class CrosswalkClient(JwtRestClient):
         Ejecuta un job de crosswalk completo y devuelve el CSV resultante.
 
         Autentica la sesión si todavía no lo está (lazy auth), sube el CSV
-        y el config JSON al backend, espera a que el thread del servidor
-        escriba el archivo resultado y lo descarga.
+        y el config JSON al backend, espera a que el job termine
+        y descarga el archivo resultado.
 
         Args:
             csv_path:    Path al CSV fuente a transformar.
@@ -134,54 +140,73 @@ class CrosswalkClient(JwtRestClient):
 
     async def _download_result(self, job_id: int) -> bytes:
         """
-        Hace polling intentando descargar el CSV resultado hasta obtener 200 OK.
+        Espera a que el job termine y descarga el CSV resultado.
 
-        El thread del servidor escribe `result.csv` al terminar el crosswalk.
-        Cuando el archivo existe, la API responde 200. Un 404 indica que el
-        thread aún no terminó y se reintenta. Cualquier otro código es un fallo.
-
-        Args:
-            job_id: ID del job a monitorear.
-
-        Returns:
-            Contenido del CSV transformado como bytes.
-
-        Raises:
-            CrosswalkApiError: Si se supera el timeout o la API retorna
-                               un error distinto de 404.
+        El backend sirve `result.csv` apenas existe, **aunque el job siga `IN_PROGRESS` y el
+        archivo esté incompleto** (con 20.000 filas, el primer `200` llegó con 1.002 líneas de
+        20.001). Por eso no se descarga hasta que `GET /jobs/{id}/` informa `FINISHED`.
         """
-        poll_url = self._url(f"/api/tool/crosswalk/jobs/{job_id}/resources/")
-        params = {"resource": "results"}
-        elapsed = 0.0
+        await self._wait_for_job(job_id)
 
-        while elapsed < self.poll_timeout:
-            await asyncio.sleep(self.poll_interval)
-            elapsed += self.poll_interval
-
-            response = await self._session.get(poll_url, params=params)
-
-            if response.status_code == 200:
-                logger.info(
-                    "[CrosswalkClient] Job %d completado (%.1fs). Descargando resultado.",
-                    job_id, elapsed,
-                )
-                return response.content
-
-            if response.status_code == 404:
-                # El thread aún no escribió el archivo resultado
-                continue
-
+        url = self._url(f"/api/tool/crosswalk/jobs/{job_id}/resources/")
+        response = await self._session.get(url, params={"resource": "results"})
+        if response.status_code != 200:
             raise CrosswalkApiError(
-                f"Error inesperado al descargar resultado del job {job_id}: "
+                f"Error al descargar resultado del job {job_id}: "
                 f"{response.status_code} — {response.text}",
                 http_status=response.status_code,
                 job_id=job_id,
                 detail=response.text,
             )
+        return response.content
+
+    async def _wait_for_job(self, job_id: int) -> None:
+        """
+        Hace polling sobre `GET /api/tool/crosswalk/jobs/{id}/` hasta `FINISHED` o `FAILED`.
+
+        El `progress` del crosswalk solo vale 0 o 100: no sirve para detectar un job colgado, así
+        que el límite es un deadline de tiempo real (`poll_timeout`).
+
+        Raises:
+            CrosswalkApiError: si el job falla (con sus `observations`), si el status HTTP no es
+                un éxito o si se supera `poll_timeout` (`timed_out=True`).
+        """
+        status_url = self._url(f"/api/tool/crosswalk/jobs/{job_id}/")
+        started = time.monotonic()
+        deadline = started + self.poll_timeout
+
+        while time.monotonic() < deadline:
+            await asyncio.sleep(self._poll_sleep(deadline))
+
+            response = await self._session.get(status_url)
+            if not response.is_success:
+                raise CrosswalkApiError(
+                    f"Error al consultar estado del job {job_id}: "
+                    f"{response.status_code} — {response.text}",
+                    http_status=response.status_code,
+                    job_id=job_id,
+                    detail=response.text,
+                )
+
+            job_data = response.json()
+            status = job_data.get("status", "IN_PROGRESS")
+
+            if status == _STATUS_FINISHED:
+                logger.info(
+                    "[CrosswalkClient] Job %d completado (%.1fs). Descargando resultado.",
+                    job_id, time.monotonic() - started,
+                )
+                return
+
+            if status == _STATUS_FAILED:
+                raise CrosswalkApiError(
+                    f"El crosswalk {job_id} falló en el servidor: {job_data.get('observations')}",
+                    job_id=job_id,
+                    detail=str(job_data.get("observations")),
+                )
 
         raise CrosswalkApiError(
-            f"Timeout: el resultado del job {job_id} no estuvo disponible "
-            f"en {self.poll_timeout}s.",
+            f"Timeout: el job {job_id} no terminó en {self.poll_timeout}s.",
             job_id=job_id,
             timed_out=True,
         )
