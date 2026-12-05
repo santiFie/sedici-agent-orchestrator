@@ -32,6 +32,7 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 from core.utils.config import config
 from core.utils.get_local_model import FallbackLLM
+from core.utils.llm_content import message_text
 from core.utils.prompt_loader import load_agent_prompt
 from core.clients.crosswalk_client import CrosswalkClient, CrosswalkApiError
 
@@ -344,7 +345,7 @@ async def detect_separator(values: list[str], llm: Optional[BaseChatModel] = Non
     
     from langchain_core.messages import SystemMessage
     try:
-        response = (await llm.ainvoke([SystemMessage(content=prompt)])).content.strip()
+        response = message_text((await llm.ainvoke([SystemMessage(content=prompt)])).content).strip()
         print(f"[detect_separator] LLM response:\n{response}")
         
         import re
@@ -555,7 +556,7 @@ async def _validate_separator_with_llm(csv_path: str, config_path: str) -> str:
             openrouter_model=getattr(config, "SEARCHER_MODEL", "openai/gpt-oss-120b"),
         ).resolve()
         response = await validator_llm.ainvoke(prompt)
-        return response.content
+        return message_text(response.content)
 
     except Exception as exc:
         return f"Error running separator validation: {repr(exc)}"

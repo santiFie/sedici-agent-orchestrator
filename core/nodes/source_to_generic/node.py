@@ -41,6 +41,7 @@ from core.errors.intent import CONTINUE, Intent
 from core.errors.profiles import get_profile, resolve_intent
 from core.errors.review import FunctionOption, HumanReview, OptionHandler
 from core.utils.hitl import CodeBlock, HitlOption, HitlRequest, TableBlock
+from core.utils.llm_content import message_text
 from core.utils.prompt_loader import load_agent_prompt
 from core.nodes.crosswalk_base.models import CrosswalkColumnMapping
 from core.errors.report import build_error, report
@@ -172,7 +173,7 @@ async def _phase2b_react_regex(
         sub_messages.append(response)
 
         if not response.tool_calls:
-            candidate = response.content.strip().strip("`'\" \n")
+            candidate = message_text(response.content).strip().strip("`'\" \n")
             print(f"[Fase 2b] LLM propuso regex final: {candidate!r} — evaluando contra muestras...")
             try:
                 compiled = re.compile(candidate)

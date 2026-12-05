@@ -33,6 +33,7 @@ from core.errors.report import build_error, report
 from core.state import State
 from core.utils.config import config
 from core.utils.heuristic_detectors import triar_registros
+from core.utils.llm_content import message_text
 from core.utils.text_fixers import aplicar_correctores_programaticos
 from langsmith import traceable
 
@@ -449,8 +450,9 @@ class CurationOrchestrator:
         """Extrae el último mensaje de texto de la respuesta del agente."""
         mensajes = resultado.get("messages", [])
         for msg in reversed(mensajes):
-            if hasattr(msg, "content") and isinstance(msg.content, str):
-                return msg.content
+            # `content` es un str (Groq) o una lista de bloques (NVIDIA, OpenRouter)
+            if hasattr(msg, "content") and isinstance(msg.content, (str, list)):
+                return message_text(msg.content)
         return ""
 
     @staticmethod
