@@ -87,13 +87,19 @@ class NodeProfile:
 
 _INGEST, _CROSSWALK_DEDUP, _EXPORT = "Ingest", "CrosswalkDedup", "Export"
 
-# Deadlines por intento (F3 del plan async). Son mayores que el `poll_timeout`
-# del cliente más un margen para login, subida y descarga: normalmente vence
-# antes el polling, que da un error con más información. El `TimeoutPolicy`
-# corta los casos que el cliente no cubre (un request colgado en el límite del
-# timeout de lectura, una suma de esperas).
+# Deadlines por intento (F3 del plan async). El de crosswalk es mayor que el `poll_timeout`
+# del cliente más un margen para login, subida y descarga: normalmente vence antes el
+# polling, que da un error con más información. El `TimeoutPolicy` corta los casos que el
+# cliente no cubre (un request colgado en el límite del timeout de lectura, una suma de
+# esperas). El crosswalk tarda ~1,8 ms por fila (con 10.000 filas, unos 18 s).
 _CROSSWALK_TIMEOUT = TimeoutPolicy(run_timeout=420)  # poll_timeout por defecto: 300 s
-_DEDUP_TIMEOUT = TimeoutPolicy(run_timeout=480)      # poll_timeout del deduplicador: 360 s
+
+# Deduplicate no tiene un tope de tiempo total: compara todos contra todos y con un export grande
+# de SEDICI dura de minutos a horas. Lo que se vigila es que **avance**: el cliente late
+# (`get_runtime().heartbeat`) cada vez que cambia el `progress` del job, y si pasan 30 minutos
+# sin latidos LangGraph cancela el nodo. Es la red de seguridad: el cliente falla antes, con su
+# propio `stall_timeout` (120 s como mínimo) y un error con el `job_id`.
+_DEDUP_TIMEOUT = TimeoutPolicy(idle_timeout=1800, refresh_on="heartbeat")
 
 # DSpace (F4, opción A): el cliente es síncrono y corre en un hilo con
 # `asyncio.to_thread`. Al vencer el deadline el nodo termina, pero el hilo sigue

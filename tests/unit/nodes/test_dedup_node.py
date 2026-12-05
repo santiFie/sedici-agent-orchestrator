@@ -3,7 +3,7 @@ Tests unitarios para el nodo Deduplicate (core/nodes/dedup_node.py).
 """
 
 import os
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 import pytest
 import httpx
 
@@ -45,6 +45,7 @@ class TestDeduplicateNode:
                 csv_file1_path=str(sedici_csv),
                 csv_file2_path=str(source_csv),
                 source_name="mi_fuente",
+                on_progress=ANY,
             )
             assert os.path.isfile(dedup_output)
             with open(dedup_output, "rb") as fh:

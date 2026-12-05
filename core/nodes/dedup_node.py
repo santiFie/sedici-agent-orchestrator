@@ -8,6 +8,12 @@ Errores (H4): la excepción del servicio se propaga sin capturar. La `RetryPolic
 del perfil reintenta las transitorias y el `error_handler` la traduce a un
 `ErrorContract` con `classify_deduplicate` (camino 2 de D9). El nodo solo reporta
 la falla de dominio que conoce: no poder escribir el resultado.
+
+Tiempo: la deduplicación compara todos contra todos y puede durar horas con un export grande de
+SEDICI. El nodo no tiene un tope de tiempo total: el cliente espera mientras el `progress` del job
+avance y el nodo le pasa su heartbeat, que mantiene vivo el `idle_timeout` de LangGraph (ver el
+perfil de `Deduplicate`). Si el job deja de avanzar, el cliente falla con `timed_out` y se clasifica
+como `DEDUP_JOB_TIMEOUT`.
 """
 
 from __future__ import annotations
@@ -15,9 +21,10 @@ from __future__ import annotations
 import asyncio
 import csv
 import logging
-from typing import Any
+from typing import Any, Callable
 
 import pandas as pd
+from langgraph.runtime import get_runtime
 from langsmith import traceable
 
 from core.clients.deduplicator_client import DeduplicatorClient
@@ -52,6 +59,7 @@ async def deduplicate(state: dict) -> dict[str, Any]:
             csv_file1_path=state["generic_sedici_csv_path"],
             csv_file2_path=state["generic_source_csv_path"],
             source_name=source_name,
+            on_progress=_heartbeat(),
         )
     finally:
         await client.aclose()
@@ -70,8 +78,22 @@ async def deduplicate(state: dict) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Helper interno
+# Helpers internos
 # ---------------------------------------------------------------------------
+
+def _heartbeat() -> Callable[[float], None]:
+    """
+    Callback de progreso que late en el `idle_timeout` del nodo.
+
+    Fuera de un grafo (llamada directa al nodo, `run_pipeline_until_step`) no hay runtime y el
+    callback no hace nada.
+    """
+    try:
+        beat = get_runtime().heartbeat
+    except Exception:  # noqa: BLE001 - sin contexto de ejecución de LangGraph
+        return lambda _progress: None
+    return lambda _progress: beat()
+
 
 def _log_csv_columns(csv_path: str, label: str) -> None:
     """Registra en el log las columnas del CSV para diagnóstico."""

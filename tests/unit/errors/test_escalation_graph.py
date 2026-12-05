@@ -56,6 +56,21 @@ def _decision(confidence: str) -> RecoveryDecision:
     )
 
 
+class _Ticks:
+    """Un job que avanza: llama a `on_progress` `ticks` veces, una cada `interval` s, y puede colgarse al final."""
+
+    def __init__(self, ticks: int, interval: float, then_hang: bool = False) -> None:
+        self.ticks, self.interval, self.then_hang = ticks, interval, then_hang
+
+    async def run(self, on_progress: Any) -> bytes:
+        for tick in range(self.ticks):
+            await asyncio.sleep(self.interval)
+            on_progress(float(tick))
+        if self.then_hang:
+            await asyncio.sleep(3600)
+        return _DEDUP_CSV
+
+
 class _Service:
     """Deduplicador doble: cada llamada consume el siguiente resultado (excepción o bytes)."""
 
@@ -63,11 +78,13 @@ class _Service:
         self.outcomes = list(outcomes)
         self.calls = 0
 
-    async def detect_duplicates(self, **_: Any) -> bytes:
+    async def detect_duplicates(self, on_progress: Any = None, **_: Any) -> bytes:
         self.calls += 1
         outcome = self.outcomes.pop(0) if self.outcomes else _DEDUP_CSV
         if outcome is _HANG:
             await asyncio.sleep(3600)
+        if isinstance(outcome, _Ticks):
+            return await outcome.run(on_progress)
         if isinstance(outcome, BaseException):
             raise outcome
         return outcome
@@ -238,6 +255,46 @@ async def test_node_timeout_goes_to_review_without_resubmitting(pipeline, monkey
 
     assert run.service.calls == 2
     assert values["pipeline_status"] == "completed"
+
+
+def _use_idle_timeout(monkeypatch, seconds: float) -> None:
+    """`idle_timeout` corto para Deduplicate, con el mismo `refresh_on="heartbeat"` del perfil real."""
+    profile = profiles_module.get_profile("Deduplicate")
+    assert profile.timeout.refresh_on == "heartbeat"
+    monkeypatch.setitem(
+        profiles_module._PROFILES, "Deduplicate",
+        dataclasses.replace(profile, timeout=TimeoutPolicy(idle_timeout=seconds, refresh_on="heartbeat")),
+    )
+
+
+@pytest.mark.asyncio
+async def test_job_that_keeps_heartbeating_outlives_the_idle_timeout(pipeline, monkeypatch):
+    """
+    Deduplicate real: el job dura más que el `idle_timeout` (1,0 s contra 0,3 s) pero late en cada
+    cambio de `progress`, así que el nodo no se corta. Sin tope de tiempo total.
+    """
+    _use_idle_timeout(monkeypatch, 0.3)
+    run = await pipeline([_Ticks(ticks=10, interval=0.1)])
+
+    values = await run(run.state)
+
+    assert run.service.calls == 1
+    assert values["node_errors"] == {}
+    assert values["pipeline_status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_job_that_stops_heartbeating_is_cut_by_the_idle_timeout(pipeline, monkeypatch):
+    """Late 3 veces y se cuelga: a los 0,3 s sin latidos vence el `idle_timeout` y queda `DEDUP_JOB_TIMEOUT`."""
+    _use_idle_timeout(monkeypatch, 0.3)
+    run = await pipeline([_Ticks(ticks=3, interval=0.1, then_hang=True)])
+
+    payload = _interrupt(await run(run.state))
+
+    assert run.service.calls == 1                      # el timeout no se reintenta (reenviaría el job)
+    assert payload["node"] == "ErrorReview[Deduplicate]"
+    assert run.paused_subgraph_values()["node_errors"]["Deduplicate"].code == "DEDUP_JOB_TIMEOUT"
+    run.llm.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

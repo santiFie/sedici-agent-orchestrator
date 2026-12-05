@@ -31,7 +31,8 @@ class TestDeduplicatorClientInitialization:
     def test_default_configuration_values(self):
         client = DeduplicatorClient()
         assert client.poll_interval == 2.0
-        assert client.poll_timeout == 360.0
+        assert client.poll_timeout is None      # sin tope absoluto: se espera mientras el job avance
+        assert client.stall_timeout is None     # se calcula con los tamaños de los CSV
         assert client._authenticated is False
         assert isinstance(client._session, httpx.AsyncClient)
 
