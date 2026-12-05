@@ -11,7 +11,9 @@ Verifica:
   - el `TimeoutPolicy` del nodo en el grafo compilado: el error sale clasificado y sin
     reintento automático (una sola conexión);
   - el timeout por defecto de `DSpaceClient` y los nodos de DSpace sobre un DSpace colgado;
-  - el reintento de los enrichers: espera lo que pide `Retry-After` y no repite un 401.
+  - el reintento de los enrichers: espera lo que pide `Retry-After` y no repite un 401;
+  - el timeout por falta de progreso del deduplicador: un job que deja de avanzar falla con
+    `timed_out` y se pide su cancelación; uno que avanza no se corta aunque dure más que el umbral.
 """
 
 from __future__ import annotations
@@ -305,3 +307,111 @@ async def test_enricher_does_not_retry_permanent_errors():
     assert result == {}
     assert server.requests == 1
     assert elapsed < 1.0
+
+
+# ---------------------------------------------------------------------------
+# Deduplicador: timeout por falta de progreso (servidor de jobs con guion)
+# ---------------------------------------------------------------------------
+
+class _JobServer:
+    """
+    Backend del deduplicador de mentira: login, alta del job, `progress` según un guion y `PATCH`
+    de cancelación. El guion es una lista de valores de `progress`; al agotarse repite el último
+    (un job que se cuelga) o termina en `FINISHED` si `finish` es True.
+    """
+
+    def __init__(self, progress_script: list[float], finish: bool = False) -> None:
+        self.progress_script = list(progress_script)
+        self.finish = finish
+        self.polls = 0
+        self.cancel_requests = 0
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def _reply(self, status: int, body: Any) -> None:
+                payload = json.dumps(body).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_POST(self) -> None:  # noqa: N802
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                if self.path.startswith("/api/auth/login"):
+                    self._reply(200, {"access": "token"})
+                else:
+                    self._reply(200, {"id": 1, "csv1_length": 10_000, "csv2_length": 10})
+
+            def do_GET(self) -> None:  # noqa: N802
+                outer.polls += 1
+                index = outer.polls - 1
+                if index < len(outer.progress_script):
+                    self._reply(200, {"status": "IN_PROGRESS", "progress": outer.progress_script[index]})
+                elif outer.finish:
+                    self._reply(200, {"status": "FINISHED", "progress": 100})
+                else:
+                    self._reply(200, {"status": "IN_PROGRESS", "progress": outer.progress_script[-1]})
+
+            def do_PATCH(self) -> None:  # noqa: N802
+                outer.cancel_requests += 1
+                self._reply(200, "Deduplication was successfully cancelled")
+
+            def log_message(self, *_: Any) -> None:
+                pass
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+def _csv_files(tmp_path) -> tuple[str, str]:
+    first, second = tmp_path / "a.csv", tmp_path / "b.csv"
+    first.write_text("id,title\n1,A\n")
+    second.write_text("id,title\n2,B\n")
+    return str(first), str(second)
+
+
+@pytest.mark.asyncio
+async def test_dedup_job_that_stops_advancing_fails_and_is_cancelled(tmp_path):
+    """El job llega al 20 % y se cuelga: falla a los `stall_timeout`, con el job_id, y se pide cancelarlo."""
+    from core.clients.deduplicator_client import DeduplicatorApiError, DeduplicatorClient
+
+    server = _JobServer([5.0, 10.0, 20.0])
+    seen: list[float] = []
+    try:
+        started = time.monotonic()
+        async with DeduplicatorClient(base_url=server.url, poll_interval=0.05, stall_timeout=0.4) as client:
+            with patch_credentials(), pytest.raises(DeduplicatorApiError) as info:
+                await client.detect_duplicates(*_csv_files(tmp_path), "fuente", on_progress=seen.append)
+        elapsed = time.monotonic() - started
+    finally:
+        server.close()
+
+    assert info.value.timed_out is True and info.value.job_id == 1
+    assert "20.00%" in str(info.value)
+    assert seen == [0.0, 5.0, 10.0, 20.0]       # un latido por cambio de progreso, ninguno después de colgarse
+    assert 0.4 <= elapsed < 3
+    assert server.cancel_requests == 1
+
+
+@pytest.mark.asyncio
+async def test_dedup_job_that_keeps_advancing_is_not_cut_off_by_the_stall_timeout(tmp_path):
+    """El job dura 1,5 s contra un `stall_timeout` de 0,4 s, pero avanza en cada consulta: termina bien."""
+    from core.clients.deduplicator_client import DeduplicatorClient
+
+    server = _JobServer([float(i) for i in range(1, 30)], finish=True)
+    try:
+        async with DeduplicatorClient(base_url=server.url, poll_interval=0.05, stall_timeout=0.4) as client:
+            with patch_credentials(), patch.object(client, "_download_results", return_value=b"id_document1\n"):
+                result = await client.detect_duplicates(*_csv_files(tmp_path), "fuente")
+    finally:
+        server.close()
+
+    assert result == b"id_document1\n"
+    assert server.polls >= 30
+    assert server.cancel_requests == 0
