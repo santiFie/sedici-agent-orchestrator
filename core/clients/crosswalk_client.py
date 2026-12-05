@@ -25,7 +25,7 @@ import json
 import logging
 from typing import Optional
 
-from core.clients.base_client import JwtRestClient, JwtRestClientError
+from core.clients.base_client import JwtRestClient, JwtRestClientError, read_file_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -104,15 +104,17 @@ class CrosswalkClient(JwtRestClient):
         """
         url = self._url("/api/tool/crosswalk/")
 
-        with open(csv_path, "rb") as csv_file, open(config_path, "rb") as config_file:
-            files = {
-                "csv":    (csv_path.split("/")[-1],    csv_file,    "text/csv"),
-                "config": (config_path.split("/")[-1], config_file, "application/json"),
-            }
-            data = {"description": json.dumps(description)}
+        # Los archivos se leen en un hilo: httpx leería un file object dentro del event loop
+        csv_bytes = await asyncio.to_thread(read_file_bytes, csv_path)
+        config_bytes = await asyncio.to_thread(read_file_bytes, config_path)
+        files = {
+            "csv":    (csv_path.split("/")[-1],    csv_bytes,    "text/csv"),
+            "config": (config_path.split("/")[-1], config_bytes, "application/json"),
+        }
+        data = {"description": json.dumps(description)}
 
-            logger.debug("[CrosswalkClient] POST %s", url)
-            response = await self._session.post(url, files=files, data=data)
+        logger.debug("[CrosswalkClient] POST %s", url)
+        response = await self._session.post(url, files=files, data=data)
 
         if not response.is_success:
             raise CrosswalkApiError(

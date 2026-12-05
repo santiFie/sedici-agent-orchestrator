@@ -16,6 +16,7 @@ event loop y su perfil puede llevar un `TimeoutPolicy` (F3 del plan async).
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from typing import Any
@@ -67,7 +68,7 @@ class CrosswalkRunner:
             )
         finally:
             await client.aclose()
-        self._write_output(result_bytes, csv_output_path)
+        await asyncio.to_thread(self._write_output, result_bytes, csv_output_path)
         return f"Éxito: Mapeo realizado correctamente. Archivo guardado en '{csv_output_path}'"
 
     @staticmethod

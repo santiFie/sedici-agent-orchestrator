@@ -18,7 +18,7 @@ import json
 import logging
 from typing import Optional
 
-from core.clients.base_client import JwtRestClient, JwtRestClientError
+from core.clients.base_client import JwtRestClient, JwtRestClientError, read_file_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -107,16 +107,18 @@ class DeduplicatorClient(JwtRestClient):
         """Sube los dos CSVs al endpoint POST /api/tool/deduplicator/."""
         url = self._url("/api/tool/deduplicator/")
 
-        with open(csv1_path, "rb") as f1, open(csv2_path, "rb") as f2:
-            files = {
-                "csv_file1": (csv1_path.split("/")[-1], f1, "text/csv"),
-                "csv_file2": (csv2_path.split("/")[-1], f2, "text/csv"),
-            }
-            data = {
-                "description": json.dumps(f"Deduplicación {source_name}"),
-                "multithread": "true" if multithread else "false",
-            }
-            response = await self._session.post(url, files=files, data=data)
+        # Los archivos se leen en un hilo: httpx leería un file object dentro del event loop
+        csv1_bytes = await asyncio.to_thread(read_file_bytes, csv1_path)
+        csv2_bytes = await asyncio.to_thread(read_file_bytes, csv2_path)
+        files = {
+            "csv_file1": (csv1_path.split("/")[-1], csv1_bytes, "text/csv"),
+            "csv_file2": (csv2_path.split("/")[-1], csv2_bytes, "text/csv"),
+        }
+        data = {
+            "description": json.dumps(f"Deduplicación {source_name}"),
+            "multithread": "true" if multithread else "false",
+        }
+        response = await self._session.post(url, files=files, data=data)
 
         if not response.is_success:
             raise DeduplicatorApiError(

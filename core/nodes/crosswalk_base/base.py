@@ -4,9 +4,12 @@ Clase base abstracta con el patrón Template Method para generadores de crosswal
 Los pasos que hacen I/O (LLM, servicio de crosswalk, Crossref) son async:
 `generate_config`, `draft_config`, `finalize_config`, `execute_llm_mapping` y
 los hooks `get_existing_config`, `resolve_separator_settings` y `post_validate`.
-Los pasos locales y deterministas siguen siendo síncronos.
+Los pasos locales siguen siendo síncronos, pero los que tocan archivos
+(`prepare_context`, `map_deterministic`, `build_prompt`, `save_config_file`) se
+llaman con `asyncio.to_thread` para no bloquear el event loop.
 """
 
+import asyncio
 from abc import ABC, abstractmethod
 import logging
 from typing import Any, Callable, Optional
@@ -75,7 +78,7 @@ class BaseCrosswalkGenerator(ABC):
             return existing
 
         # 2. Preparar el contexto de ejecución
-        context = self.prepare_context(state)
+        context = await asyncio.to_thread(self.prepare_context, state)
 
         draft = await self.draft_config(context)
         return await self.finalize_config(draft, context)
@@ -88,7 +91,7 @@ class BaseCrosswalkGenerator(ABC):
         {"det_mappings", "mappings", "remaining_cols", "settings"}.
         """
         # 3. Mapeo determinista (Nivel 1)
-        det_mappings, remaining_cols = self.map_deterministic(context)
+        det_mappings, remaining_cols = await asyncio.to_thread(self.map_deterministic, context)
 
         # 4. Mapeo con LLM (Nivel 2) si hay columnas remanentes
         llm_mappings: list[dict[str, Any]] = []
@@ -124,7 +127,7 @@ class BaseCrosswalkGenerator(ABC):
 
         # 8. Guardado en disco
         output_path = context["output_config_path"]
-        config_path = self.save_config_file(draft["mappings"], settings, output_path)
+        config_path = await asyncio.to_thread(self.save_config_file, draft["mappings"], settings, output_path)
 
         # 9. Validación funcional post-guardado (Hook)
         val_result = await self.post_validate(config_path, context)
@@ -136,7 +139,7 @@ class BaseCrosswalkGenerator(ABC):
             )
             retry_mappings = self.validate_mappings(retry_raw, context)
             all_mappings = self.merge_mappings(det_mappings, retry_mappings, context)
-            config_path = self.save_config_file(all_mappings, settings, output_path)
+            config_path = await asyncio.to_thread(self.save_config_file, all_mappings, settings, output_path)
             val_result = await self.post_validate(config_path, context)
             attempts = 2
 
@@ -196,7 +199,7 @@ class BaseCrosswalkGenerator(ABC):
         """
         Bucle de ejecución ReAct estándar para mapeo asistido por LLM.
         """
-        prompt = self.build_prompt(context, remaining_columns, feedback=feedback)
+        prompt = await asyncio.to_thread(self.build_prompt, context, remaining_columns, feedback=feedback)
         extra_tools = self.get_extra_tools(context)
 
         mappings_draft: list[dict[str, Any]] = []

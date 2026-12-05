@@ -30,6 +30,7 @@ Una finalización (`termination`) de cualquier nodo corta el subgrafo hacia END,
 donde el gate de la fase la lee (H4).
 """
 
+import asyncio
 import shutil
 
 from langgraph.graph import END, START, StateGraph
@@ -84,7 +85,7 @@ def route_post_recovery_attempt(state: State) -> str:
 async def bypass_source_crosswalk(state: State) -> dict:
     """Nodo puente: Si el CSV ya está en formato genérico, simplemente lo copia."""
     source_path = state.get("curated_csv_path") or state["source_csv_path"]
-    shutil.copy(source_path, state["generic_source_csv_path"])
+    await asyncio.to_thread(shutil.copy, source_path, state["generic_source_csv_path"])
     return {}
 
 

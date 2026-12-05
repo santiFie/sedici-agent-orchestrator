@@ -7,9 +7,11 @@ Implementa la Solución B (Mapeo en 2 Niveles):
   - Nivel 3: Guardrail determinista que valida contra la lista blanca oficial de DSpace/SEDICI.
 """
 
+import asyncio
 import csv
 import logging
 import os
+from dataclasses import dataclass
 from typing import Any, Optional
 
 from langsmith import traceable
@@ -31,6 +33,14 @@ from core.nodes.target_crosswalk_agent.helpers import (
 
 logger = logging.getLogger(__name__)
 
+
+@dataclass
+class _RepairRequest:
+    """Resultado de `_inspect_existing_config` cuando el config del usuario hay que repararlo con el LLM."""
+
+    kwargs: dict[str, Any]
+
+
 # Alias para mantener retrocompatibilidad total con posibles imports externos
 TargetColumnMapping = CrosswalkColumnMapping
 
@@ -48,6 +58,14 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
         self.last_omitted_columns: list[str] = []
 
     async def get_existing_config(self, state: dict[str, Any]) -> Optional[dict[str, Any]]:
+        # La inspección lee archivos (config, CSV, catálogo): corre en un hilo. La reparación es async (LLM)
+        outcome = await asyncio.to_thread(self._inspect_existing_config, state)
+        if isinstance(outcome, _RepairRequest):
+            return await self._repair_user_config(**outcome.kwargs)
+        return outcome
+
+    def _inspect_existing_config(self, state: dict[str, Any]) -> "Optional[dict[str, Any]] | _RepairRequest":
+        """Parte síncrona de `get_existing_config`: devuelve el config reutilizable, None o un pedido de reparación."""
         existing_target_config = state.get("sedici_target_crosswalk_config")
         if not existing_target_config:
             return None
@@ -93,13 +111,13 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
             f"[GenerateSediciTargetConfig] Incompatibilidad en config del usuario: {compat_result.get('message')}. "
             "Activando agente LLM para autorreparación..."
         )
-        return await self._repair_user_config(
+        return _RepairRequest(dict(
             state=state,
             user_config_path=existing_target_config,
             compat_result=compat_result,
             reconciled_columns=reconciled_columns,
             catalog=catalog,
-        )
+        ))
 
     async def _repair_user_config(
         self,
@@ -122,7 +140,8 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
 
         available_columns = [c for c in reconciled_columns if c not in mapped_lefts]
 
-        repair_prompt = format_repair_prompt(
+        repair_prompt = await asyncio.to_thread(
+            format_repair_prompt,
             catalog=catalog,
             incompatible_mappings=compat_result.get("incompatible_mappings", []),
             invalid_target_fields=compat_result.get("invalid_target_fields", []),
@@ -174,7 +193,7 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
         }
 
         output_path = os.path.join(workspace_dir, f"config_{source_name}_to_sedici.json")
-        saved_config = self.save_config_file(all_mappings, settings, output_path)
+        saved_config = await asyncio.to_thread(self.save_config_file, all_mappings, settings, output_path)
         print(f"[GenerateSediciTargetConfig] Configuración reparada guardada exitosamente en '{saved_config}'")
 
         return {"sedici_target_crosswalk_config": saved_config}
@@ -276,7 +295,7 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
         context: dict[str, Any],
     ) -> dict[str, Any]:
         source_cfg = context.get("source_crosswalk_config")
-        _, source_opts = read_crosswalk_config(source_cfg)
+        _, source_opts = await asyncio.to_thread(read_crosswalk_config, source_cfg)
         return {
             "original_separator": source_opts.get("original_separator", "||"),
             "replace_separator": source_opts.get("replace_separator", "||"),

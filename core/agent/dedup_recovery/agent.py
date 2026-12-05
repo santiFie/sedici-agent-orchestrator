@@ -102,9 +102,10 @@ async def invoke_recovery_agent(
     """
     Invoca al LLM para analizar el error e inferir la decisión de recuperación.
     """
-    context = extract_error_context(error_msg, csv_path)
+    # Lee el CSV (muestras del error) y el archivo del prompt: va en un hilo
+    context = await asyncio.to_thread(extract_error_context, error_msg, csv_path)
     episodes_text = format_episodes_for_prompt(episodes)
-    system_prompt = build_recovery_system_prompt(episodes_text)
+    system_prompt = await asyncio.to_thread(build_recovery_system_prompt, episodes_text)
 
     user_content = (
         f"Se produjo un fallo en el Deduplicador para la fuente '{source_name}':\n"

@@ -21,6 +21,7 @@ se aplicaría a una pregunta que no vio o se descartaría (H3). Por eso el
 borrador queda en el estado (`source_crosswalk_draft`) antes de preguntar.
 """
 
+import asyncio
 import csv as _csv_mod
 import json
 import logging
@@ -163,7 +164,7 @@ async def _phase2b_react_regex(
         return "\n".join(lines)
 
     sub_llm = llm.bind_tools([test_regex_on_samples])
-    react_prompt = load_agent_prompt("regex_react_agent", column=column)
+    react_prompt = await asyncio.to_thread(load_agent_prompt, "regex_react_agent", column=column)
     sub_messages: list = [SystemMessage(content=react_prompt)]
 
     for _ in range(5):
@@ -196,7 +197,8 @@ async def _phase2b_react_regex(
 
         for tc in response.tool_calls:
             if tc["name"] == "test_regex_on_samples":
-                res = test_regex_on_samples.invoke(tc["args"])
+                # La tool es sync y lee el CSV: `ainvoke` la corre en un hilo
+                res = await test_regex_on_samples.ainvoke(tc["args"])
             else:
                 res = f"Tool desconocida: {tc['name']}"
             sub_messages.append(ToolMessage(content=str(res), tool_call_id=tc["id"]))
@@ -304,7 +306,7 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
                 context["csv_path"] = aug_path
                 context["augmented_path"] = aug_path
                 state["source_csv_path"] = aug_path
-                context["head_rows"] = _read_csv_head(aug_path, n=5)
+                context["head_rows"] = await asyncio.to_thread(_read_csv_head, aug_path, n=5)
                 context["columns"] = list(context["head_rows"][0].keys()) if context["head_rows"] else []
                 context["csv_head_text"] = _format_csv_head_for_prompt(context["head_rows"])
                 print(f"[Fase 1] Pre-enriquecimiento exitoso con Crossref. Columnas añadidas: {added_cols}")
@@ -421,7 +423,7 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
 
             if detected_regex:
                 separator_info = {"type": "regex", "value": detected_regex}
-                if is_known_regex(detected_regex):
+                if await asyncio.to_thread(is_known_regex, detected_regex):
                     print(f"[Fase 2b] Regex aprobado (ya conocido): {detected_regex!r}")
                 else:
                     # Se usa como propuesta; SeparatorRegexReview pide la validación humana
@@ -502,7 +504,7 @@ async def generate_source_crosswalk_config(state: dict[str, Any]) -> dict[str, A
     if existing:
         return existing
 
-    context = generator.prepare_context(state)
+    context = await asyncio.to_thread(generator.prepare_context, state)
     draft = await generator.draft_config(context)
     if context.get("separator_review"):
         return {
@@ -670,7 +672,7 @@ async def finalize_source_crosswalk_config(state: dict[str, Any]) -> dict[str, A
         )
 
     generator = SourceToGenericCrosswalkGenerator()
-    context = generator.restore_context(state, draft)
+    context = await asyncio.to_thread(generator.restore_context, state, draft)
     return {
         **(await _finalize_or_report(generator, draft, context, "FinalizeSourceCrosswalkConfig")),
         "source_crosswalk_draft": None,

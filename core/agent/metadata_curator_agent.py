@@ -19,6 +19,7 @@ Flujo del agente:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from typing import Annotated, Any, TypedDict
@@ -291,7 +292,7 @@ async def build_metadata_curator_agent():
         sospechosas en JSON), construye el prompt del sistema y llama al
         modelo con las herramientas disponibles.
         """
-        sys_msg = SystemMessage(content=load_agent_prompt("metadata_curator_agent"))
+        sys_msg = SystemMessage(content=await asyncio.to_thread(load_agent_prompt, "metadata_curator_agent"))
         prompt = [sys_msg] + state["messages"]
         response = await curator_model.ainvoke(prompt)
         return {"messages": [response]}

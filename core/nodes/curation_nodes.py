@@ -544,7 +544,7 @@ async def curate_metadata_node(state: State) -> dict[str, Any]:
             "Asegurate de que el PDFIngest se ejecutó antes o de que el path esté configurado."
         )
 
-    if not os.path.isfile(source_csv):
+    if not await asyncio.to_thread(os.path.isfile, source_csv):
         logger.error("[CurateMetadata] CSV fuente no encontrado: '%s'", source_csv)
         return report(build_error(
             "SOURCE_CSV_MISSING", "CurateMetadata", f"No existe el CSV a curar: '{source_csv}'.", path=source_csv,
@@ -558,11 +558,11 @@ async def curate_metadata_node(state: State) -> dict[str, Any]:
         source_csv, config.CURATION_ANOMALY_THRESHOLD,
     )
 
-    registros = CsvHandler.read(source_csv)
+    registros = await asyncio.to_thread(CsvHandler.read, source_csv)
 
     if not registros:
         logger.warning("[CurateMetadata] CSV vacío. Escribiendo sin cambios a '%s'.", output_csv)
-        CsvHandler.write([], output_csv)
+        await asyncio.to_thread(CsvHandler.write, [], output_csv)
         return {
             "curated_csv_path": output_csv,
             "pending_to_review_csv_path": None,
@@ -574,10 +574,10 @@ async def curate_metadata_node(state: State) -> dict[str, Any]:
     orchestrator = CurationOrchestrator(threshold=config.CURATION_ANOMALY_THRESHOLD)
     result = await orchestrator.run(registros)
 
-    CsvHandler.write(result.curadas, output_csv)
+    await asyncio.to_thread(CsvHandler.write, result.curadas, output_csv)
 
     if result.pendientes:
-        CsvHandler.write(result.pendientes, pending_csv)
+        await asyncio.to_thread(CsvHandler.write, result.pendientes, pending_csv)
         logger.warning(
             "[CurateMetadata] %d ítem(s) pendientes de revisión → '%s'. "
             "Requieren revisión manual antes de continuar.",

@@ -171,7 +171,7 @@ async def pdf_ingest_node(state: State) -> dict[str, Any]:
 
     if not pdf_paths:
         logger.warning("[PDFIngest] No se encontraron PDFs. Se devuelve CSV vacío.")
-        _write_empty_csv(output_csv_path)
+        await asyncio.to_thread(_write_empty_csv, output_csv_path)
         return {"source_csv_path": output_csv_path}
 
     # ── 3. Extraer metadatos de cada PDF, con concurrencia acotada ───────────
@@ -194,7 +194,7 @@ async def pdf_ingest_node(state: State) -> dict[str, Any]:
     all_metadata = [record for record, _ in outcomes if record is not None]
     failures = [failure for _, failure in outcomes if failure is not None]
 
-    quarantine_path = _write_quarantine_csv(failures, workspace_dir) if failures else None
+    quarantine_path = await asyncio.to_thread(_write_quarantine_csv, failures, workspace_dir) if failures else None
 
     if not all_metadata:
         message = f"No se pudo extraer ninguno de los {len(pdf_paths)} PDFs del lote."
@@ -205,7 +205,7 @@ async def pdf_ingest_node(state: State) -> dict[str, Any]:
             quarantine_path=quarantine_path, sample=failures[:MAX_SAMPLE_ROWS],
         ))
 
-    _write_metadata_csv(all_metadata, output_csv_path)
+    await asyncio.to_thread(_write_metadata_csv, all_metadata, output_csv_path)
 
     logger.info(
         "[PDFIngest] Completado. %d PDFs procesados, %d en cuarentena. CSV: '%s'",

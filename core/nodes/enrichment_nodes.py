@@ -290,7 +290,7 @@ async def enrich_metadata_node(state: State) -> dict[str, Any]:
     """
     generic_path = state.get("generic_source_csv_path")
 
-    if not generic_path or not os.path.isfile(generic_path):
+    if not generic_path or not await asyncio.to_thread(os.path.isfile, generic_path):
         logger.error(
             "[EnrichMetadata] CSV genérico de origen no encontrado: '%s'", generic_path
         )
@@ -304,7 +304,7 @@ async def enrich_metadata_node(state: State) -> dict[str, Any]:
     chain = _build_default_chain(providers, provider_health)
     df_enricher = DataFrameEnricher()
 
-    df = pd.read_csv(generic_path, dtype=str).fillna("")
+    df = await asyncio.to_thread(_read_generic_csv, generic_path)
     total = len(df)
     max_concurrency = config.ENRICHMENT_MAX_CONCURRENCY
     logger.info(
@@ -335,7 +335,7 @@ async def enrich_metadata_node(state: State) -> dict[str, Any]:
         if enriched_fields:
             df = df_enricher.apply(df, idx, enriched_fields)
 
-    df.to_csv(generic_path, index=False)
+    await asyncio.to_thread(df.to_csv, generic_path, index=False)
 
     logger.info(
         "[EnrichMetadata] Completado. Crossref: %d, DOI Negotiation: %d, "
@@ -346,6 +346,11 @@ async def enrich_metadata_node(state: State) -> dict[str, Any]:
     )
 
     return {"enrichment_stats": stats}
+
+
+def _read_generic_csv(path: str) -> pd.DataFrame:
+    """Lee el CSV genérico como texto, con vacíos en lugar de NaN (síncrono: se corre en un hilo)."""
+    return pd.read_csv(path, dtype=str).fillna("")
 
 
 async def _enrich_row(

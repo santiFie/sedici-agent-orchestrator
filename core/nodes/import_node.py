@@ -98,7 +98,7 @@ async def dry_run_import(state: dict) -> dict[str, Any]:
       - 50X o sin conexión → fatal `DSPACE_UNAVAILABLE` (decisión D6).
       - Proceso FAILED, timeout u otro rechazo → fatal `DRY_RUN_FAILED`.
     """
-    cfg = _build_import_config(state, validate_only=True)
+    cfg = await asyncio.to_thread(_build_import_config, state, validate_only=True)
 
     try:
         run = await asyncio.to_thread(_connect_and_run, cfg)
@@ -129,7 +129,7 @@ async def dry_run_import(state: dict) -> dict[str, Any]:
     approval = ImportApproval(
         collection=cfg.collection,
         process_id=run.process_id,
-        item_count=_count_saf_items(cfg.saf_dir),
+        item_count=await asyncio.to_thread(_count_saf_items, cfg.saf_dir),
         saf_path=cfg.saf_dir,
         log_summary=sanitize_detail(run.detail or ""),
     )
@@ -247,10 +247,11 @@ async def import_to_dspace(state: dict) -> dict[str, Any]:
       - Sin respuesta confiable (50X o corte al lanzar, sin processId, timeout del
         polling o del nodo) → fatal `IMPORT_OUTCOME_UNKNOWN`: DSpace pudo haber importado ítems.
     """
-    cfg = _build_import_config(state, validate_only=False)
+    cfg = await asyncio.to_thread(_build_import_config, state, validate_only=False)
 
     try:
-        client = await asyncio.to_thread(connect_dspace, read_dspace_credentials())
+        # `read_dspace_credentials` lee el .env: va dentro del hilo
+        client = await asyncio.to_thread(lambda: connect_dspace(read_dspace_credentials()))
     except (PermissionError, requests.RequestException) as exc:
         if classify_dspace_error(exc) is None:
             raise
@@ -278,7 +279,7 @@ async def import_to_dspace(state: dict) -> dict[str, Any]:
             collection=cfg.collection, detail=str(exc),
         )
 
-    _save_mapfile(run.mapfile, cfg.mapfile_path)
+    await asyncio.to_thread(_save_mapfile, run.mapfile, cfg.mapfile_path)
 
     if run.status == "FAILED":
         return _fatal(

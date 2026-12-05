@@ -12,6 +12,7 @@ la falla de dominio que conoce: no poder escribir el resultado.
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import logging
 from typing import Any
@@ -42,8 +43,8 @@ async def deduplicate(state: dict) -> dict[str, Any]:
         "[Deduplicate] Iniciando deduplicación para '%s'...", source_name
     )
 
-    _log_csv_columns(state["generic_sedici_csv_path"], "SEDICI")
-    _log_csv_columns(state["generic_source_csv_path"], "origen")
+    await asyncio.to_thread(_log_csv_columns, state["generic_sedici_csv_path"], "SEDICI")
+    await asyncio.to_thread(_log_csv_columns, state["generic_source_csv_path"], "origen")
 
     client = DeduplicatorClient()
     try:
@@ -57,7 +58,7 @@ async def deduplicate(state: dict) -> dict[str, Any]:
 
     output_path = state["dedup_output_csv_path"]
     try:
-        result = _save_csv(csv_bytes, output_path)
+        result = await asyncio.to_thread(_save_csv, csv_bytes, output_path)
     except OSError as exc:
         logger.error("[Deduplicate] No se pudo escribir el resultado: %s", exc)
         return report(build_error(

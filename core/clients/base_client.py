@@ -30,6 +30,12 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_BASE_URL = "http://localhost:8000"
 
+
+def read_file_bytes(path: str) -> bytes:
+    """Lee un archivo completo (síncrono: se llama con `asyncio.to_thread`)."""
+    with open(path, "rb") as fh:
+        return fh.read()
+
 # Timeout por request: la conexión falla rápido; la lectura y la escritura
 # (subida de CSVs) tienen margen. El tiempo total del job lo acota `poll_timeout`.
 DEFAULT_HTTP_TIMEOUT = httpx.Timeout(60.0, connect=5.0)

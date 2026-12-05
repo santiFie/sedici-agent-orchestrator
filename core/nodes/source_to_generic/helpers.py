@@ -13,6 +13,7 @@ Este módulo agrupa las funciones de soporte utilizadas por el nodo
   - [Legado] Validación del separador con LLM secundario (deprecado).
 """
 
+import asyncio
 import io
 import os
 import re
@@ -150,25 +151,15 @@ async def _create_validation_sample(
     """
     import csv as _csv_mod
 
-    head = _read_csv_head(csv_path, n=n)
-    if not head:
+    # Lectura del CSV y escritura de la muestra temporal: en un hilo
+    sample_path = await asyncio.to_thread(_write_validation_sample, csv_path, n)
+    if sample_path is None:
         return []
-
-    columns = list(head[0].keys())
-
-    # Escribir la muestra en un CSV temporal para enviarlo a la API
-    tf_in = tempfile.NamedTemporaryFile(
-        mode="w", suffix=".csv", delete=False, encoding="utf-8"
-    )
-    writer = _csv_mod.DictWriter(tf_in, fieldnames=columns)
-    writer.writeheader()
-    writer.writerows(head)
-    tf_in.close()
 
     try:
         async with CrosswalkClient() as client:
             result_bytes = await client.run_crosswalk(
-                csv_path=tf_in.name,
+                csv_path=sample_path,
                 config_path=config_path,
                 description={"source": "validation_sample", "rows": n},
             )
@@ -182,10 +173,37 @@ async def _create_validation_sample(
         print(f"[_create_validation_sample] Error inesperado: {repr(exc)}")
         return []
     finally:
-        try:
-            os.unlink(tf_in.name)
-        except OSError:
-            pass
+        await asyncio.to_thread(_remove_quietly, sample_path)
+
+
+def _write_validation_sample(csv_path: str, n: int) -> Optional[str]:
+    """
+    Escribe las primeras `n` filas de `csv_path` en un CSV temporal y devuelve su ruta.
+
+    Devuelve None si el CSV no tiene filas. Es síncrona: se llama con `asyncio.to_thread`.
+    """
+    import csv as _csv_mod
+
+    head = _read_csv_head(csv_path, n=n)
+    if not head:
+        return None
+
+    tf_in = tempfile.NamedTemporaryFile(
+        mode="w", suffix=".csv", delete=False, encoding="utf-8"
+    )
+    writer = _csv_mod.DictWriter(tf_in, fieldnames=list(head[0].keys()))
+    writer.writeheader()
+    writer.writerows(head)
+    tf_in.close()
+    return tf_in.name
+
+
+def _remove_quietly(path: str) -> None:
+    """Borra un archivo temporal; ignora el error si ya no existe."""
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -300,7 +318,8 @@ async def detect_separator(values: list[str], llm: Optional[BaseChatModel] = Non
             option_counter += 1
             
     # 2. Recolectar opciones de Regex
-    for compiled, kind, canonical in get_all_regex_strategies():
+    # Lee la base de regex aprobados (un JSON en disco): en un hilo
+    for compiled, kind, canonical in await asyncio.to_thread(get_all_regex_strategies):
         tokens = [t.strip() for t in compiled.split(sample) if t.strip()]
         if len(tokens) > 1:
             options[option_counter] = {"type": kind, "value": canonical, "tokens": tokens}
@@ -315,7 +334,7 @@ async def detect_separator(values: list[str], llm: Optional[BaseChatModel] = Non
         return {"type": options[1]["type"], "value": options[1]["value"]}
 
     # 3. Supervisión con el LLM (Multiple Choice con Few-Shot y Chain-of-Thought)
-    prompt = load_agent_prompt('separator_selector', sample=sample)
+    prompt = await asyncio.to_thread(load_agent_prompt, 'separator_selector', sample=sample)
     for opt_num, opt_data in options.items():
         prompt += f"OPCION {opt_num}: {opt_data['tokens']}\n"
         
@@ -565,8 +584,6 @@ async def enrich_source_with_crossref_doi(
     Returns:
         tuple (added_columns, output_csv_path, sample_values_by_field)
     """
-    import asyncio
-    import csv as _csv
     from core.clients.enrichers.crossref_enricher import CrossrefEnricher
 
     if isinstance(target_fields, str):
@@ -574,17 +591,7 @@ async def enrich_source_with_crossref_doi(
     else:
         fields = list(target_fields)
 
-    with open(csv_path, "r", encoding="utf-8") as f:
-        sample = f.read(4096)
-        f.seek(0)
-        try:
-            dialect = _csv.Sniffer().sniff(sample)
-            delimiter = dialect.delimiter
-        except _csv.Error:
-            delimiter = ","
-        reader = _csv.DictReader(f, delimiter=delimiter)
-        fieldnames = list(reader.fieldnames or [])
-        rows = list(reader)
+    delimiter, fieldnames, rows = await asyncio.to_thread(_load_csv_rows, csv_path)
 
     # Identificar la columna de DOI de forma case-insensitive
     matched_col = None
@@ -648,13 +655,38 @@ async def enrich_source_with_crossref_doi(
         base_dir = os.path.dirname(csv_path) or "."
         output_path = os.path.join(base_dir, f"augmented_{os.path.basename(csv_path)}")
 
+    await asyncio.to_thread(_write_csv_rows, output_path, fieldnames, rows, delimiter)
+
+    return added_columns, output_path, sample_values_by_field
+
+
+def _load_csv_rows(csv_path: str) -> tuple[str, list[str], list[dict[str, str]]]:
+    """Lee un CSV detectando el delimitador: `(delimitador, cabeceras, filas)`. Síncrona: se corre en un hilo."""
+    import csv as _csv
+
+    with open(csv_path, "r", encoding="utf-8") as f:
+        sample = f.read(4096)
+        f.seek(0)
+        try:
+            dialect = _csv.Sniffer().sniff(sample)
+            delimiter = dialect.delimiter
+        except _csv.Error:
+            delimiter = ","
+        reader = _csv.DictReader(f, delimiter=delimiter)
+        fieldnames = list(reader.fieldnames or [])
+        rows = list(reader)
+    return delimiter, fieldnames, rows
+
+
+def _write_csv_rows(output_path: str, fieldnames: list[str], rows: list[dict[str, str]], delimiter: str) -> None:
+    """Escribe las filas en `output_path`, creando el directorio. Síncrona: se corre en un hilo."""
+    import csv as _csv
+
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     with open(output_path, "w", encoding="utf-8", newline="") as f:
         writer = _csv.DictWriter(f, fieldnames=fieldnames, delimiter=delimiter)
         writer.writeheader()
         writer.writerows(rows)
-
-    return added_columns, output_path, sample_values_by_field
 
 
 # ---------------------------------------------------------------------------
@@ -866,11 +898,11 @@ async def get_existing_config(state: dict[str, Any]) -> Optional[dict[str, Any]]
     base_dir = os.path.dirname(csv_path) or "."
     config_output_path = os.path.join(base_dir, f"crosswalk_config_{source_name}.json")
 
-    if not os.path.isfile(config_output_path):
+    if not await asyncio.to_thread(os.path.isfile, config_output_path):
         return None
 
-    # 1. Validación de Drift contra el esquema del CSV
-    report = validate_config_against_csv(csv_path, config_output_path)
+    # 1. Validación de Drift contra el esquema del CSV (lee ambos archivos)
+    report = await asyncio.to_thread(validate_config_against_csv, csv_path, config_output_path)
 
     if report.missing_columns or not report.is_valid:
         logger.warning(
