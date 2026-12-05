@@ -294,13 +294,14 @@ class TestCurationDesdeCsvSintetico:
         os.unlink(csv_path)
 
     def test_csv_fuente_invalido_retorna_error(self):
-        """Si source_csv_path apunta a un archivo inexistente, debe retornar error."""
+        """Si source_csv_path apunta a un archivo inexistente, el nodo reporta `SOURCE_CSV_MISSING` (fatal, H4)."""
         state = {
             "workspace_dir": "/tmp",
             "source_csv_path": "/tmp/archivo_inexistente_12345.csv",
         }
         resultado = asyncio.run(curate_metadata_node(state))
-        assert "error" in resultado.get("curation_stats", {})
+        assert resultado["termination"]["kind"] == "fatal"
+        assert resultado["termination"]["code"] == "SOURCE_CSV_MISSING"
 
     def test_sin_source_csv_path_lanza_value_error(self):
         """Si source_csv_path no está en el estado, debe lanzar ValueError."""
@@ -463,7 +464,7 @@ class TestCuracionDesdeExtraccion:
         workspace_dir = tempfile.mkdtemp(prefix="test_extraccion_curacion_")
         state = {
             "workspace_dir": workspace_dir,
-            "minio_bucket": "importacion",
+            "minio_bucket": "importacion-jaio",
             "minio_prefix": "",
             "node_errors": {},
         }

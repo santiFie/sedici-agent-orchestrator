@@ -39,6 +39,7 @@ def recovery_workspace(tmp_path: Path):
         "title": ["Prueba de Recuperacion Reactiva"],
         "date": ["1999, June"],
         "author": ["Romero, A."],
+        "type": ["Articulo"],  # el sanitizer segrega (y vacía el lote) si falta `type`
     }
     pd.DataFrame(source_data).to_csv(generic_source, index=False)
     pd.DataFrame(source_data).to_csv(source_csv, index=False)
@@ -48,6 +49,7 @@ def recovery_workspace(tmp_path: Path):
         "title": ["Prueba en SEDICI"],
         "date": ["1999"],
         "author": ["Romero, A."],
+        "type": ["Articulo"],
     }
     pd.DataFrame(sedici_data).to_csv(generic_sedici, index=False)
 
