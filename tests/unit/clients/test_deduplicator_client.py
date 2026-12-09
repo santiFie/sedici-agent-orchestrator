@@ -106,6 +106,29 @@ class TestDeduplicatorClientErrorHandling:
                 await client._submit_job(str(f1), str(f2), "test_source", multithread=False)
 
     @pytest.mark.asyncio
+    async def test_long_source_name_is_truncated_to_the_backend_limit(self, tmp_path: Path):
+        """`description` > 255 caracteres daba `400`: se recorta antes de enviar."""
+        import json
+
+        client = DeduplicatorClient(base_url="http://localhost:8000")
+        f1 = tmp_path / "f1.csv"
+        f2 = tmp_path / "f2.csv"
+        f1.write_text("a,b\n1,2")
+        f2.write_text("a,b\n1,2")
+
+        mock_resp = MagicMock(spec=httpx.Response)
+        mock_resp.is_success = True
+        mock_resp.json.return_value = {"id": 7}
+
+        with patch.object(client, "_ensure_authenticated"), \
+             patch.object(client._session, "post", return_value=mock_resp) as post:
+            await client._submit_job(str(f1), str(f2), "x" * 400, multithread=False)
+
+        description = json.loads(post.call_args.kwargs["data"]["description"])
+        assert len(description) == 255
+        assert description.startswith("Deduplicación x")
+
+    @pytest.mark.asyncio
     async def test_non_200_response_on_submit_raises_deduplicator_api_error(self, tmp_path: Path):
         client = DeduplicatorClient(base_url="http://localhost:8000")
         f1 = tmp_path / "f1.csv"

@@ -152,3 +152,78 @@ class TestMetadataReconciliationNode:
         assert "id" not in df_res.columns
         assert "title" in df_res.columns
         assert df_res.iloc[0]["title"] == "Paper B"
+
+
+class TestReconciliationWithSanitizerRowKey:
+    """
+    Sanitizer → Deduplicador (simulado) → reconciliación con la clave de fila.
+
+    Caso DOAJ: el config mapea `doi`→`id` y hay ítems sin DOI. Antes el
+    sanitizer escribía `item_N` en la columna `doi` de la fuente y las
+    correcciones de fecha de esos ítems quedaban con `row_id = "nan"`.
+    """
+
+    def test_items_without_doi_keep_empty_doi_and_get_their_corrections(self, tmp_path):
+        from core.nodes.sanitizer_node import pre_dedup_sanitizer
+
+        config = tmp_path / "doaj.json"
+        config.write_text(json.dumps([[
+            {"left": "doi", "replace": "id"}, {"left": "Title", "replace": "title"},
+            {"left": "Authors", "replace": "author"}, {"left": "Year", "replace": "date"},
+            {"left": "Kind", "replace": "type"},
+        ], {}]))
+        source = tmp_path / "source.csv"
+        pd.DataFrame({
+            "doi": ["10.1/a", "", "00123"],
+            "Title": ["Con DOI", "Sin DOI", "DOI con ceros"],
+            "Authors": ["Perez", "Gomez", "Diaz"],
+            "Year": ["2021-May", "2021-May", "2020"],
+            "Kind": ["Articulo", "Articulo", "Articulo"],
+        }).to_csv(source, index=False)
+        generic = tmp_path / "generic_source.csv"
+        pd.DataFrame({
+            "id": ["10.1/a", "", "00123"], "title": ["Con DOI", "Sin DOI", "DOI con ceros"],
+            "author": ["Perez", "Gomez", "Diaz"], "date": ["2021-May", "2021-May", "2020"],
+            "type": ["Articulo"] * 3,
+        }).to_csv(generic, index=False)
+
+        state = {
+            "workspace_dir": str(tmp_path),
+            "source_csv_path": str(source),
+            "generic_source_csv_path": str(generic),
+            "source_crosswalk_config": str(config),
+            "applied_corrections": [],
+        }
+        state.update(pre_dedup_sanitizer(state))
+
+        # El Deduplicador marca como duplicado al ítem con DOI "00123"
+        dedup = tmp_path / "dedup.csv"
+        dedup.write_text("id_document1,id_document2,similarity\nsedici_1,00123,99.0\n")
+        state.update({
+            "dedup_output_csv_path": str(dedup),
+            "reconciled_csv_path": str(tmp_path / "reconciled.csv"),
+            "umbral_seguro": 10,
+        })
+        assert metadata_reconciliation(state) == {}
+
+        df_res = pd.read_csv(state["reconciled_csv_path"], dtype=str, keep_default_na=False)
+        assert list(df_res["Title"]) == ["Con DOI", "Sin DOI"]
+        assert list(df_res["doi"]) == ["10.1/a", ""], "la clave sintética nunca llega a la columna doi"
+        assert list(df_res["Year"]) == ["2021-05", "2021-05"], "la corrección llega también al ítem sin DOI"
+        assert "dedup_row_id" not in df_res.columns
+
+    def test_falls_back_to_source_when_sanitized_file_is_missing(self, tmp_path):
+        """El setup pone una ruta por defecto: si el sanitizer no la escribió, se usa la fuente."""
+        source = tmp_path / "source.csv"
+        source.write_text("id,title\na,Uno\nb,Dos\n")
+        dedup = tmp_path / "dedup.csv"
+        dedup.write_text("id_document1,id_document2,similarity\nsedici_1,a,99.0\n")
+        state = {
+            "source_csv_path": str(source),
+            "sanitized_source_csv_path": str(tmp_path / "no_existe.csv"),
+            "dedup_output_csv_path": str(dedup),
+            "reconciled_csv_path": str(tmp_path / "reconciled.csv"),
+            "umbral_seguro": 10,
+        }
+        assert metadata_reconciliation(state) == {}
+        assert list(pd.read_csv(state["reconciled_csv_path"])["id"]) == ["b"]

@@ -48,15 +48,20 @@ class MetadataReconciler:
                           considera que el ítem NO es un duplicado.
         generic_to_source: Mapeo de nombre de campo genérico al nombre de
                            columna original en el CSV fuente.
+        id_column:        Columna de clave de fila que agregó el `PreDedupSanitizer`
+                          (`dedup_row_id_column`). Si está en el DataFrame, es el
+                          identificador: coincide con el `id` que recibió el Deduplicador.
     """
 
     def __init__(
         self,
         umbral_seguro: int = 10,
         generic_to_source: Optional[dict[str, str]] = None,
+        id_column: Optional[str] = None,
     ) -> None:
         self._umbral = umbral_seguro
         self._generic_to_source = generic_to_source or {}
+        self._id_column = id_column
 
     # ------------------------------------------------------------------
     # API pública
@@ -199,12 +204,17 @@ class MetadataReconciler:
         Identifica la columna que actúa como identificador en el DataFrame.
 
         Estrategia:
+          0. Columna de clave de fila del sanitizer (`id_column`), si está.
           1. Columna mapeada al campo genérico 'id' según el crosswalk config.
           2. Fallback heurístico: candidatos comunes por nombre.
 
         Returns:
             Nombre de la columna ID o None si no se encuentra.
         """
+        # 0. Clave de fila del PreDedupSanitizer
+        if self._id_column and self._id_column in df.columns:
+            return self._id_column
+
         # 1. Columna explícita desde el crosswalk config
         id_from_mapping = self._generic_to_source.get("id")
         if id_from_mapping:
@@ -345,6 +355,17 @@ def _resolve_source_id_column(
     return reconciler._resolve_id_column(df_source)
 
 
+def _metadata_source_path(state: dict) -> str:
+    """
+    CSV con los metadatos a reconciliar: la fuente saneada del `PreDedupSanitizer`
+    (sin cuarentena y con la clave de fila) si existe; si no, el curado o la fuente.
+    """
+    sanitized = state.get("sanitized_source_csv_path")
+    if sanitized and os.path.isfile(sanitized):
+        return sanitized
+    return state.get("curated_csv_path") or state["source_csv_path"]
+
+
 # ---------------------------------------------------------------------------
 # Nodo del grafo
 # ---------------------------------------------------------------------------
@@ -364,11 +385,13 @@ def metadata_reconciliation(state: dict) -> dict[str, Any]:
     reconciler = MetadataReconciler(
         umbral_seguro=umbral_seguro,
         generic_to_source=generic_to_source,
+        id_column=state.get("dedup_row_id_column"),
     )
 
-    df_dedup  = pd.read_csv(state["dedup_output_csv_path"])
-    source_path = state.get("curated_csv_path") or state["source_csv_path"]
-    df_source = pd.read_csv(source_path)
+    df_dedup  = pd.read_csv(state["dedup_output_csv_path"], dtype=str)
+    source_path = _metadata_source_path(state)
+    # dtype=str: una clave como "00123" no se convierte en 123 y sigue coincidiendo con la del Deduplicador
+    df_source = pd.read_csv(source_path, dtype=str)
 
     df_reconciled = reconciler.reconcile(df_dedup, df_source)
 
@@ -376,7 +399,7 @@ def metadata_reconciliation(state: dict) -> dict[str, Any]:
     generic_csv_path = state.get("generic_source_csv_path")
     if state.get("enrichment_enabled", False) and generic_csv_path and os.path.isfile(generic_csv_path):
         try:
-            df_generic = pd.read_csv(generic_csv_path)
+            df_generic = pd.read_csv(generic_csv_path, dtype=str)
             df_reconciled = reconciler.propagate_enrichment(df_reconciled, df_generic)
         except Exception as exc:
             logger.warning(
@@ -397,14 +420,14 @@ def metadata_reconciliation(state: dict) -> dict[str, Any]:
                     mask = df_reconciled[id_col_rec].astype(str) == row_id
                     df_reconciled.loc[mask, target_col] = cleaned
 
-    # Eliminación de columna identificadora sintética temporal antes de exportar a SEDICI
-    synthetic_id_col = state.get("synthetic_id_column")
-    if synthetic_id_col and synthetic_id_col in df_reconciled.columns:
-        df_reconciled = df_reconciled.drop(columns=[synthetic_id_col])
-        logger.info(
-            "[MetadataReconciliation] Columna sintética temporal '%s' eliminada antes de exportar.",
-            synthetic_id_col,
-        )
+    # Eliminación de las columnas identificadoras temporales antes de exportar a SEDICI:
+    # la de la ingesta (`synthetic_id_column`) y la clave de fila del sanitizer (`dedup_row_id_column`)
+    for temp_col in (state.get("synthetic_id_column"), state.get("dedup_row_id_column")):
+        if temp_col and temp_col in df_reconciled.columns:
+            df_reconciled = df_reconciled.drop(columns=[temp_col])
+            logger.info(
+                "[MetadataReconciliation] Columna temporal '%s' eliminada antes de exportar.", temp_col,
+            )
 
     output_dir = os.path.dirname(state["reconciled_csv_path"])
     if output_dir:

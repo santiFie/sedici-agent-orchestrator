@@ -1,8 +1,11 @@
 """
 Nodo Deduplicate — Paso 3 del pipeline.
 
-Envía los dos CSVs en formato genérico al Deduplicador para detectar
-posibles duplicados entre los ítems a importar y los ítems en SEDICI.
+Envía al Deduplicador las dos copias que preparó el `PreDedupSanitizer`
+(`dedup_sedici_csv_path` como `csv_file1` y `dedup_source_csv_path` como
+`csv_file2`) para detectar posibles duplicados entre los ítems a importar y los
+ítems en SEDICI. Si no hay copias (el nodo se llamó sin el sanitizer), envía los
+CSV genéricos.
 
 Errores (H4): la excepción del servicio se propaga sin capturar. La `RetryPolicy`
 del perfil reintenta las transitorias y el `error_handler` la traduce a un
@@ -21,7 +24,8 @@ from __future__ import annotations
 import asyncio
 import csv
 import logging
-from typing import Any, Callable
+import os
+from typing import Any, Callable, Mapping
 
 import pandas as pd
 from langgraph.runtime import get_runtime
@@ -50,14 +54,16 @@ async def deduplicate(state: dict) -> dict[str, Any]:
         "[Deduplicate] Iniciando deduplicación para '%s'...", source_name
     )
 
-    await asyncio.to_thread(_log_csv_columns, state["generic_sedici_csv_path"], "SEDICI")
-    await asyncio.to_thread(_log_csv_columns, state["generic_source_csv_path"], "origen")
+    sedici_csv = dedup_input_path(state, "csv_file1")
+    source_csv = dedup_input_path(state, "csv_file2")
+    await asyncio.to_thread(_log_csv_columns, sedici_csv, "SEDICI")
+    await asyncio.to_thread(_log_csv_columns, source_csv, "origen")
 
     client = DeduplicatorClient()
     try:
         csv_bytes = await client.detect_duplicates(
-            csv_file1_path=state["generic_sedici_csv_path"],
-            csv_file2_path=state["generic_source_csv_path"],
+            csv_file1_path=sedici_csv,
+            csv_file2_path=source_csv,
             source_name=source_name,
             on_progress=_heartbeat(),
         )
@@ -80,6 +86,26 @@ async def deduplicate(state: dict) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Helpers internos
 # ---------------------------------------------------------------------------
+
+# Archivo del pedido → (copia del sanitizer, CSV genérico)
+_INPUT_KEYS = {
+    "csv_file1": ("dedup_sedici_csv_path", "generic_sedici_csv_path"),
+    "csv_file2": ("dedup_source_csv_path", "generic_source_csv_path"),
+}
+
+
+def dedup_input_path(state: Mapping[str, Any], target: str) -> str:
+    """
+    CSV que se envía al Deduplicador como `target` (`csv_file1` o `csv_file2`):
+    la copia que preparó el `PreDedupSanitizer` si existe; si no (nodo llamado
+    sin el sanitizer), el genérico.
+    """
+    copy_key, generic_key = _INPUT_KEYS[target]
+    copy_path = state.get(copy_key)
+    if copy_path and os.path.isfile(copy_path):
+        return copy_path
+    return state[generic_key]
+
 
 def _heartbeat() -> Callable[[float], None]:
     """

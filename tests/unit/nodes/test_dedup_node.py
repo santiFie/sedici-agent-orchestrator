@@ -51,6 +51,32 @@ class TestDeduplicateNode:
             with open(dedup_output, "rb") as fh:
                 assert fh.read() == expected_bytes
 
+    @pytest.mark.asyncio
+    async def test_deduplicate_sends_the_sanitizer_copies(self, tmp_path):
+        """Si el PreDedupSanitizer dejó copias para el Deduplicador, se envían esas y no los genéricos."""
+        paths = {}
+        for name in ("generic_sedici", "generic_source", "dedup_sedici", "dedup_source"):
+            paths[name] = tmp_path / f"{name}.csv"
+            paths[name].write_text("id,title,author,date,type\n1,t,a,2020,x\n")
+        state = {
+            "source_name": "mi_fuente",
+            "generic_sedici_csv_path": str(paths["generic_sedici"]),
+            "generic_source_csv_path": str(paths["generic_source"]),
+            "dedup_sedici_csv_path": str(paths["dedup_sedici"]),
+            "dedup_source_csv_path": str(paths["dedup_source"]),
+            "dedup_output_csv_path": str(tmp_path / "dedup.csv"),
+        }
+        with patch("core.nodes.dedup_node.DeduplicatorClient") as mock_client_cls:
+            mock_client = AsyncMock()
+            mock_client.detect_duplicates.return_value = b"id_document1,id_document2,similarity\n"
+            mock_client_cls.return_value = mock_client
+            await deduplicate(state)
+
+        kwargs = mock_client.detect_duplicates.call_args.kwargs
+        assert (kwargs["csv_file1_path"], kwargs["csv_file2_path"]) == (
+            str(paths["dedup_sedici"]), str(paths["dedup_source"]),
+        )
+
     def test_log_csv_columns_handles_unreadable_file(self, tmp_path):
         """No debe lanzar excepción si un CSV no se puede leer para loguear columnas."""
         non_existent = str(tmp_path / "no_existe.csv")

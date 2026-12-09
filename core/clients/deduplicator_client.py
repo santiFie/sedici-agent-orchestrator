@@ -57,6 +57,15 @@ _STATUS_CANCELLED = "CANCELLED"
 _LOG_EVERY_S = 60.0
 
 
+# `max_length` de `description` en el backend: un valor más largo da `400` (`parse_description`)
+DESCRIPTION_MAX_LENGTH = 255
+
+
+def _description(source_name: str) -> str:
+    """Descripción del job, recortada al largo que acepta el backend (un `source_name` largo daba `400`)."""
+    return f"Deduplicación {source_name}"[:DESCRIPTION_MAX_LENGTH]
+
+
 class DeduplicatorApiError(JwtRestClientError):
     """Excepción lanzada ante errores con la API de deduplicación."""
     pass
@@ -198,7 +207,7 @@ class DeduplicatorClient(JwtRestClient):
             "csv_file2": (csv2_path.split("/")[-1], csv2_bytes, "text/csv"),
         }
         data = {
-            "description": json.dumps(f"Deduplicación {source_name}"),
+            "description": json.dumps(_description(source_name)),
             "multithread": "true" if multithread else "false",
         }
         response = await self._session.post(url, files=files, data=data)
