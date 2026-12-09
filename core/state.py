@@ -114,6 +114,12 @@ class State(TypedDict):
     generic_source_csv_path: NotRequired[str]       # CSV del repositorio origen en formato genérico
     generic_sedici_csv_path: NotRequired[str]       # CSV de SEDICI en formato genérico
 
+    # --- Paso 3a: PreDedupSanitizer ---
+    sanitized_source_csv_path: NotRequired[str]     # Copia de la fuente sin cuarentena y con la clave de fila: la reconcilia MetadataReconciliation
+    dedup_row_id_column: NotRequired[Optional[str]] # Columna de clave de fila de la fuente saneada (se borra antes de exportar)
+    dedup_source_csv_path: NotRequired[str]         # Copia de la fuente que se envía al Deduplicador (csv_file2); nunca se importa
+    dedup_sedici_csv_path: NotRequired[str]         # Copia de SEDICI que se envía al Deduplicador (csv_file1), con placeholders
+
     # --- Paso 3: Deduplicación ---
     dedup_output_csv_path: NotRequired[str]         # CSV de resultado del deduplicador
     applied_corrections: NotRequired[list[dict]]    # Registro de correcciones y normalizaciones aplicadas
