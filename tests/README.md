@@ -17,9 +17,8 @@ graph TD
         U2[nodes: Nodos LangGraph con Mocks]
         U3[tools: Motores Crosswalk y CSV locales]
         U4[utils: Heurísticas, Text Fixers, Validaciones]
-        U5[agent: Recuperación Reactiva y Transacciones]
+        U5[agent: Agente Curador de Metadatos]
         U6[enrichers: Mocks de APIs de Enriquecimiento]
-        U7[memory: Memoria Episódica CBR y Embeddings]
     end
 
     subgraph Capa 2: Pruebas de Integración
@@ -34,7 +33,7 @@ graph TD
         E[tests/evals/]
         E1[datasets: Golden Datasets Declarativos]
         E2[agents: Curator, Source to Generic, Target Crosswalk]
-        E3[regression: Detección de Drift y Recuperación LLM]
+        E3[regression: Detección de Drift]
         E4[metrics: Jueces LLM y Evaluadores de Contrato]
     end
 
@@ -68,9 +67,8 @@ tests/
 │   ├── nodes/README.md                       ← Aislamiento de nodos LangGraph con mocks
 │   ├── tools/README.md                       ← Motores locales Crosswalk y CsvHandler
 │   ├── utils/README.md                       ← Text fixers, heurísticas y validación temprana
-│   ├── agent/README.md                       ← Agente de recuperación reactiva y transacciones
-│   ├── enrichers/README.md                   ← Clientes de enriquecimiento (Crossref, OpenAlex, OpenLib)
-│   └── memory/README.md                      ← Memoria episódica (CBR) y búsqueda vectorial
+│   ├── agent/README.md                       ← Agente curador de metadatos
+│   └── enrichers/README.md                   ← Clientes de enriquecimiento (Crossref, OpenAlex, OpenLib)
 ├── integration/                              ← Tests de integración con servicios y herramientas reales
 │   ├── README.md                             ← Topología de integración y requisitos Docker
 │   ├── subgraphs/README.md                   ← Integración de subgrafos (Ingest, CrosswalkDedup, Export)
@@ -81,7 +79,7 @@ tests/
 │   ├── README.md                             ← Marco de evaluación, heurísticas y gestión de costos
 │   ├── datasets/README.md                    ← Golden Datasets declarativos y casos estructurados
 │   ├── agents/README.md                      ← Suites duales (Curator, Source-to-Generic, Target-Crosswalk)
-│   ├── regression/README.md                  ← Detección de schema drift y memoria LLM
+│   ├── regression/README.md                  ← Detección de schema drift
 │   └── metrics/README.md                     ← Evaluadores de contrato y jueces LLM
 ├── fixtures/README.md                        ← Mocks compartidos, sintéticos y conftest.py
 ├── data/README.md                            ← Datasets estáticos de prueba categorizados por subgrafo
@@ -117,7 +115,7 @@ pytest tests/integration/ -v
 pytest tests/integration/subgraphs/test_export_subgraph.py -v
 
 # 5. Ejecutar evaluaciones LLM con salida por consola
-pytest tests/evals/regression/test_dedup_recovery_llm_eval.py -s -v
+pytest tests/evals/agents/curator/test_curator_decisions.py -s -v
 
 # 6. Ejecutar toda la suite excluyendo llamadas a LLM real
 pytest tests/ -m "not eval and not llm_eval" -v

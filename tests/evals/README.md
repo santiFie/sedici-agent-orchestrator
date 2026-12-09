@@ -8,7 +8,7 @@
 
 El directorio `tests/evals/` alberga el marco de evaluación empírica, semántica y cuantitativa para los componentes agénticos y modelos de lenguaje (LLMs) utilizados en el pipeline de importación masiva.
 
-A diferencia del software convencional con salidas deterministas, los agentes basados en LLM (`MetadataCuratorAgent`, `SourceToGenericCrosswalkAgent`, `TargetCrosswalkAgent`, `DedupRecoveryAgent`) son probabilísticos. Este marco garantiza que:
+A diferencia del software convencional con salidas deterministas, los agentes basados en LLM (`MetadataCuratorAgent`, `SourceToGenericCrosswalkAgent`, `TargetCrosswalkAgent`) son probabilísticos. Este marco garantiza que:
 1. **Modelos Reales sin Mocks:** Las capacidades de razonamiento, extracción, autorreparación y mapeo se midan directamente sobre los modelos configurados (Llama-3, DeepSeek, etc.) y no sobre mocks artificiales.
 2. **Observabilidad en LangSmith:** Cada corrida queda instrumentada con trazas completas de ejecución, inspección de variables de entrada, salidas de referencia, herramientas invocadas, latencias y consumo de tokens.
 3. **Control de Regresión y Schema Drift:** Se detecten caídas en el rendimiento provocadas por cambios en los prompts del sistema o modificaciones en las versiones de los modelos de los proveedores.
@@ -30,7 +30,7 @@ flowchart TD
 ```
 
 - **[datasets/](datasets/README.md):** Conjuntos de datos declarativos estandarizados (`id_caso`, `inputs`, `reference_outputs`, `tags`), casos de sobrecorrección (*over-correction*), casos frontera y anomalías reales de extracción.
-- **[agents/](agents/README.md):** Suites de evaluación sobre agentes individuales (`curator/`, `source_to_generic/`, `target_crosswalk/`, `dedup_recovery/`) implementando la arquitectura dual.
+- **[agents/](agents/README.md):** Suites de evaluación sobre agentes individuales (`curator/`, `source_to_generic/`, `target_crosswalk/`) implementando la arquitectura dual.
 - **[metrics/](metrics/README.md):** Evaluadores deterministas, heurísticos y funciones evaluadoras para LangSmith (`(run, example) -> dict`) que califican la conformidad con los contratos de cada agente.
 
 ---
@@ -110,7 +110,6 @@ pytest tests/evals/ -m eval -v
 
 # 2. Ejecutar suite de un agente particular
 pytest tests/evals/agents/curator/ -v
-pytest tests/evals/agents/dedup_recovery/ -v
 ```
 
 ### Comandos de LangSmith Nativo (`aevaluate`):
@@ -119,7 +118,6 @@ pytest tests/evals/agents/dedup_recovery/ -v
 .venv/bin/python tests/evals/agents/curator/evaluate_curator_decisions.py
 .venv/bin/python tests/evals/agents/source_to_generic/evaluate_source_mapping.py
 .venv/bin/python tests/evals/agents/target_crosswalk/evaluate_target_crosswalk_mapping.py
-.venv/bin/python tests/evals/agents/dedup_recovery/evaluate_dedup_recovery.py
 ```
 
 ---
@@ -131,4 +129,3 @@ pytest tests/evals/agents/dedup_recovery/ -v
 | **Curador (Over-correction & Decisions)** | Llama-3-70B | ~2 - 3 min | ~$0.10 | Al modificar prompts o lógica OCR |
 | **Crosswalk Fuente a Genérico** | Llama-3.1-8B / 70B | ~1 - 2 min | ~$0.05 | Al actualizar mapeos o herramientas DOI |
 | **Crosswalk Genérico a Destino** | Llama-3-70B | ~1 - 2 min | ~$0.05 | Al agregar esquemas o lógica de reparación |
-| **Recuperación Reactiva (CBR + LLM)** | Llama-3.3-70B / 8B | ~45 seg | ~$0.03 | Al modificar prompts o estrategias de error |

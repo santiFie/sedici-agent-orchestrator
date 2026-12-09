@@ -32,7 +32,9 @@ Se prueban de forma exhaustiva los nodos de los 4 subgrafos del pipeline a trav�
 | `test_map_to_sedici_format_node.py` | `export_nodes.py` | Transformación del esquema genérico al esquema SEDICI | Validación de columnas destino y dialectos de salida |
 | `test_correction_node.py` | `export_nodes.py` | Correcciones finales de metadatos institucionales | Normalización de fechas, mapeo de tipologías y licencias Creative Commons |
 | `test_saf_node.py` | `export_nodes.py` | Empaquetado en estructura Simple Archive Format (SAF) | Generación de `dublin_core.xml`, `metadata_sedici.xml` y `contents` |
-| `test_sanitizer_node.py` | `sanitizer_nodes.py` | Limpieza de caracteres de control y secuencias inválidas | Eliminación de bytes nulos, secuencias de escape no permitidas |
+| `test_sanitizer_node.py` | `sanitizer_node.py` | `PreDedupSanitizer`: deja los CSV para el Deduplicador en un estado que el backend acepta, sin inventar metadatos | Ver la sección *PreDedupSanitizer* más abajo |
+| `test_dedup_input_rules.py` | `dedup_input_rules.py` | Réplica de la validación de `csv_to_list` del Deduplicador (`develop`) | Cada error E1–E7 del backend, con su fila y su campo |
+| `test_dedup_review.py` | `dedup_review.py` | Opciones y evidencia de `ErrorReview[Deduplicate]` | CSV manual validado (backend y mismos `id`), fila rechazada tal como se envió |
 | `test_target_crosswalk_agent.py` | `target_crosswalk_agent.py` | Agente generador de configuraciones de crosswalk hacia SEDICI | Inferencia mockeada del esquema destino y validación de reglas |
 | `test_termination_node.py` | `termination_node.py` | Cierre del pipeline (`FinalizePipeline`) y helpers de finalización | `pipeline_status` según la finalización, cierre como `unresolved` del error abierto, conservando su code (H4), y fase asignada a cada nodo |
 
@@ -41,6 +43,38 @@ Se prueban de forma exhaustiva los nodos de los 4 subgrafos del pipeline a trav�
 - `make_csv`: Helper para sintetizar archivos CSV en memoria/disco temporal (`tmp_path`).
 - `mock_crosswalk_client`: Mock preconfigurado que devuelve bytes CSV transformados.
 - `mock_deduplicator_client`: Mock que emula la respuesta del microservicio de deduplicación.
+
+---
+
+## 🧹 PreDedupSanitizer
+
+El sanitizer garantiza que los dos CSV que se envían al Deduplicador pasan su validación, sin inventar metadatos. Separa tres archivos:
+
+| Archivo | Para qué | Qué se le puede hacer |
+|:---|:---|:---|
+| Fuente saneada (`sanitized_source_csv_path`) | Metadatos que se reconcilian e importan | Solo correcciones verdaderas (fecha inequívoca, tipo inferido con evidencia), sin las filas en cuarentena y con la columna `dedup_row_id` |
+| Genérico (`generic_source_csv_path`) | Base del enriquecimiento | `id` = clave de fila y las mismas correcciones |
+| Copias para el Deduplicador (`dedup_source_csv_path`, `dedup_sedici_csv_path`) | Solo pasar la validación del backend | Proyección de columnas, sin separadores de línea, celdas truncadas y, solo en la de SEDICI, placeholders |
+
+`test_sanitizer_node.py` verifica en todos los casos estas invariantes:
+- las dos copias pasan `validate_file` (la réplica de `test_dedup_input_rules.py`);
+- el CSV de origen no cambia;
+- ninguna corrección tiene `row_id="nan"` ni el valor `"Desconocido"`, y la columna `doi` no se toca;
+- `pending_to_review.csv` conserva lo que ya tenía.
+
+Y estos resultados:
+
+| Caso | Resultado |
+|:---|:---|
+| Fecha `2021-May`, `June 1999`, `[1999]` | Se normaliza (`2021-05`, `1999-06`, `1999`) |
+| `Mar del Plata, 2010`, `1991 / 1993` | Queda intacta: el backend la acepta |
+| Fecha `-`, `s/f`, `n.d.` o vacía sin año en `citation` | Cuarentena (*Sin fecha*) |
+| Autor vacío, `de la` o `\|\|` | Cuarentena (*Sin autor válido*) |
+| Título vacío / tipo sin evidencia | Cuarentena (*Sin título* / *Sin tipo documental*) |
+| ID vacío o duplicado | Clave `item_N` en `dedup_row_id`; la columna de ID original no cambia |
+| Falta `title`, `author` o `date`, o todo el lote cae por el mismo motivo | `SANITIZER_SCHEMA_INCOMPLETE` (fatal) |
+| Fuente ilegible o con otra cantidad de filas | `SANITIZER_INPUT_UNREADABLE` / `SANITIZER_SOURCE_MISALIGNED` (fatal) |
+| Una copia sigue sin pasar la réplica | `SANITIZER_PREFLIGHT_FAILED` (fatal), antes de llamar al backend |
 
 ---
 

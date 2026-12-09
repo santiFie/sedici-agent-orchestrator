@@ -30,9 +30,8 @@ La suite unitaria abarca los siguientes dominios arquitectónicos:
   - **[nodes/](nodes/README.md):** Aislamiento de cada uno de los 13+ nodos LangGraph mediante inyección de mocks, validación de invariantes del paquete SAF (`test_saf_invariants.py`) y comportamiento de `test_target_crosswalk_agent.py`.
   - **[tools/](tools/README.md):** Motores locales de crosswalk y transformaciones CSV (`CsvHandler`, `Crosswalk`, deduplicador).
   - **[utils/](utils/README.md):** Text fixers deterministas, detectores heurísticos de anomalías OCR, validación temprana Fail-Fast de CSVs y contrato único de HITL.
-  - **[agent/](agent/README.md):** Agente reactivo de recuperación de errores, transacciones atómicas `CsvTransaction`, arnés de pruebas del curador (`test_metadata_curator_harness.py`) y evaluación de estrategias de curación sin LLM real.
+  - **[agent/](agent/README.md):** Helpers y parsing del agente curador de metadatos y su arnés con tools simuladas (`test_metadata_curator_harness.py`).
   - **[enrichers/](enrichers/README.md):** Clientes de consulta a APIs bibliográficas con payloads emulados (Crossref, OpenAlex, OpenLibrary).
-  - **[memory/](memory/README.md):** Almacenamiento y recuperación jerárquica de episodios de error (CBR - Case-Based Reasoning).
   - **[errors/](errors/README.md):** Contrato de error unificado (H4): catálogo de codes, escalamiento, `error_handler`, migración de los nodos y `ErrorReview`.
 
 ---

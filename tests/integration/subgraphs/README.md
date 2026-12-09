@@ -8,7 +8,7 @@
 
 El directorio `tests/integration/subgraphs/` contiene las pruebas de integración para los tres subgrafos modulares que componen la arquitectura de LangGraph en `core/subgraphs/`:
 1. **`IngestSubgraph` (`test_ingest_subgraph.py`):** Normalización de la fuente de entrada y bifurcación entre CSVs planos e ingesta de documentos PDF desde MinIO.
-2. **`CrosswalkDedupSubgraph` (`test_crosswalk_dedup_subgraph.py` y `test_crosswalk_dedup_error_recovery.py`):** Mapeo conceptual al esquema genérico, deduplicación contra el repositorio local, reconciliación de atributos y circuito reactivo de autorreparación ante anomalías.
+2. **`CrosswalkDedupSubgraph` (`test_crosswalk_dedup_subgraph.py`, `test_crosswalk_dedup_sanitizer_e2e.py` y `test_crosswalk_dedup_error_review.py`):** Mapeo conceptual al esquema genérico, saneamiento previo a la deduplicación, deduplicación contra el repositorio local, reconciliación de atributos y revisión humana (`ErrorReview[Deduplicate]`) de los errores que no se pueden resolver solos.
 3. **`ExportSubgraph` (`test_export_subgraph.py`):** Mapeo al esquema SEDICI, saneamiento institucional, empaquetado en Simple Archive Format (SAF) e importación en DSpace.
 
 Estas pruebas aseguran que la **topología de grafos compilada**, los **enrutadores condicionales** y los **efectos de estado** entre nodos funcionen de extremo a extremo dentro de cada subgrafo.
@@ -27,11 +27,30 @@ Estas pruebas aseguran que la **topología de grafos compilada**, los **enrutado
 - **Flujo Completo Rama CSV con Servicios Reales:** Invocación del agente LLM (`FallbackLLM`), generación de configuración JSON, llamada a la API REST de Crosswalk (`http://localhost:8000`), llamada al servicio asíncrono de Deduplicación y reconciliación de duplicados.
 - **Bypass de Crosswalk para PDFs:** Verificación de que la salida curada de PDFs salte la inferencia de crosswalk y se dirija directamente al esquema genérico.
 
-### 3. Circuito de Recuperación y Memoria Episódica (`test_crosswalk_dedup_error_recovery.py`)
-- **Enrutadores Post-Deduplicación:** Router de escalamiento de `Deduplicate` (agente con presupuesto → `ErrorReview[Deduplicate]`) y `route_post_recovery_attempt`.
-- **Autocorrección Reactiva:** Invocación del nodo `dedup_recovery_node`, consulta de memoria episódica, aplicación transaccional de estrategias de reparación sobre fechas/valores, y re-enrutamiento exitoso vía `route_post_recovery`.
+### 3. Sanitizer de punta a punta (`test_crosswalk_dedup_sanitizer_e2e.py`)
+Corre DOAJ por el subgrafo real (crosswalk, sanitizer, Deduplicador y reconciliación) contra el backend `develop`. El config de la fuente viene en el estado, así que no se llama al LLM. Verifica:
+- que las correcciones verdaderas (`2021-May` → `2021-05`) lleguen al CSV reconciliado, también en las filas sin DOI;
+- que no se inventen metadatos (`item_N` en `doi`, `"Desconocido"`) ni llegue la columna de clave de fila (`dedup_row_id`);
+- que las filas sin fecha se agreguen a `pending_to_review.csv` sin pisar lo que dejó la curación;
+- que el CSV de origen no cambie y que el flujo no pase por ninguna revisión humana.
 
-### 4. ExportSubgraph (`test_export_subgraph.py`)
+### 4. Abstenciones (HITL) de la deduplicación (`test_crosswalk_dedup_error_review.py`)
+Reemplaza a los tests del agente LLM de recuperación, que se eliminó. Cada error del Deduplicador termina donde corresponde:
+
+| Escenario | Code | Camino |
+|:---|:---|:---|
+| `400` de datos en `csv_file2` (copia de la fuente alterada después del sanitizer) | `DEDUP_DATA_REJECTED` | `ErrorReview` con archivo, fila y campo; un CSV manual inválido se vuelve a preguntar y uno válido resuelve |
+| Mismo `400`, el operador cancela | `DEDUP_DATA_REJECTED` | `human_abort`, sin reconciliación |
+| `400` en `csv_file1` (copia de SEDICI) | `DEDUP_DATA_REJECTED` | la evidencia apunta a `dedup_sedici.csv` y el CSV manual con `target=csv_file1` resuelve |
+| Job `CANCELLED` (`PATCH` real) | `DEDUP_JOB_FAILED` | `ErrorReview` con `retry_later`, que termina el flujo |
+| Credenciales inválidas | `DEDUP_AUTH_REJECTED` | fatal, sin revisión |
+
+El arnés compartido está en `crosswalk_dedup_harness.py`: compila el subgrafo real dentro de un padre con `FinalizePipeline` e `InMemorySaver` y reemplaza solo `GenerateSourceCrosswalkConfig`.
+
+> [!WARNING]
+> El backend puede perder un `PATCH` de cancelación por una carrera; el test de `CANCELLED` repite el escenario hasta 8 veces. Corre con `astream(subgraphs=True)`, como el servidor de LangGraph. Cubre también la mitigación de un bug de LangGraph que podía perder la pausa de la revisión (ver §10.4 del informe de errores del Deduplicador).
+
+### 5. ExportSubgraph (`test_export_subgraph.py`)
 - **Topología de Exportación:** 5 nodos en pipeline lineal (`GenerateSediciTargetConfig` → `MapToSediciFormat` → `MetadataCorrections` → `GenerateSafToImport` → `ImportToDspace`).
 - **Salud de Servicios y JWT:** Autenticación automática contra Crosswalk API y endpoints REST de DSpace.
 - **Dry-Run:** Generación completa del paquete SAF y validación sintáctica contra DSpace con flag `-v` (sin escribir en base de datos).
@@ -49,8 +68,8 @@ pytest tests/integration/subgraphs/ -v
 # Ejecutar el subgrafo de Exportación
 pytest tests/integration/subgraphs/test_export_subgraph.py -v
 
-# Ejecutar el circuito de recuperación reactiva de deduplicación
-pytest tests/integration/subgraphs/test_crosswalk_dedup_error_recovery.py -v
+# Ejecutar el saneamiento y las revisiones humanas de la deduplicación (backend develop levantado)
+pytest tests/integration/subgraphs/test_crosswalk_dedup_sanitizer_e2e.py tests/integration/subgraphs/test_crosswalk_dedup_error_review.py -v
 
 # Ejecutar únicamente validación de topología sin llamar servicios
 pytest tests/integration/subgraphs/ -k "Topology" -v
