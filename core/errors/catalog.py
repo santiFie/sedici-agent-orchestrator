@@ -33,6 +33,9 @@ from core.errors.context import (
     PathContext,
     PdfBatchContext,
     SafContext,
+    SanitizerAlignmentContext,
+    SanitizerPreflightContext,
+    SanitizerSchemaContext,
 )
 from core.errors.contract import ErrorCategory
 from core.errors.intent import RETRY, TERMINATE, Intent, resume_at
@@ -143,8 +146,26 @@ _CODES: dict[str, ErrorCodeSpec] = {
     ),
     "SANITIZER_INPUT_UNREADABLE": ErrorCodeSpec(
         category=ErrorCategory.FATAL,
-        description="El sanitizer no pudo leer el CSV genérico.",
+        description="El sanitizer no pudo leer el CSV genérico o el CSV fuente.",
         context_model=PathContext,
+    ),
+    "SANITIZER_SCHEMA_INCOMPLETE": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description=(
+            "Al CSV genérico le faltan columnas que exige el Deduplicador (title, author, date) o una "
+            "columna obligatoria no tiene ningún dato utilizable en todo el lote: hay que revisar el config de crosswalk."
+        ),
+        context_model=SanitizerSchemaContext,
+    ),
+    "SANITIZER_SOURCE_MISALIGNED": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="El CSV genérico y el CSV fuente no tienen la misma cantidad de filas: no se pueden relacionar.",
+        context_model=SanitizerAlignmentContext,
+    ),
+    "SANITIZER_PREFLIGHT_FAILED": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="Después de sanitizar, las copias para el Deduplicador todavía tienen filas que el backend rechazaría.",
+        context_model=SanitizerPreflightContext,
     ),
     "DEDUP_SERVICE_UNAVAILABLE": ErrorCodeSpec(
         category=ErrorCategory.TRANSIENT,
@@ -159,14 +180,36 @@ _CODES: dict[str, ErrorCodeSpec] = {
         review=_RETRY_LATER_REVIEW,
     ),
     "DEDUP_DATA_REJECTED": ErrorCodeSpec(
-        category=ErrorCategory.AGENT_RECOVERABLE,
-        description="El deduplicador rechazó los datos del lote.",
+        category=ErrorCategory.HUMAN_RECOVERABLE,
+        description=(
+            "El deduplicador rechazó uno de los CSV con un 400 que el PreDedupSanitizer no previó "
+            "(desfase entre la réplica de sus reglas y el backend)."
+        ),
         context_model=DedupContext,
         review=ReviewSpec(
-            title="El deduplicador rechazó los datos",
-            options={"accept_proposal": RETRY, "provide_manual_csv": RETRY, "abort": TERMINATE},
-            presenter="dedup_recovery",
+            title="El deduplicador rechazó un CSV",
+            options={"provide_manual_csv": RETRY, "abort": TERMINATE},
+            presenter="dedup_rejection",
         ),
+    ),
+    "DEDUP_REQUEST_INVALID": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="El deduplicador rechazó los parámetros del pedido (no los CSV): es un error del cliente.",
+        context_model=DedupContext,
+    ),
+    "DEDUP_AUTH_REJECTED": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="El deduplicador rechazó las credenciales o no están configuradas (CROSSWALK_API_* en .env).",
+        context_model=DedupContext,
+    ),
+    "DEDUP_JOB_FAILED": ErrorCodeSpec(
+        category=ErrorCategory.HUMAN_RECOVERABLE,
+        description=(
+            "El servidor del deduplicador falló (500), el job terminó FAILED o CANCELLED, "
+            "o sus resultados no están disponibles."
+        ),
+        context_model=DedupContext,
+        review=_RETRY_LATER_REVIEW,
     ),
     "DEDUP_OUTPUT_WRITE_FAILED": ErrorCodeSpec(
         category=ErrorCategory.FATAL,

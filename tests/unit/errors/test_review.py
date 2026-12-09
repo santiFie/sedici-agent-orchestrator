@@ -99,7 +99,10 @@ class TestErrorReviewSubject:
 
     def test_exhausted_agent_error_is_escalated_on_entry(self):
         """Nota de F2: el router no escribe el estado, así que ErrorReview registra el escalamiento."""
-        err = build_error("DEDUP_DATA_REJECTED", "Deduplicate", "rechazado")
+        err = ErrorContract(
+            node="Deduplicate", code="DEDUP_DATA_REJECTED", category=ErrorCategory.AGENT_RECOVERABLE,
+            message="rechazado",
+        )
         subject = ErrorReview("Deduplicate").subject({"node_errors": {"Deduplicate": err}})
 
         assert subject.category is ErrorCategory.HUMAN_RECOVERABLE

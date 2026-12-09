@@ -61,6 +61,17 @@ class OptionHandler(ABC, Generic[T]):
         """Si la opción se ofrece para este tema (por defecto, siempre)."""
         return True
 
+    def option_for(self, subject: T, state: Mapping[str, Any]) -> HitlOption:
+        """
+        El `HitlOption` que se muestra para este tema (por defecto, `option`).
+
+        Una opción cuyos campos se validan contra el estado (por ejemplo, contra
+        un archivo del workspace) lo sobreescribe y devuelve una copia con sus
+        `fields` ligados a ese estado. No modifica la instancia: el nodo de
+        revisión es compartido entre ejecuciones.
+        """
+        return self.option
+
     @abstractmethod
     def apply(self, subject: T, values: dict[str, Any], state: Mapping[str, Any]) -> dict[str, Any]:
         """Update del estado para la opción elegida, con sus `values` ya validados."""
@@ -128,13 +139,13 @@ class HumanReview(ABC, Generic[T]):
         """La pregunta que haría el nodo con este estado, sin pausar (para tests y vistas previas)."""
         subject = self.subject(state)
         handlers = self._available_handlers(subject, state)
-        return self.request(subject, state, [h.option for h in handlers.values()])
+        return self.request(subject, state, [h.option_for(subject, state) for h in handlers.values()])
 
     def __call__(self, state: Mapping[str, Any]) -> Command:
         subject = self.subject(state)
         handlers = self._available_handlers(subject, state)
         logger.info("[%s] Pausando para revisión humana.", self.node_name)
-        response = ask_human(self.request(subject, state, [h.option for h in handlers.values()]))
+        response = ask_human(self.request(subject, state, [h.option_for(subject, state) for h in handlers.values()]))
         update = handlers[response.option_id].apply(subject, response.values, state)
         goto = self.resolve(self.intent(response.option_id, subject), state)
         logger.info("[%s] Opción '%s' → %s", self.node_name, response.option_id, goto)

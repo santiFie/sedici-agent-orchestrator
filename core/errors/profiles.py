@@ -135,10 +135,9 @@ _PROFILES: dict[str, NodeProfile] = {
     "PreDedupSanitizer":             NodeProfile(_CROSSWALK_DEDUP, NodeKind.LOCAL),
     "Deduplicate":                   NodeProfile(
         _CROSSWALK_DEDUP, NodeKind.EXTERNAL,
-        classifier=classify_deduplicate, agent="DedupRecoveryNode", review=True,
+        classifier=classify_deduplicate, review=True,
         timeout=_DEDUP_TIMEOUT,
     ),
-    "DedupRecoveryNode":             NodeProfile(_CROSSWALK_DEDUP, NodeKind.LLM),
     "MetadataReconciliation":        NodeProfile(_CROSSWALK_DEDUP, NodeKind.LOCAL),
     # ExportSubgraph
     "GenerateSediciTargetConfig":    NodeProfile(_EXPORT, NodeKind.LLM),

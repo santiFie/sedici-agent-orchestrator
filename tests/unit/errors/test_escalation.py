@@ -104,11 +104,58 @@ class TestClassifiers:
         assert result.code == "DEDUP_SERVICE_UNAVAILABLE"
         assert result.context["output_path"] == "/r/out.csv"
 
-    def test_dedup_data_rejected_keeps_structured_attrs(self):
+    def test_dedup_job_failure_keeps_structured_attrs(self):
         exc = DeduplicatorApiError("falló", job_id=9, detail="columna vacía")
         result = classify_deduplicate(exc, {})
-        assert result.code == "DEDUP_DATA_REJECTED"
+        assert result.code == "DEDUP_JOB_FAILED"
         assert result.context["job_id"] == 9 and result.context["detail"] == "columna vacía"
+
+    @pytest.mark.parametrize("exc, code", [
+        # 400 sobre un CSV (mensajes reales del backend develop)
+        (DeduplicatorApiError(
+            "Error al enviar deduplicación: 400", http_status=400,
+            detail='{"error": "En csv_file2 (fila 4): el campo obligatorio \'author\' no puede estar vacío."}',
+        ), "DEDUP_DATA_REJECTED"),
+        (DeduplicatorApiError(
+            "x", http_status=400, detail='{"error": "El csv_file1 no contiene registros de datos"}',
+        ), "DEDUP_DATA_REJECTED"),
+        (DeduplicatorApiError(
+            "x", http_status=400,
+            detail="{\"error\": \"Faltan metadatos obligatorios ['title', 'author', 'date', 'id', 'type']\"}",
+        ), "DEDUP_DATA_REJECTED"),
+        # 400 sobre el pedido: bug del cliente
+        (DeduplicatorApiError(
+            "x", http_status=400, detail='{"error": "La descripción no puede superar los 255 caracteres (tiene 300)"}',
+        ), "DEDUP_REQUEST_INVALID"),
+        # Credenciales
+        (DeduplicatorApiError("Error de autenticación: 401", http_status=401), "DEDUP_AUTH_REJECTED"),
+        (DeduplicatorApiError("x", http_status=403), "DEDUP_AUTH_REJECTED"),
+        (DeduplicatorApiError("Credenciales no configuradas. Definí CROSSWALK_API_USERNAME"), "DEDUP_AUTH_REJECTED"),
+        # Fallas del servicio que no son de datos (antes iban al agente)
+        (DeduplicatorApiError("Error de autenticación: 500", http_status=500), "DEDUP_JOB_FAILED"),
+        (DeduplicatorApiError("Error al descargar resultados: 404", http_status=404, job_id=3), "DEDUP_JOB_FAILED"),
+        (DeduplicatorApiError("El proceso de deduplicación 3 falló en el servidor: ", job_id=3), "DEDUP_JOB_FAILED"),
+        (DeduplicatorApiError("El proceso de deduplicación 3 fue cancelado.", job_id=3), "DEDUP_JOB_FAILED"),
+        (DeduplicatorApiError("No se obtuvo el ID del job de deduplicación."), "DEDUP_JOB_FAILED"),
+    ])
+    def test_dedup_classification_table(self, exc, code):
+        assert classify_deduplicate(exc, {}).code == code
+
+    def test_dedup_rejection_is_parsed_for_the_review(self):
+        exc = DeduplicatorApiError(
+            "x", http_status=400,
+            detail='{"error": "En csv_file1 (fila 3): el campo obligatorio \'author\' no contiene autores válidos tras normalizar."}',
+        )
+        context = classify_deduplicate(exc, {}).context
+        assert (context["file"], context["row"], context["field"]) == ("csv_file1", 3, "author")
+        assert context["backend_message"].startswith("En csv_file1 (fila 3)")
+
+    def test_missing_columns_rejection_names_the_columns(self):
+        exc = DeduplicatorApiError(
+            "x", http_status=400, detail="{\"error\": \"En csv_file2: faltan las columnas obligatorias ['title', 'author']\"}",
+        )
+        context = classify_deduplicate(exc, {}).context
+        assert (context["file"], context["field"]) == ("csv_file2", "title, author")
 
     def test_node_timeouts(self):
         timeout = NodeTimeoutError("N", 1.0, kind="run", run_timeout=1.0)
@@ -135,8 +182,8 @@ class TestClassifiers:
         assert classify_deduplicate(dedup, {}).context["job_id"] == 7
         crosswalk = CrosswalkApiError("Timeout: el resultado del job 3", job_id=3, timed_out=True)
         assert crosswalk_classifier("a", "b")(crosswalk, {"a": "/a", "b": "/b"}).code == "CROSSWALK_JOB_TIMEOUT"
-        # Sin la marca sigue siendo un rechazo de datos
-        assert classify_deduplicate(DeduplicatorApiError("falló"), {}).code == "DEDUP_DATA_REJECTED"
+        # Sin la marca es una falla del job, no un timeout
+        assert classify_deduplicate(DeduplicatorApiError("falló"), {}).code == "DEDUP_JOB_FAILED"
 
     def test_polling_timeout_is_not_retried_by_the_node(self):
         """Reintentar el nodo reenviaría el job (H7): el timeout de polling no es transitorio."""
@@ -277,17 +324,41 @@ class TestResolveIntent:
 # Router de escalamiento
 # ---------------------------------------------------------------------------
 
+@pytest.fixture
+def dedup_with_agent(monkeypatch):
+    """
+    El mecanismo de N1 (`agent`, `agent_budget`, `agent_recoverable`) sigue en H4
+    aunque hoy ningún nodo tenga agente: se prueba con un perfil de prueba.
+    """
+    import dataclasses
+
+    import core.errors.profiles as profiles
+
+    profile = dataclasses.replace(profiles._PROFILES["Deduplicate"], agent="RecoveryAgent")
+    monkeypatch.setitem(profiles._PROFILES, "Deduplicate", profile)
+    return "RecoveryAgent"
+
+
+def _agent_recoverable() -> ErrorContract:
+    return ErrorContract(
+        node="Deduplicate", code="DEDUP_DATA_REJECTED", category=ErrorCategory.AGENT_RECOVERABLE, message="x",
+    )
+
+
 class TestEscalationTarget:
 
-    def _dedup_rejected(self) -> ErrorContract:
-        return build_error("DEDUP_DATA_REJECTED", "Deduplicate", "x")
+    def test_data_rejection_goes_straight_to_review(self):
+        """Sin agente, un CSV rechazado va a la revisión humana."""
+        err = build_error("DEDUP_DATA_REJECTED", "Deduplicate", "x")
+        assert err.category is ErrorCategory.HUMAN_RECOVERABLE
+        assert escalation_target(err, {}) == "ErrorReview[Deduplicate]"
 
-    def test_agent_first(self):
-        assert escalation_target(self._dedup_rejected(), {}) == "DedupRecoveryNode"
+    def test_agent_first(self, dedup_with_agent):
+        assert escalation_target(_agent_recoverable(), {}) == dedup_with_agent
 
-    def test_agent_budget_exhausted_goes_to_review(self):
+    def test_agent_budget_exhausted_goes_to_review(self, dedup_with_agent):
         state = {"recovery_attempts": {"Deduplicate": 1}}
-        assert escalation_target(self._dedup_rejected(), state) == "ErrorReview[Deduplicate]"
+        assert escalation_target(_agent_recoverable(), state) == "ErrorReview[Deduplicate]"
 
     def test_human_recoverable_goes_to_review(self):
         err = build_error("DSPACE_AUTH_REJECTED", "DryRunImport", "x", collection="c")
@@ -319,13 +390,13 @@ class TestErrorRouter:
         route = make_error_router("Deduplicate", "MetadataReconciliation")
         err = build_error("DEDUP_DATA_REJECTED", "Deduplicate", "x")
         assert route({}) == "MetadataReconciliation"
-        assert route({"node_errors": {"Deduplicate": err}}) == "DedupRecoveryNode"
+        assert route({"node_errors": {"Deduplicate": err}}) == "ErrorReview[Deduplicate]"
         assert route({"node_errors": {"OtroNodo": err}}) == "MetadataReconciliation"  # solo lee su clave (D5)
         assert route({"termination": {"kind": "fatal"}}) == END
 
     def test_destinations(self):
         assert error_destinations("Deduplicate", "MetadataReconciliation") == [
-            "MetadataReconciliation", "DedupRecoveryNode", "ErrorReview[Deduplicate]", END,
+            "MetadataReconciliation", "ErrorReview[Deduplicate]", END,
         ]
         assert error_destinations("ValidateInputCSVs", "X") == ["X", END]
 
@@ -405,8 +476,9 @@ class TestErrorHandler:
         assert err.category is ErrorCategory.HUMAN_RECOVERABLE
         assert err.escalations[0].reason == "retries_exhausted"
 
-    def test_data_error_is_not_retried_and_goes_to_agent(self):
-        node = _failing("Deduplicate", [DeduplicatorApiError("falló", job_id=4), None])
+    def test_data_error_is_not_retried_and_goes_to_review(self):
+        detail = '{"error": "En csv_file2 (fila 3): el campo obligatorio \'title\' no puede estar vacío."}'
+        node = _failing("Deduplicate", [DeduplicatorApiError("400", http_status=400, detail=detail), None])
         calls: list[str] = []
 
         def counted(state):
@@ -415,23 +487,29 @@ class TestErrorHandler:
 
         builder = StateGraph(_HandlerState)
         builder.add_node("Deduplicate", counted, retry_policy=_FAST_RETRY, error_handler=error_handler)
-        builder.add_node("DedupRecoveryNode", _recorder("DedupRecoveryNode"))
+        builder.add_node("ErrorReview[Deduplicate]", _recorder("ErrorReview[Deduplicate]"))
         builder.add_edge(START, "Deduplicate")
-        builder.add_edge("DedupRecoveryNode", END)
+        builder.add_conditional_edges(
+            "Deduplicate", make_error_router("Deduplicate", END), error_destinations("Deduplicate", END),
+        )
+        builder.add_edge("ErrorReview[Deduplicate]", END)
         values = _run(builder.compile(checkpointer=InMemorySaver()), {"dedup_output_csv_path": "/r/o.csv"})
 
         assert calls == ["Deduplicate"]  # sin reintentos del nivel 0
-        assert values["calls"] == ["DedupRecoveryNode"]
-        err = values["node_errors"]["Deduplicate"]
-        assert (err.code, err.category) == ("DEDUP_DATA_REJECTED", ErrorCategory.AGENT_RECOVERABLE)
-        assert err.context == {"output_path": "/r/o.csv", "job_id": 4, "detail": "falló"}
-
-    def test_agent_budget_exhausted_goes_to_review(self):
-        values = _run(
-            _graph("Deduplicate", [DeduplicatorApiError("falló")]),
-            {"recovery_attempts": {"Deduplicate": 1}},
-        )
         assert values["calls"] == ["ErrorReview[Deduplicate]"]
+        err = values["node_errors"]["Deduplicate"]
+        assert (err.code, err.category) == ("DEDUP_DATA_REJECTED", ErrorCategory.HUMAN_RECOVERABLE)
+        assert (err.context["file"], err.context["row"], err.context["field"]) == ("csv_file2", 3, "title")
+
+    def test_job_failure_goes_to_review(self):
+        values = _run(_graph("Deduplicate", [DeduplicatorApiError("El proceso 3 fue cancelado.", job_id=3)]))
+        assert values["calls"] == ["ErrorReview[Deduplicate]"]
+        assert values["node_errors"]["Deduplicate"].code == "DEDUP_JOB_FAILED"
+
+    def test_auth_rejection_is_fatal(self):
+        values = _run(_graph("Deduplicate", [DeduplicatorApiError("Error de autenticación: 401", http_status=401)]))
+        assert values["calls"] == []
+        assert (values["termination"]["kind"], values["termination"]["code"]) == ("fatal", "DEDUP_AUTH_REJECTED")
 
     def test_exhausted_without_review_stays_open(self):
         """Sin ErrorReview, el error queda abierto y el subgrafo termina (el gate lo cierra)."""

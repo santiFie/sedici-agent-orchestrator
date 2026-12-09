@@ -59,7 +59,7 @@ class Escalation(BaseModel):
 
     from_category: ErrorCategory
     to_category: ErrorCategory
-    by: str        # nodo o componente que escaló (p. ej. "error_handler", "DedupRecoveryNode")
+    by: str        # nodo o componente que escaló (p. ej. "error_handler", "ErrorReview[Deduplicate]")
     reason: str    # motivo estable (p. ej. "retries_exhausted", "agent_failed")
     at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 

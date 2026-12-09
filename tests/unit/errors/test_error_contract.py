@@ -118,7 +118,7 @@ class TestBuildError:
 
     def test_category_comes_from_catalog(self):
         err = build_error("DEDUP_DATA_REJECTED", "Deduplicate", "Rechazado", detail="columna dc.title vacía")
-        assert err.category is ErrorCategory.AGENT_RECOVERABLE
+        assert err.category is ErrorCategory.HUMAN_RECOVERABLE
         assert err.node == "Deduplicate"
         assert err.context == {"detail": "columna dc.title vacía"}
         assert err.escalations == ()
@@ -170,11 +170,11 @@ class TestSanitizeDetail:
 class TestEscalation:
 
     def _dedup_error(self) -> ErrorContract:
-        return build_error("DEDUP_DATA_REJECTED", "Deduplicate", "Rechazado", detail="d")
+        return build_error("DEDUP_SERVICE_UNAVAILABLE", "Deduplicate", "No responde", detail="d")
 
     def test_add_context_appends(self):
-        err = add_context(self._dedup_error(), auto_repair_errors=["sin cambios"])
-        assert err.context == {"detail": "d", "auto_repair_errors": ["sin cambios"]}
+        err = add_context(self._dedup_error(), row=3)
+        assert err.context == {"detail": "d", "row": 3}
 
     def test_add_context_cannot_overwrite(self):
         with pytest.raises(ValueError, match="sobrescribir"):
@@ -187,14 +187,14 @@ class TestEscalation:
     def test_escalate_records_step_and_context(self):
         err = escalate(
             self._dedup_error(), ErrorCategory.HUMAN_RECOVERABLE,
-            by="DedupRecoveryNode", reason="agent_failed", recovery_decision={"action": "abort"},
+            by="error_handler", reason="retries_exhausted", http_status=503,
         )
         assert err.category is ErrorCategory.HUMAN_RECOVERABLE
-        assert err.code == "DEDUP_DATA_REJECTED"  # el code se conserva
-        assert err.context["recovery_decision"] == {"action": "abort"}
+        assert err.code == "DEDUP_SERVICE_UNAVAILABLE"  # el code se conserva
+        assert err.context["http_status"] == 503
         (step,) = err.escalations
         assert (step.from_category, step.to_category, step.by, step.reason) == (
-            ErrorCategory.AGENT_RECOVERABLE, ErrorCategory.HUMAN_RECOVERABLE, "DedupRecoveryNode", "agent_failed",
+            ErrorCategory.TRANSIENT, ErrorCategory.HUMAN_RECOVERABLE, "error_handler", "retries_exhausted",
         )
 
     def test_escalate_is_monotonic(self):

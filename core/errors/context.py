@@ -112,6 +112,34 @@ class CrosswalkConfigContext(ErrorContext):
     attempts: int = 0
 
 
+class SanitizerSchemaContext(PathContext):
+    """El CSV genérico no tiene las columnas que exige el Deduplicador, o una columna no tiene ningún dato utilizable."""
+
+    file: Literal["source", "sedici"]
+    reason: Literal["missing_columns", "column_unusable"]
+    missing_columns: list[str] = Field(default_factory=list)
+    columns_found: list[str] = Field(default_factory=list)
+    config_path: Optional[str] = None
+    rows: int = 0
+
+
+class SanitizerAlignmentContext(ErrorContext):
+    """El CSV genérico y el CSV fuente no tienen la misma cantidad de filas."""
+
+    generic_path: str
+    source_path: str
+    generic_rows: int
+    source_rows: int
+
+
+class SanitizerPreflightContext(ErrorContext):
+    """Las copias para el Deduplicador todavía tienen filas que el backend rechazaría."""
+
+    dedup_source_csv_path: Optional[str] = None
+    dedup_sedici_csv_path: Optional[str] = None
+    violations: list[dict[str, Any]] = Field(default_factory=list, max_length=20)
+
+
 class CrosswalkJobContext(ServiceJobContext):
     input_path: str
     config_path: str
@@ -119,9 +147,16 @@ class CrosswalkJobContext(ServiceJobContext):
 
 class DedupContext(ServiceJobContext):
     output_path: Optional[str] = None
-    # Lo agrega DedupRecoveryNode al escalar (regla 3: se suma, no se reemplaza)
-    recovery_decision: Optional[dict[str, Any]] = None
-    auto_repair_errors: list[str] = Field(default_factory=list)
+    # Datos de un `400` del backend (`parse_dedup_rejection`): archivo, fila de datos y campo señalados
+    backend_message: Optional[str] = None
+    file: Optional[Literal["csv_file1", "csv_file2"]] = None
+    row: Optional[int] = None
+    field: Optional[str] = None
+
+    @field_validator("backend_message")
+    @classmethod
+    def _sanitize_message(cls, value: Optional[str]) -> Optional[str]:
+        return sanitize_detail(value) if value is not None else None
 
 
 # ---------------------------------------------------------------------------

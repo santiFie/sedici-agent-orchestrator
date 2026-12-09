@@ -12,6 +12,8 @@ completo es H6. Los clasificadores no arman el `ErrorContract` (eso lo hace el
 
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional
 
@@ -49,21 +51,80 @@ def _is_job_timeout(exc: BaseException) -> bool:
     return isinstance(exc, NodeTimeoutError) or bool(getattr(exc, "timed_out", False))
 
 
+_REJECTED_FILE = re.compile(r"csv_file([12])")
+_REJECTED_ROW = re.compile(r"\(fila (\d+)\)")
+_REJECTED_FIELD = re.compile(r"campo obligatorio '([^']+)'")
+_REJECTED_COLUMNS = re.compile(r"faltan las columnas obligatorias \[([^\]]*)\]")
+_HEADERS_REJECTED = "Faltan metadatos obligatorios"
+# Mensaje del cliente cuando faltan las credenciales en `.env` (no hay respuesta HTTP)
+_MISSING_CREDENTIALS = "Credenciales no configuradas"
+
+
+def parse_dedup_rejection(detail: Optional[str]) -> dict[str, Any]:
+    """
+    Datos de un `400` del Deduplicador: el mensaje del backend y, si los nombra,
+    el archivo (`csv_file1`/`csv_file2`), la fila de datos y el campo.
+
+    El backend responde `{"error": "<mensaje>"}`; si el texto no es JSON se usa tal cual.
+    """
+    if not detail:
+        return {}
+    message = detail
+    try:
+        parsed = json.loads(detail)
+        if isinstance(parsed, dict) and isinstance(parsed.get("error"), str):
+            message = parsed["error"]
+    except (ValueError, TypeError):
+        pass
+
+    info: dict[str, Any] = {"backend_message": message}
+    if match := _REJECTED_FILE.search(message):
+        info["file"] = f"csv_file{match.group(1)}"
+    if match := _REJECTED_ROW.search(message):
+        info["row"] = int(match.group(1))
+    if match := _REJECTED_FIELD.search(message):
+        info["field"] = match.group(1)
+    elif match := _REJECTED_COLUMNS.search(message):
+        info["field"] = match.group(1).replace("'", "").strip()
+    return info
+
+
 def classify_deduplicate(exc: BaseException, state: Mapping[str, Any]) -> Optional[Classification]:
     """
     `Deduplicate`:
       - vence el `TimeoutPolicy` del nodo o el polling del job → `DEDUP_JOB_TIMEOUT`;
       - error de red o de sobrecarga → `DEDUP_SERVICE_UNAVAILABLE`;
-      - cualquier otro `DeduplicatorApiError` → `DEDUP_DATA_REJECTED`, que va al agente de N1.
+      - `400` sobre un CSV → `DEDUP_DATA_REJECTED` (revisión humana con la fila señalada);
+      - `400` sobre los parámetros del pedido → `DEDUP_REQUEST_INVALID` (bug del cliente);
+      - `401`/`403` o credenciales ausentes → `DEDUP_AUTH_REJECTED`;
+      - cualquier otro `DeduplicatorApiError` (`500`, `404`, job `FAILED` o `CANCELLED`,
+        respuesta sin id de job) → `DEDUP_JOB_FAILED` (revisión: reintentar más tarde).
     """
     context = {"output_path": state.get("dedup_output_csv_path"), **_service_attrs(exc)}
     if _is_job_timeout(exc):
         return Classification("DEDUP_JOB_TIMEOUT", f"La deduplicación superó el tiempo máximo de espera: {exc}", context)
     if is_transient(exc):
         return Classification("DEDUP_SERVICE_UNAVAILABLE", f"El deduplicador no responde: {exc}", context)
-    if isinstance(exc, DeduplicatorApiError):
-        return Classification("DEDUP_DATA_REJECTED", f"El deduplicador rechazó el lote: {exc}", context)
-    return None
+    if not isinstance(exc, DeduplicatorApiError):
+        return None
+
+    status = getattr(exc, "http_status", None)
+    if status == 400:
+        rejection = parse_dedup_rejection(getattr(exc, "detail", None))
+        message = rejection.get("backend_message", str(exc))
+        if "file" in rejection or message.startswith(_HEADERS_REJECTED):
+            return Classification(
+                "DEDUP_DATA_REJECTED", f"El deduplicador rechazó un CSV: {message}", {**context, **rejection},
+            )
+        return Classification(
+            "DEDUP_REQUEST_INVALID", f"El deduplicador rechazó los parámetros del pedido: {message}",
+            {**context, **rejection},
+        )
+    if status in (401, 403) or str(exc).startswith(_MISSING_CREDENTIALS):
+        return Classification(
+            "DEDUP_AUTH_REJECTED", f"El deduplicador rechazó las credenciales: {exc}", context,
+        )
+    return Classification("DEDUP_JOB_FAILED", f"El job de deduplicación falló en el servidor: {exc}", context)
 
 
 def crosswalk_classifier(input_key: str, config_key: str) -> Classifier:
