@@ -94,9 +94,9 @@ def build_pipeline(monkeypatch):
 @pytest.mark.asyncio
 async def test_crosswalk_dedup_stops_after_unresolved_dedup_error(monkeypatch, tmp_path):
     """
-    TH1.1 — Si Deduplicate falla y la recuperación no lo resuelve, el subgrafo
-    termina sin ejecutar MetadataReconciliation, sin escribir el CSV de dedup
-    y devolviendo el error en node_errors para que lo vea el gate del padre.
+    TH1.1 — Si Deduplicate falla y el operador no lo resuelve en la revisión, el
+    subgrafo termina sin ejecutar MetadataReconciliation, sin escribir el CSV de
+    dedup y devolviendo el error en node_errors para que lo vea el gate del padre.
     """
     calls: list[str] = []
     for attr, name in [
@@ -107,13 +107,6 @@ async def test_crosswalk_dedup_stops_after_unresolved_dedup_error(monkeypatch, t
         ("metadata_reconciliation",          "MetadataReconciliation"),
     ]:
         monkeypatch.setattr(crosswalk_dedup_module, attr, _stub_node(name, calls))
-
-    # La recuperación consume su único reintento sin resolver el error
-    def failed_recovery(state: dict) -> dict:
-        calls.append("DedupRecoveryNode")
-        return {"recovery_attempts": {"Deduplicate": 1}}
-
-    monkeypatch.setattr(crosswalk_dedup_module, "dedup_recovery_node", failed_recovery)
 
     # El operador no resuelve el error: la revisión termina el subgrafo sin tocar el estado
     class UnresolvedReview:
@@ -129,7 +122,7 @@ async def test_crosswalk_dedup_stops_after_unresolved_dedup_error(monkeypatch, t
 
     monkeypatch.setattr("core.errors.wiring.ErrorReview", UnresolvedReview)
 
-    # Deduplicate real (con su error_handler), con el servicio rechazando los datos
+    # Deduplicate real (con su error_handler), con el job fallando en el servidor (DEDUP_JOB_FAILED)
     client = AsyncMock()
     client.detect_duplicates.side_effect = DeduplicatorApiError("deduplicador no disponible")
     monkeypatch.setattr("core.nodes.dedup_node.DeduplicatorClient", lambda: client)
@@ -148,7 +141,7 @@ async def test_crosswalk_dedup_stops_after_unresolved_dedup_error(monkeypatch, t
 
     assert calls == [
         "GenerateSourceCrosswalkConfig", "MapSourceToGeneric", "MapSediciToGeneric",
-        "PreDedupSanitizer", "DedupRecoveryNode", "ErrorReview[Deduplicate]",
+        "PreDedupSanitizer", "ErrorReview[Deduplicate]",
     ]
     assert client.detect_duplicates.call_count == 1
     assert "deduplicador no disponible" in result["node_errors"]["Deduplicate"].message
@@ -176,7 +169,7 @@ async def test_unresolved_crosswalk_dedup_error_does_not_reach_export(build_pipe
     el gate corta a FinalizePipeline: ExportSubgraph no se ejecuta y el cierre
     lo convierte en un fatal `unresolved` que conserva el code del error (D4 de H4).
     """
-    error = build_error("DEDUP_DATA_REJECTED", "Deduplicate", "Job de deduplicación FAILED")
+    error = build_error("DEDUP_JOB_FAILED", "Deduplicate", "Job de deduplicación FAILED")
     final_state, calls = await build_pipeline(crosswalk={"node_errors": {"Deduplicate": error}})
 
     assert calls == ["Ingest", "CrosswalkDedup", "Finalize"]
@@ -184,7 +177,7 @@ async def test_unresolved_crosswalk_dedup_error_does_not_reach_export(build_pipe
     termination = final_state["termination"]
     assert {key: termination[key] for key in ("kind", "code", "phase", "node", "message")} == {
         "kind": "fatal",
-        "code": "DEDUP_DATA_REJECTED",
+        "code": "DEDUP_JOB_FAILED",
         "phase": "CrosswalkDedup",
         "node": "Deduplicate",
         "message": "Job de deduplicación FAILED",

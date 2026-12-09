@@ -20,13 +20,10 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
-import core.agent.dedup_recovery.agent as agent_module
-import core.agent.dedup_recovery.handlers as handlers_module
 import core.nodes.source_to_generic.helpers as source_helpers
 import core.nodes.source_to_generic.node as source_module
-from core.agent.dedup_recovery.agent import DEDUP_REVIEW_OPTIONS, dedup_recovery_node, dedup_recovery_presenter
 from core.errors.review import ErrorReview
-from core.agent.dedup_recovery.models import RecoveryDecision, StrategyResult
+from core.nodes.dedup_review import DEDUP_REVIEW_OPTIONS, dedup_rejection_presenter
 from core.nodes.source_to_generic.node import (
     SourceToGenericCrosswalkGenerator,
     finalize_source_crosswalk_config,
@@ -35,7 +32,7 @@ from core.nodes.source_to_generic.node import (
 )
 from core.errors.report import build_error
 from core.state import State
-from core.subgraphs.crosswalk_dedup import route_post_recovery_attempt, route_post_source_crosswalk
+from core.subgraphs.crosswalk_dedup import route_post_source_crosswalk
 
 
 def _interrupt(result: dict):
@@ -44,149 +41,113 @@ def _interrupt(result: dict):
     return interrupts[0].value if interrupts else None
 
 
-def _decision(**overrides) -> RecoveryDecision:
-    fields = {
-        "diagnosis": "Meses en inglés en la columna date",
-        "confidence": "medium",  # no autorreparable: va al operador
-        "is_ambiguous": False,
-        "strategy": "value_mapping",
-        "target_column": "date",
-        "mapping_rules": {"June": "06"},
-        "reasoning": "Mapeo simple",
-    }
-    return RecoveryDecision(**{**fields, **overrides})
-
-
 # ---------------------------------------------------------------------------
-# DedupRecoveryNode → ErrorReview[Deduplicate]
+# ErrorReview[Deduplicate]: CSV rechazado por el Deduplicador
 # ---------------------------------------------------------------------------
+
+_VALID_CSV = "id,title,author,date,type\n1,Uno,Perez,2020,Articulo\n2,Dos,Gomez,2021,Articulo\n"
+
 
 @pytest.fixture
-def recovery_flow(monkeypatch):
+def dedup_review_flow(tmp_path):
     """
-    DedupRecoveryNode y ErrorReview[Deduplicate] reales. El LLM devolvería otra
-    decisión si se lo volviera a llamar; `executed` registra qué decisión se aplicó.
+    ErrorReview[Deduplicate] real, con las copias del sanitizer en `tmp_path`.
+    `Deduplicate` es un stub que registra cuántas veces se reintentó.
     """
-    llm = AsyncMock(side_effect=[
-        _decision(),
-        _decision(diagnosis="Otra decisión", confidence="high", mapping_rules={"July": "07"}),
-    ])
-    executed: list[RecoveryDecision] = []
-
-    def fake_execute(self, csv_path):
-        executed.append(self)
-        return StrategyResult(status="ok", modified_count=1)
-
-    monkeypatch.setattr(agent_module, "retrieve_relevant_episodes", lambda **_: [])
-    monkeypatch.setattr(agent_module, "invoke_recovery_agent", llm)
-    monkeypatch.setattr(handlers_module, "persist_success_episode", MagicMock())
-    monkeypatch.setattr(RecoveryDecision, "execute", fake_execute)
-
-    review = ErrorReview("Deduplicate", options=DEDUP_REVIEW_OPTIONS, presenters={"dedup_recovery": dedup_recovery_presenter})
+    retries: list[dict] = []
+    review = ErrorReview("Deduplicate", options=DEDUP_REVIEW_OPTIONS, presenters={"dedup_rejection": dedup_rejection_presenter})
     builder = StateGraph(State)
-    builder.add_node("DedupRecoveryNode", dedup_recovery_node)
     builder.add_node(review.node_name, review, destinations=review.destinations())
-    builder.add_node("Deduplicate", lambda state: {})  # destino de RETRY; acá solo termina el flujo
-    builder.add_edge(START, "DedupRecoveryNode")
-    builder.add_conditional_edges("DedupRecoveryNode", route_post_recovery_attempt, {
-        "Deduplicate": "Deduplicate",
-        review.node_name: review.node_name,
-    })
+
+    def deduplicate_stub(state):
+        retries.append(dict(state))
+        return {}
+
+    builder.add_node("Deduplicate", deduplicate_stub)  # destino de RETRY; acá solo termina el flujo
+    builder.add_edge(START, review.node_name)
     builder.add_edge("Deduplicate", END)
     graph = builder.compile(checkpointer=InMemorySaver())
     config = {"configurable": {"thread_id": "h3-dedup"}}
 
+    for name in ("dedup_source.csv", "dedup_sedici.csv"):
+        (tmp_path / name).write_text(_VALID_CSV, encoding="utf-8")
+
     async def run(value):
         return await graph.ainvoke(value, config)
 
-    run.llm = llm
-    run.executed = executed
+    def state(file: str = "csv_file2") -> dict:
+        detail = f'{{"error": "En {file} (fila 2): el campo obligatorio \'title\' no puede estar vacío."}}'
+        return {
+            "node_errors": {"Deduplicate": build_error(
+                "DEDUP_DATA_REJECTED", "Deduplicate", "Rechazado",
+                detail=detail, file=file, row=2, field="title",
+            )},
+            "source_name": "scopus",
+            "generic_source_csv_path": str(tmp_path / "generic_source.csv"),
+            "generic_sedici_csv_path": str(tmp_path / "generic_sedici.csv"),
+            "dedup_source_csv_path": str(tmp_path / "dedup_source.csv"),
+            "dedup_sedici_csv_path": str(tmp_path / "dedup_sedici.csv"),
+        }
+
+    run.retries = retries
+    run.state = state
+    run.tmp_path = tmp_path
     return run
 
 
-_DEDUP_STATE = {
-    "node_errors": {"Deduplicate": build_error(
-        "DEDUP_DATA_REJECTED", "Deduplicate", "Rechazado", detail="Valor de fecha inválido: 'June 2020'",
-    )},
-    "source_name": "scopus",
-    "generic_source_csv_path": "/tmp/generic_source.csv",
-}
-
-
 @pytest.mark.asyncio
-async def test_accepted_proposal_is_the_one_the_operator_saw(recovery_flow):
-    """Al reanudar no se vuelve a llamar al LLM y se aplica la propuesta mostrada."""
-    payload = _interrupt(await recovery_flow(_DEDUP_STATE))
+async def test_rejected_csv_review_offers_manual_csv_without_an_agent(dedup_review_flow):
+    payload = _interrupt(await dedup_review_flow(dedup_review_flow.state()))
     assert payload["kind"] == "error_review"
-    assert [o["id"] for o in payload["options"]] == ["accept_proposal", "provide_manual_csv", "abort"]
-
-    result = await recovery_flow(Command(resume={"option_id": "accept_proposal"}))
-
-    assert recovery_flow.llm.call_count == 1
-    assert [d.mapping_rules for d in recovery_flow.executed] == [{"June": "06"}]
-    assert "Deduplicate" not in result["node_errors"]
-    assert result["recovery_attempts"] == {"Deduplicate": 1}  # un intento del agente (D10)
+    assert [o["id"] for o in payload["options"]] == ["provide_manual_csv", "abort"]
+    titles = [block["title"] for block in payload["evidence"]]
+    assert titles == ["Rechazo del Deduplicador", "Fila 2 tal como se envió", "Mensaje del Deduplicador"]
 
 
 @pytest.mark.asyncio
-async def test_abort_is_never_discarded(recovery_flow):
-    """Aunque una segunda decisión del LLM fuera autorreparable, el abort del operador se respeta."""
-    await recovery_flow(_DEDUP_STATE)
+async def test_abort_is_never_discarded(dedup_review_flow):
+    await dedup_review_flow(dedup_review_flow.state())
 
-    result = await recovery_flow(Command(resume={"option_id": "abort"}))
+    result = await dedup_review_flow(Command(resume={"option_id": "abort"}))
 
-    assert recovery_flow.llm.call_count == 1
-    assert recovery_flow.executed == []
+    assert dedup_review_flow.retries == []
     # Desde H4 el abort es una finalización human_abort, no un error abierto
     assert (result["termination"]["kind"], result["termination"]["code"]) == ("human_abort", "OPERATOR_ABORTED")
     assert "Deduplicate" not in result["node_errors"]
 
 
 @pytest.mark.asyncio
-async def test_missing_manual_csv_asks_again(recovery_flow, tmp_path):
+async def test_missing_manual_csv_asks_again(dedup_review_flow):
     """Un CSV manual inexistente vuelve a preguntar en lugar de lanzar FileNotFoundError (H8)."""
-    await recovery_flow(_DEDUP_STATE)
+    await dedup_review_flow(dedup_review_flow.state())
 
-    payload = _interrupt(await recovery_flow(Command(resume={
-        "option_id": "provide_manual_csv", "values": {"csv_path": str(tmp_path / "no_existe.csv")},
+    payload = _interrupt(await dedup_review_flow(Command(resume={
+        "option_id": "provide_manual_csv", "values": {"csv_path": str(dedup_review_flow.tmp_path / "no_existe.csv")},
     })))
 
     assert payload["kind"] == "error_review"
     assert "no existe" in payload["feedback"]
-    assert recovery_flow.llm.call_count == 1
+    assert dedup_review_flow.retries == []
 
 
 @pytest.mark.asyncio
-async def test_manual_review_strategy_offers_no_proposal(recovery_flow):
-    """Sin estrategia de corrección, no se ofrece "aplicar la propuesta"."""
-    recovery_flow.llm.side_effect = [_decision(strategy="manual_review", mapping_rules={})]
-
-    payload = _interrupt(await recovery_flow(_DEDUP_STATE))
-
-    assert [o["id"] for o in payload["options"]] == ["provide_manual_csv", "abort"]
-
-
-@pytest.mark.asyncio
-async def test_manual_csv_replaces_the_generic_csv_in_state(recovery_flow, tmp_path):
-    """
-    Con manual_review, el CSV corregido que indica el operador reemplaza al CSV
-    genérico del estado: Deduplicate lo vuelve a leer desde esa misma ruta.
-    """
-    recovery_flow.llm.side_effect = [_decision(strategy="manual_review", mapping_rules={})]
-    generic_csv = tmp_path / "generic_source.csv"
-    generic_csv.write_text("id,date\n1,June 2020\n", encoding="utf-8")
+async def test_manual_csv_replaces_the_dedup_copy_of_the_rejected_file(dedup_review_flow):
+    """El CSV corregido reemplaza la copia que se envía (la del archivo rechazado), no los metadatos."""
+    tmp_path = dedup_review_flow.tmp_path
     manual_csv = tmp_path / "corregido.csv"
-    manual_csv.write_text("id,date\n1,2020-06\n", encoding="utf-8")
+    corrected = _VALID_CSV.replace("Dos", "Dos corregido")
+    manual_csv.write_text(corrected, encoding="utf-8")
 
-    await recovery_flow({**_DEDUP_STATE, "generic_source_csv_path": str(generic_csv)})
-    result = await recovery_flow(Command(resume={"option_id": "provide_manual_csv", "values": {"csv_path": str(manual_csv)}}))
+    await dedup_review_flow(dedup_review_flow.state("csv_file1"))
+    result = await dedup_review_flow(Command(resume={
+        "option_id": "provide_manual_csv", "values": {"csv_path": str(manual_csv)},
+    }))
 
-    assert result["generic_source_csv_path"] == str(generic_csv)
-    assert generic_csv.read_text(encoding="utf-8") == "id,date\n1,2020-06\n"
+    assert (tmp_path / "dedup_sedici.csv").read_text(encoding="utf-8") == corrected
+    assert (tmp_path / "dedup_source.csv").read_text(encoding="utf-8") == _VALID_CSV
+    assert not (tmp_path / "generic_sedici.csv").exists()
     assert "Deduplicate" not in result["node_errors"]
-    assert result["recovery_attempts"] == {"Deduplicate": 1}  # un intento del agente (D10)
-    assert recovery_flow.executed == []
-    assert recovery_flow.llm.call_count == 1
+    assert len(dedup_review_flow.retries) == 1
 
 
 # ---------------------------------------------------------------------------

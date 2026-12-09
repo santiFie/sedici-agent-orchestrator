@@ -2,11 +2,11 @@
 Tests de escalamiento de H4 con el grafo compilado (D19, §6 del plan).
 
 Usan el `CrosswalkDedupSubgraph` real (perfiles, `RetryPolicy`, `error_handler`,
-router, agente y `ErrorReview[Deduplicate]`) dentro de un grafo padre con
+router y `ErrorReview[Deduplicate]`) dentro de un grafo padre con
 `InMemorySaver` y `FinalizePipeline`, que es lo que ve el pipeline. Los nodos
-anteriores a `Deduplicate` y `MetadataReconciliation` son stubs; el servicio de
-deduplicación, el LLM del agente y la memoria episódica son dobles. Las esperas
-de la `RetryPolicy` se reducen para que los reintentos no demoren el test.
+anteriores a `Deduplicate` y `MetadataReconciliation` son stubs y el servicio de
+deduplicación es un doble. Las esperas de la `RetryPolicy` se reducen para que
+los reintentos no demoren el test.
 
 El camino `human_recoverable` con `retry`/`change_collection` y el `abort` del
 destino en DSpace están en test_dspace_import_flow.py.
@@ -19,7 +19,7 @@ import dataclasses
 
 from types import MappingProxyType
 from typing import Any, Callable, Optional
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 import httpx
@@ -27,11 +27,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, RetryPolicy, TimeoutPolicy
 
-import core.agent.dedup_recovery.agent as agent_module
-import core.agent.dedup_recovery.handlers as handlers_module
 import core.errors.profiles as profiles_module
 import core.subgraphs.crosswalk_dedup as crosswalk_dedup_module
-from core.agent.dedup_recovery.models import RecoveryDecision, StrategyResult
 from core.clients.deduplicator_client import DeduplicatorApiError
 from core.errors.contract import ErrorCategory
 from core.errors.report import build_error
@@ -43,17 +40,7 @@ _FAST_RETRY = RetryPolicy(max_attempts=3, initial_interval=0.001, jitter=False, 
 _DEDUP_CSV = b"id_document1,id_document2,similarity\n1,2,0.05\n"
 
 
-def _decision(confidence: str) -> RecoveryDecision:
-    """`high` se autorrepara; `medium` va al operador."""
-    return RecoveryDecision(
-        diagnosis="Meses en inglés en la columna date",
-        confidence=confidence,
-        is_ambiguous=False,
-        strategy="value_mapping",
-        target_column="date",
-        mapping_rules={"June": "06"},
-        reasoning="Mapeo simple",
-    )
+_GENERIC_CSV = "id,title,author,date,type\n1,Un titulo,Perez,2020,Articulo\n2,Otro,Gomez,2021,Articulo\n"
 
 
 class _Ticks:
@@ -96,27 +83,21 @@ class _Service:
 @pytest.fixture
 def pipeline(monkeypatch, tmp_path):
     """
-    Devuelve `build(service_outcomes, decision=None, map_source=None)`, que arma el
-    grafo y retorna `run(value)` para invocar o reanudar el mismo thread.
+    Devuelve `build(service_outcomes, map_source=None)`, que arma el grafo y
+    retorna `run(value)` para invocar o reanudar el mismo thread.
     `run.calls` registra los stubs ejecutados y `run.service` el deduplicador.
+    Los CSV genéricos existen (dos ítems válidos): la opción `provide_manual_csv`
+    valida contra ellos.
     """
     monkeypatch.setattr(profiles_module, "RETRY_POLICIES", MappingProxyType({
         kind: (_FAST_RETRY if policy is not None else None)
         for kind, policy in profiles_module.RETRY_POLICIES.items()
     }))
-    monkeypatch.setattr(agent_module, "retrieve_relevant_episodes", lambda **_: [])
-    monkeypatch.setattr(agent_module, "persist_success_episode", MagicMock())
-    monkeypatch.setattr(handlers_module, "persist_success_episode", MagicMock())
-    monkeypatch.setattr(RecoveryDecision, "execute", lambda self, path: StrategyResult(status="ok", modified_count=1))
-    tx = MagicMock()
-    tx.validate.return_value = MagicMock(is_valid=True, errors=[])
-    transaction = MagicMock()
-    transaction.return_value.__enter__.return_value = tx
-    monkeypatch.setattr(agent_module, "CsvTransaction", transaction)
+    (tmp_path / "generic_source.csv").write_text(_GENERIC_CSV, encoding="utf-8")
+    (tmp_path / "generic_sedici.csv").write_text(_GENERIC_CSV, encoding="utf-8")
 
     async def build(
         service_outcomes: list[Any],
-        decision: Optional[RecoveryDecision] = None,
         map_source: Optional[Callable[[dict], dict]] = None,
     ):
         calls: list[str] = []
@@ -139,8 +120,6 @@ def pipeline(monkeypatch, tmp_path):
 
         service = _Service(service_outcomes)
         monkeypatch.setattr("core.nodes.dedup_node.DeduplicatorClient", lambda: service)
-        llm = AsyncMock(return_value=decision or _decision("high"))
-        monkeypatch.setattr(agent_module, "invoke_recovery_agent", llm)
 
         def finalize(state: dict) -> dict:
             calls.append("FinalizePipeline")
@@ -167,7 +146,7 @@ def pipeline(monkeypatch, tmp_path):
         run.paused_subgraph_values = paused_subgraph_values
         run.calls = calls
         run.service = service
-        run.llm = llm
+        run.tmp_path = tmp_path
         run.state = {
             "input_source_type": "csv",
             "source_name": "test_source",
@@ -191,7 +170,13 @@ def _interrupt(values: dict) -> Optional[dict]:
 
 _DOWN = httpx.ConnectError("deduplicador caído")
 _HANG = object()  # el servicio no responde nunca: solo lo corta el TimeoutPolicy del nodo
-_REJECTED = DeduplicatorApiError("falló en el servidor: invalid literal for int(): 'June'", job_id=7, detail="'June'")
+# `400` de datos que el sanitizer no previó (mensaje real del backend develop)
+_REJECTED = DeduplicatorApiError(
+    "Error al enviar deduplicación: 400",
+    http_status=400,
+    detail='{"error": "En csv_file2 (fila 2): el campo obligatorio \'title\' no puede estar vacío."}',
+)
+_CANCELLED = DeduplicatorApiError("El proceso de deduplicación 7 fue cancelado.", job_id=7)
 
 
 # ---------------------------------------------------------------------------
@@ -222,7 +207,6 @@ async def test_transient_exhausted_goes_to_review_and_retries_later(pipeline):
     assert (payload["node"], [o["id"] for o in payload["options"]]) == (
         "ErrorReview[Deduplicate]", ["retry_later", "abort"],
     )
-    run.llm.assert_not_called()  # un error de red no va al agente
 
     values = await run(Command(resume={"option_id": "retry_later"}))
 
@@ -249,7 +233,6 @@ async def test_node_timeout_goes_to_review_without_resubmitting(pipeline, monkey
     assert run.service.calls == 1
     assert payload["node"] == "ErrorReview[Deduplicate]"
     assert run.paused_subgraph_values()["node_errors"]["Deduplicate"].code == "DEDUP_JOB_TIMEOUT"
-    run.llm.assert_not_called()
 
     values = await run(Command(resume={"option_id": "retry_later"}))
 
@@ -294,65 +277,99 @@ async def test_job_that_stops_heartbeating_is_cut_by_the_idle_timeout(pipeline, 
     assert run.service.calls == 1                      # el timeout no se reintenta (reenviaría el job)
     assert payload["node"] == "ErrorReview[Deduplicate]"
     assert run.paused_subgraph_values()["node_errors"]["Deduplicate"].code == "DEDUP_JOB_TIMEOUT"
-    run.llm.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
-# agent_recoverable
+# human_recoverable: CSV rechazado y job fallido (sin agente de N1)
 # ---------------------------------------------------------------------------
 
-@pytest.mark.asyncio
-async def test_agent_recoverable_resolved_by_agent(pipeline):
-    """N1: el servicio rechaza los datos, el agente los repara y Deduplicate se reintenta con éxito."""
-    run = await pipeline([_REJECTED], decision=_decision("high"))
-
-    values = await run(run.state)
-
-    assert run.service.calls == 2  # un rechazo no se reintenta en N0
-    assert run.llm.call_count == 1
-    assert values["recovery_attempts"] == {"Deduplicate": 1}
-    assert values["node_errors"] == {}
-    assert values["pipeline_status"] == "completed"
+def _manual_csv(run, content: str = _GENERIC_CSV) -> str:
+    path = run.tmp_path / "manual.csv"
+    path.write_text(content, encoding="utf-8")
+    return str(path)
 
 
 @pytest.mark.asyncio
-async def test_agent_recoverable_escalates_to_human(pipeline):
-    """N1 → N2: el agente no puede autorreparar; el operador ve su propuesta y la acepta."""
-    run = await pipeline([_REJECTED], decision=_decision("medium"))
+async def test_rejected_csv_goes_to_review_and_manual_csv_resolves(pipeline):
+    """Un `400` de datos va directo a ErrorReview, que muestra la fila; un CSV manual válido lo resuelve."""
+    run = await pipeline([_REJECTED])
 
     values = await run(run.state)
     payload = _interrupt(values)
 
     assert payload["node"] == "ErrorReview[Deduplicate]"
-    assert [o["id"] for o in payload["options"]] == ["accept_proposal", "provide_manual_csv", "abort"]
-    assert any(block["title"] == "Diagnóstico del agente" for block in payload["evidence"])
+    assert [o["id"] for o in payload["options"]] == ["provide_manual_csv", "abort"]
+    blocks = {block["title"]: block for block in payload["evidence"]}
+    assert blocks["Rechazo del Deduplicador"]["items"]["Archivo"] == "ítems a importar (csv_file2)"
+    assert ["title", "Otro"] in blocks["Fila 2 tal como se envió"]["rows"]
     err = run.paused_subgraph_values()["node_errors"]["Deduplicate"]
-    assert [(s.from_category, s.to_category, s.reason) for s in err.escalations] == [
-        (ErrorCategory.AGENT_RECOVERABLE, ErrorCategory.HUMAN_RECOVERABLE, "agent_failed"),
-    ]
+    assert (err.code, err.category, err.escalations) == ("DEDUP_DATA_REJECTED", ErrorCategory.HUMAN_RECOVERABLE, ())
 
-    values = await run(Command(resume={"option_id": "accept_proposal"}))
+    values = await run(Command(resume={"option_id": "provide_manual_csv", "values": {"csv_path": _manual_csv(run)}}))
 
-    assert run.service.calls == 2
-    assert run.llm.call_count == 1
+    assert run.service.calls == 2  # un rechazo no se reintenta en N0
     assert values["pipeline_status"] == "completed"
 
 
 @pytest.mark.asyncio
+async def test_invalid_manual_csv_is_asked_again_without_calling_the_service(pipeline):
+    run = await pipeline([_REJECTED])
+    await run(run.state)
+
+    wrong_ids = _GENERIC_CSV.replace("\n2,", "\n99,")
+    payload = _interrupt(await run(Command(resume={
+        "option_id": "provide_manual_csv", "values": {"csv_path": _manual_csv(run, wrong_ids)},
+    })))
+    assert "mismos 'id'" in payload["feedback"]
+
+    empty_title = _GENERIC_CSV.replace("Otro", "")
+    payload = _interrupt(await run(Command(resume={
+        "option_id": "provide_manual_csv", "values": {"csv_path": _manual_csv(run, empty_title)},
+    })))
+    assert "no puede estar vacío" in payload["feedback"]
+    assert run.service.calls == 1
+
+
+@pytest.mark.asyncio
 async def test_operator_is_asked_again_when_the_fix_is_not_enough(pipeline):
-    """B4/B5: si Deduplicate vuelve a fallar con el agente agotado, se vuelve a preguntar al operador."""
-    run = await pipeline([_REJECTED, _REJECTED], decision=_decision("medium"))
+    """B4/B5: si Deduplicate vuelve a fallar después del CSV manual, se vuelve a preguntar al operador."""
+    run = await pipeline([_REJECTED, _REJECTED])
 
     await run(run.state)
-    payload = _interrupt(await run(Command(resume={"option_id": "accept_proposal"})))
+    payload = _interrupt(await run(Command(resume={
+        "option_id": "provide_manual_csv", "values": {"csv_path": _manual_csv(run)},
+    })))
 
     assert payload["node"] == "ErrorReview[Deduplicate]"
-    assert run.llm.call_count == 1  # el agente no se vuelve a llamar: su presupuesto es 1
 
     values = await run(Command(resume={"option_id": "abort"}))
 
     assert (values["termination"]["kind"], values["termination"]["code"]) == ("human_abort", "OPERATOR_ABORTED")
     assert values["pipeline_status"] == "failed"
+    assert "MetadataReconciliation" not in run.calls
+
+
+@pytest.mark.asyncio
+async def test_cancelled_job_offers_retry_later(pipeline):
+    """Un job cancelado (o FAILED, o un 500) no es un problema de datos: se ofrece reintentar más tarde."""
+    run = await pipeline([_CANCELLED])
+
+    payload = _interrupt(await run(run.state))
+
+    assert [o["id"] for o in payload["options"]] == ["retry_later", "abort"]
+    values = await run(Command(resume={"option_id": "retry_later"}))
+    assert run.service.calls == 2
+    assert values["pipeline_status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_auth_rejection_ends_without_review(pipeline):
+    run = await pipeline([DeduplicatorApiError("Error de autenticación: 401", http_status=401)])
+
+    values = await run(run.state)
+
+    assert _interrupt(values) is None
+    assert (values["termination"]["kind"], values["termination"]["code"]) == ("fatal", "DEDUP_AUTH_REJECTED")
     assert "MetadataReconciliation" not in run.calls
 
 

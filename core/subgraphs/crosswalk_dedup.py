@@ -8,10 +8,9 @@ Encapsula los pasos 1 a 4 del pipeline:
   Paso 2a — MapSourceToGeneric            (crosswalk fuente → genérico)
   Paso 2b — MapSediciToGeneric            (crosswalk SEDICI → genérico, paralelo)
   Paso 2c — EnrichmentSubgraph            (enriquecimiento opcional sobre formato genérico)
-  Paso 3a — PreDedupSanitizer             (sanitización sobre genéricos enriquecidos)
-  Paso 3b — Deduplicate                   (detección de duplicados sobre genéricos enriquecidos)
-  Paso 3c — DedupRecoveryNode             (recuperación reactiva de errores de deduplicación)
-  Paso 3d — ErrorReview[Deduplicate]      (HITL, si la recuperación no resolvió el error)
+  Paso 3a — PreDedupSanitizer             (deja los CSV listos para el Deduplicador, sin inventar metadatos)
+  Paso 3b — Deduplicate                   (detección de duplicados sobre las copias del sanitizer)
+  Paso 3c — ErrorReview[Deduplicate]      (HITL: CSV rechazado o falla del servicio)
   Paso 4  — MetadataReconciliation        (filtrado y join con metadatos originales)
 
 Topología:
@@ -20,8 +19,13 @@ Topología:
     └─ (pdf minio)     → BypassSourceCrosswalk ───────────────────────────────┴→ EnrichmentSubgraph → MapSediciToGeneric → Deduplicate → MetadataReconciliation → END
 
   Regex desconocido:   GenerateSourceCrosswalkConfig → SeparatorRegexReview → FinalizeSourceCrosswalkConfig → MapSourceToGeneric
-  Error de dedup:      Deduplicate ─(router de escalamiento)→ DedupRecoveryNode ─reparado→ Deduplicate
-                                            └─ no reparado → ErrorReview[Deduplicate] ─accept / CSV manual→ Deduplicate · abort→ END
+  Error de dedup:      Deduplicate ─(router de escalamiento)→ ErrorReview[Deduplicate]
+                                            ─CSV manual / reintentar más tarde→ Deduplicate · abort→ END
+  Error fatal (credenciales, pedido inválido) → END: el gate de la fase lo cierra.
+
+No hay un agente de recuperación: los rechazos del Deduplicador son de forma y
+los previene el PreDedupSanitizer, que replica las reglas del backend
+(ver docs/manejo_errores/analisis_errores_deduplicador_csv_reales.md).
 
 Los HITL van en nodos propios: el LLM corre antes y su resultado queda en el
 checkpoint, así que al reanudar no se vuelve a ejecutar (H3).
@@ -50,8 +54,7 @@ from core.nodes.pipeline_nodes import (
     metadata_reconciliation,
 )
 from core.nodes.sanitizer_node import pre_dedup_sanitizer
-from core.agent.dedup_recovery.agent import DEDUP_REVIEW_OPTIONS, dedup_recovery_node, dedup_recovery_presenter
-from core.errors.profiles import review_node_name
+from core.nodes.dedup_review import DEDUP_REVIEW_OPTIONS, dedup_rejection_presenter
 from core.subgraphs.enrichment import build_enrichment_subgraph
 
 
@@ -71,16 +74,6 @@ def route_post_source_crosswalk(state: State) -> str:
     return "MapSourceToGeneric"
 
 
-def route_post_recovery_attempt(state: State) -> str:
-    """
-    Evalúa el resultado del agente de recuperación.
-    Si la autorreparación subsanó la anomalía, reintenta Deduplicate; caso contrario, deriva al operador.
-    """
-    if not state.get("node_errors", {}).get("Deduplicate"):
-        return "Deduplicate"
-    return review_node_name("Deduplicate")
-
-
 @traceable(name="BypassSourceCrosswalk", run_type="chain")
 async def bypass_source_crosswalk(state: State) -> dict:
     """Nodo puente: Si el CSV ya está en formato genérico, simplemente lo copia."""
@@ -92,7 +85,7 @@ async def bypass_source_crosswalk(state: State) -> dict:
 async def build_crosswalk_dedup_subgraph():
     """
     Construye y compila el subgrafo de crosswalk y deduplicación con enriquecimiento,
-    sanitización preventiva y recuperación reactiva con memoria episódica.
+    sanitización preventiva y revisión humana de los errores de deduplicación.
 
     Cada nodo hoja recibe la `RetryPolicy` y el `error_handler` de su perfil
     (`add_node`), y los nodos que pueden fallar salen por el router de
@@ -115,10 +108,9 @@ async def build_crosswalk_dedup_subgraph():
     add_node(graph, "MapSediciToGeneric",            map_sedici_to_generic)
     add_node(graph, "PreDedupSanitizer",             pre_dedup_sanitizer)
     add_node(graph, "Deduplicate",                   deduplicate)
-    add_node(graph, "DedupRecoveryNode",             dedup_recovery_node)
     add_node(graph, "MetadataReconciliation",        metadata_reconciliation)
-    dedup_review = add_error_review(
-        graph, "Deduplicate", options=DEDUP_REVIEW_OPTIONS, presenters={"dedup_recovery": dedup_recovery_presenter},
+    add_error_review(
+        graph, "Deduplicate", options=DEDUP_REVIEW_OPTIONS, presenters={"dedup_rejection": dedup_rejection_presenter},
     )
 
     # Rutas Condicionales para el flujo de la fuente
@@ -147,19 +139,9 @@ async def build_crosswalk_dedup_subgraph():
     add_error_edges(graph, "MapSediciToGeneric", "PreDedupSanitizer")
     add_error_edges(graph, "PreDedupSanitizer", "Deduplicate")
 
-    # Escalamiento post-deduplicación: agente (N1) con presupuesto → ErrorReview (N2) → END
+    # Escalamiento post-deduplicación: ErrorReview (N2) o END. La revisión elige su
+    # destino con Command(goto) según la opción (D21): no tiene aristas de salida.
     add_error_edges(graph, "Deduplicate", "MetadataReconciliation")
-
-    # Borde condicional post-recuperación (reintento o revisión humana, en un nodo aparte: H3).
-    # La revisión elige su destino con Command(goto) según la opción (D21): no tiene aristas de salida.
-    graph.add_conditional_edges(
-        "DedupRecoveryNode",
-        route_post_recovery_attempt,
-        {
-            "Deduplicate":          "Deduplicate",
-            dedup_review.node_name: dedup_review.node_name,
-        },
-    )
 
     graph.add_edge("MetadataReconciliation", END)
 
