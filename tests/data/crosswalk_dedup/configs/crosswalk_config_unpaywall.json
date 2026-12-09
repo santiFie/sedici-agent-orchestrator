@@ -1,0 +1,51 @@
+[
+ [
+  {
+   "left": "id",
+   "replace": "id",
+   "required": true,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "doi",
+   "replace": "doi",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "genre",
+   "replace": "type",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "published_date",
+   "replace": "date",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "journal_issns",
+   "replace": "issn",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "journal_name",
+   "replace": "citation",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  }
+ ],
+ {
+  "original_separator": "||",
+  "replace_separator": "|",
+  "file_delimiter": ","
+ }
+]

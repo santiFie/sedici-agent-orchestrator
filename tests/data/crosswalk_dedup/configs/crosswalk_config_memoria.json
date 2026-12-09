@@ -1,0 +1,44 @@
+[
+ [
+  {
+   "left": "IDMA",
+   "replace": "id",
+   "required": true,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "Título",
+   "replace": "title",
+   "required": true,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "Integrantes",
+   "replace": "author",
+   "required": true,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "AñoEjecución",
+   "replace": "date",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "Tipodoc",
+   "replace": "type",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  }
+ ],
+ {
+  "original_separator": "%",
+  "replace_separator": "|",
+  "file_delimiter": ","
+ }
+]

@@ -1,0 +1,59 @@
+[
+ [
+  {
+   "left": "eid",
+   "replace": "id",
+   "required": true,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "title",
+   "replace": "title",
+   "required": true,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "authors",
+   "replace": "author",
+   "required": true,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "year",
+   "replace": "date",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "document.type",
+   "replace": "type",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "doi",
+   "replace": "doi",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "source.title",
+   "replace": "citation",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  }
+ ],
+ {
+  "original_separator": "||",
+  "replace_separator": "|",
+  "file_delimiter": ",",
+  "separator_regex": "(?<=\\.),\\s*"
+ }
+]
