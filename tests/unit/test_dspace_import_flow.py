@@ -400,3 +400,83 @@ async def test_exclude_bitstreams_defaults_to_true_but_respects_false(fake_dspac
     await import_to_dspace(state)
 
     assert fake_dspace.configs[-1].exclude_bitstreams is expected
+
+
+# ---------------------------------------------------------------------------
+# H7: la importación definitiva no se lanza dos veces
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "first_outcome",
+    [_COMPLETED, _http_error(502), ImportRun("UNKNOWN", "9", "timeout"), ImportRun("FAILED", "9", "error en item_001")],
+    ids=["completed", "lost_response", "unknown", "failed"],
+)
+async def test_import_is_never_launched_twice(fake_dspace, base_state, first_outcome):
+    """
+    Qué verifica: si el nodo se repite (caída antes del checkpoint), no vuelve a lanzar la importación.
+    Por qué importa: duplicaría ítems en el repositorio, y eso no se puede deshacer de forma automática.
+    """
+    fake_dspace.real = first_outcome
+    await import_to_dspace(base_state)
+
+    result = await import_to_dspace(base_state)
+
+    assert fake_dspace.runs == [False]
+    assert result["termination"]["code"] == "IMPORT_OUTCOME_UNKNOWN"
+
+
+@pytest.mark.asyncio
+async def test_import_is_marked_before_launching(fake_dspace, base_state, tmp_path, monkeypatch):
+    """La marca tiene que existir antes del lanzamiento: si no, una caída durante la importación no deja rastro."""
+    marked: list[bool] = []
+
+    def run(client, cfg):
+        marked.append(len(list(tmp_path.glob("import_launch_*.json"))) == 1)
+        return _COMPLETED
+
+    monkeypatch.setattr(import_node_module, "run_import_process", run)
+    await import_to_dspace(base_state)
+    assert marked == [True]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["saf_content", "collection"])
+async def test_another_batch_in_the_same_workspace_is_imported(fake_dspace, base_state, tmp_path, change):
+    """
+    Qué verifica: la marca de un lote no bloquea a otro con distinto SAF o distinta colección.
+    Por qué importa: un segundo lote en el mismo thread reutiliza el `workspace_dir` del estado.
+    """
+    item = tmp_path / "saf" / "item_000"
+    item.mkdir()
+    (item / "dublin_core.xml").write_text("lote A")
+    await import_to_dspace(base_state)
+
+    if change == "saf_content":
+        (item / "dublin_core.xml").write_text("lote B")
+        second = base_state
+    else:
+        second = {**base_state, "dspace_collection": OTHER_COLLECTION}
+
+    assert await import_to_dspace(second) == {}
+    assert fake_dspace.runs == [False, False]
+
+
+@pytest.mark.asyncio
+async def test_rejected_launch_can_be_repeated(fake_dspace, base_state):
+    """Un 4XX de DSpace garantiza que no hubo efectos: la marca se borra y se puede volver a importar."""
+    fake_dspace.real = _http_error(422)
+    await import_to_dspace(base_state)
+    fake_dspace.real = _COMPLETED
+
+    assert await import_to_dspace(base_state) == {}
+    assert fake_dspace.runs == [False, False]
+
+
+@pytest.mark.asyncio
+async def test_import_is_not_launched_without_the_marker(fake_dspace, base_state, tmp_path):
+    """Si no se puede escribir la marca no se importa: no habría protección contra una segunda importación."""
+    result = await import_to_dspace({**base_state, "workspace_dir": str(tmp_path / "no_existe")})
+
+    assert fake_dspace.runs == []
+    assert result["termination"]["code"] == "IMPORT_FAILED"

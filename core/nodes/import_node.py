@@ -14,6 +14,11 @@ Ningún nodo falla en silencio: cada resultado distinto de "completado" deja un
 de la finalización en `termination`.
 La importación definitiva nunca se reintenta de forma automática.
 
+LangGraph puede volver a correr un nodo si el proceso murió antes de guardar el checkpoint. Para no
+importar dos veces, ImportToDspace deja `import_launch_<hash>.json` en el workspace antes de lanzar
+el proceso; si ya existe al entrar, no lanza nada y reporta `IMPORT_OUTCOME_UNKNOWN` (H7). El hash
+identifica el lote (contenido del SAF y colección): otro lote en el mismo workspace se importa igual.
+
 El cliente de DSpace es síncrono: DryRunImport e ImportToDspace lo corren con
 `asyncio.to_thread` para no bloquear el event loop, y su perfil les da un
 `TimeoutPolicy`. Si vence, el hilo sigue hasta que termine su request; el
@@ -23,14 +28,18 @@ clasificador del perfil reporta `DRY_RUN_FAILED` o `IMPORT_OUTCOME_UNKNOWN`.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import os
+from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
 
 import requests
 from langgraph.graph import END
 from langsmith import traceable
 
+from core.clients.job_record import fingerprint_files
 from core.clients.dspace_import_client import (
     DSpaceImportConfig,
     classify_dspace_error,
@@ -54,6 +63,9 @@ _PHASE = "Export"
 _DRY_RUN_NODE = "DryRunImport"
 _APPROVE_NODE = "ApproveImport"
 _IMPORT_NODE = "ImportToDspace"
+
+# Marca de que la importación definitiva de un lote ya se lanzó
+_LAUNCH_MARKER = "import_launch_{batch}.json"
 
 
 def _build_import_config(state: dict, validate_only: bool) -> DSpaceImportConfig:
@@ -246,8 +258,13 @@ async def import_to_dspace(state: dict) -> dict[str, Any]:
       - Rechazo antes de crear el proceso o proceso FAILED → fatal `IMPORT_FAILED`.
       - Sin respuesta confiable (50X o corte al lanzar, sin processId, timeout del
         polling o del nodo) → fatal `IMPORT_OUTCOME_UNKNOWN`: DSpace pudo haber importado ítems.
+      - La importación de este lote ya se había lanzado → fatal `IMPORT_OUTCOME_UNKNOWN`, sin
+        volver a lanzarla.
     """
     cfg = await asyncio.to_thread(_build_import_config, state, validate_only=False)
+    marker_path = await asyncio.to_thread(_launch_marker_path, state, cfg)
+    if await asyncio.to_thread(os.path.exists, marker_path):
+        return _already_launched(marker_path, cfg)
 
     try:
         # `read_dspace_credentials` lee el .env: va dentro del hilo
@@ -258,6 +275,18 @@ async def import_to_dspace(state: dict) -> dict[str, Any]:
         # Todavía no se envió nada: no hubo efectos en DSpace
         return _fatal(
             "IMPORT_FAILED", _IMPORT_NODE, f"No se pudo autenticar en DSpace: {exc}",
+            collection=cfg.collection, detail=str(exc),
+        )
+
+    try:
+        await asyncio.to_thread(_write_launch_marker, marker_path, cfg)
+    except FileExistsError:
+        return _already_launched(marker_path, cfg)
+    except OSError as exc:
+        # Sin la marca no hay protección contra una segunda importación: mejor no lanzarla
+        return _fatal(
+            "IMPORT_FAILED", _IMPORT_NODE,
+            f"No se lanzó la importación porque no se pudo escribir '{marker_path}': {exc}",
             collection=cfg.collection, detail=str(exc),
         )
 
@@ -274,6 +303,8 @@ async def import_to_dspace(state: dict) -> dict[str, Any]:
                 "Verificar en DSpace si se crearon ítems antes de reintentar.",
                 collection=cfg.collection, detail=str(exc),
             )
+        # DSpace rechazó el pedido: no hubo efectos y se puede volver a lanzar
+        await asyncio.to_thread(_remove_launch_marker, marker_path)
         return _fatal(
             "IMPORT_FAILED", _IMPORT_NODE, f"DSpace rechazó la importación: {exc}",
             collection=cfg.collection, detail=str(exc),
@@ -303,6 +334,56 @@ async def import_to_dspace(state: dict) -> dict[str, Any]:
         items_imported, cfg.collection,
     )
     return {}
+
+
+def _launch_marker_path(state: Mapping[str, Any], cfg: DSpaceImportConfig) -> str:
+    """Ruta de la marca del lote, identificado por la colección y por los nombres y el contenido del SAF."""
+    paths = sorted(os.path.join(root, name) for root, _, names in os.walk(cfg.saf_dir) for name in names)
+    relative = [os.path.relpath(path, cfg.saf_dir) for path in paths]
+    identity = json.dumps([cfg.collection, relative, fingerprint_files(paths)])
+    batch = hashlib.sha256(identity.encode()).hexdigest()[:16]
+    workspace = state.get("workspace_dir") or os.path.dirname(os.path.abspath(cfg.saf_dir))
+    return os.path.join(workspace, _LAUNCH_MARKER.format(batch=batch))
+
+
+def _write_launch_marker(path: str, cfg: DSpaceImportConfig) -> None:
+    """
+    Crea la marca de lanzamiento y la baja a disco antes de volver.
+
+    Raises:
+        FileExistsError: si la importación ya se había lanzado.
+        OSError: si no se puede escribir (no queda una marca a medias).
+    """
+    content = {
+        "launched_at": datetime.now(timezone.utc).isoformat(),
+        "collection": cfg.collection,
+        "saf_dir": cfg.saf_dir,
+    }
+    with open(path, "x", encoding="utf-8") as fh:
+        try:
+            json.dump(content, fh, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
+        except OSError:
+            os.remove(path)
+            raise
+
+
+def _remove_launch_marker(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError as exc:
+        logger.warning("[ImportToDSpace] No se pudo borrar '%s': %s", path, exc)
+
+
+def _already_launched(marker_path: str, cfg: DSpaceImportConfig) -> dict[str, Any]:
+    return _fatal(
+        "IMPORT_OUTCOME_UNKNOWN", _IMPORT_NODE,
+        "La importación de este mismo lote ya se había lanzado antes y no se repitió, para no duplicar "
+        "ítems. Verificar en DSpace cómo terminó. Solo si no creó ningún ítem, borrar "
+        f"'{marker_path}' para poder importarlo de nuevo.",
+        collection=cfg.collection, mapfile_path=cfg.mapfile_path or None,
+    )
 
 
 def _save_mapfile(content: Optional[str], mapfile_path: str) -> None:
