@@ -34,7 +34,7 @@ Se prueban de forma exhaustiva los nodos de los 4 subgrafos del pipeline a trav�
 | `test_saf_node.py` | `export_nodes.py` | Empaquetado en estructura Simple Archive Format (SAF) | Generación de `dublin_core.xml`, `metadata_sedici.xml` y `contents` |
 | `test_sanitizer_node.py` | `sanitizer_node.py` | `PreDedupSanitizer`: deja los CSV para el Deduplicador en un estado que el backend acepta, sin inventar metadatos | Ver la sección *PreDedupSanitizer* más abajo |
 | `test_dedup_input_rules.py` | `dedup_input_rules.py` | Réplica de la validación de `csv_to_list` del Deduplicador (`develop`) | Cada error E1–E7 del backend, con su fila y su campo |
-| `test_dedup_review.py` | `dedup_review.py` | Opciones y evidencia de `ErrorReview[Deduplicate]` | CSV manual validado (backend y mismos `id`), fila rechazada tal como se envió |
+| `test_dedup_review.py` | `dedup_review.py` | Opciones y evidencia de `ErrorReview[Deduplicate]` | CSV manual validado (backend y mismos `id`), copia anterior guardada como `.bak-N`, fila rechazada tal como se envió |
 | `test_target_crosswalk_agent.py` | `target_crosswalk_agent.py` | Agente generador de configuraciones de crosswalk hacia SEDICI | Inferencia mockeada del esquema destino y validación de reglas |
 | `test_termination_node.py` | `termination_node.py` | Cierre del pipeline (`FinalizePipeline`) y helpers de finalización | `pipeline_status` según la finalización, cierre como `unresolved` del error abierto, conservando su code (H4), y fase asignada a cada nodo |
 
@@ -53,14 +53,14 @@ El sanitizer garantiza que los dos CSV que se envían al Deduplicador pasan su v
 | Archivo | Para qué | Qué se le puede hacer |
 |:---|:---|:---|
 | Fuente saneada (`sanitized_source_csv_path`) | Metadatos que se reconcilian e importan | Solo correcciones verdaderas (fecha inequívoca, tipo inferido con evidencia), sin las filas en cuarentena y con la columna `dedup_row_id` |
-| Genérico (`generic_source_csv_path`) | Base del enriquecimiento | `id` = clave de fila y las mismas correcciones |
+| Genérico (`generic_source_csv_path`) | Comparar y propagar el enriquecimiento | `id` = clave de fila y las mismas correcciones. Se escribe en un archivo aparte (`<genérico>_sanitized.csv`) y el estado pasa a apuntar a él: el original no cambia y el nodo se puede repetir (H7) |
 | Copias para el Deduplicador (`dedup_source_csv_path`, `dedup_sedici_csv_path`) | Solo pasar la validación del backend | Proyección de columnas, sin separadores de línea, celdas truncadas y, solo en la de SEDICI, placeholders |
 
 `test_sanitizer_node.py` verifica en todos los casos estas invariantes:
 - las dos copias pasan `validate_file` (la réplica de `test_dedup_input_rules.py`);
 - el CSV de origen no cambia;
 - ninguna corrección tiene `row_id="nan"` ni el valor `"Desconocido"`, y la columna `doi` no se toca;
-- `pending_to_review.csv` conserva lo que ya tenía.
+- `pending_to_review.csv` conserva lo que ya tenía, y repetir el nodo no duplica filas.
 
 Y estos resultados:
 

@@ -227,7 +227,7 @@ def test_doaj_like_batch(tmp_path: Path):
     pending = pd.read_csv(result["pending_to_review_csv_path"], dtype=str, keep_default_na=False)
     assert list(pending["quarantine_reason"]) == ["Sin fecha", "Sin autor válido"]
 
-    generic_after = pd.read_csv(state["generic_source_csv_path"], dtype=str, keep_default_na=False)
+    generic_after = pd.read_csv(result["generic_source_csv_path"], dtype=str, keep_default_na=False)
     assert list(generic_after["id"]) == ["10.1/a", "item_2"]
     dedup = pd.read_csv(result["dedup_source_csv_path"], dtype=str, keep_default_na=False)
     assert "citation" not in dedup.columns, "la copia solo lleva las columnas del Deduplicador"
@@ -399,3 +399,44 @@ def test_works_without_source_or_sedici(tmp_path: Path):
     assert result["applied_corrections"][0]["cleaned"] == "1999-06"
     assert "sanitized_source_csv_path" not in result
     assert validate_file(result["dedup_source_csv_path"], "csv_file2") == []
+
+
+def test_running_twice_from_the_same_state_gives_the_same_result(tmp_path: Path):
+    """
+    Qué verifica: repetir el nodo con el mismo estado produce los mismos archivos y no duplica la cuarentena.
+    Por qué importa: LangGraph repite el nodo si el proceso muere antes del checkpoint (H7). Antes se recortaba
+    `generic_source.csv` en el lugar y la segunda corrida fallaba con `SANITIZER_SOURCE_MISALIGNED`.
+    """
+    generic = [_row(id="1", date="2021-May"), _row(id="2", title=""), _row(id="", date="s/f"), _row(id="4")]
+    state = _setup(tmp_path, generic, pending=[{"id": "previa", "title": "De la curación"}])
+
+    def snapshot() -> dict[str, bytes]:
+        return {path.name: path.read_bytes() for path in tmp_path.iterdir()}
+
+    first, files = _run(state), snapshot()
+    second = _run(state)
+
+    assert second == first and "termination" not in second
+    assert snapshot() == files
+    pending = pd.read_csv(first["pending_to_review_csv_path"], dtype=str, keep_default_na=False)
+    assert list(pending["dedup_row_id"]) == ["", "2", "item_3"]
+
+
+def test_second_batch_in_the_same_workspace_keeps_its_quarantine(tmp_path: Path):
+    """
+    Qué verifica: otro lote del mismo thread conserva sus filas en cuarentena aunque repita claves, y no pisa su entrada.
+    Por qué importa: los ids autoincrementales se repiten entre lotes; comparar solo la clave perdía ítems en silencio.
+    """
+    first = _run(_setup(tmp_path, [_row(id="1"), _row(id="2", title="")]))
+
+    rows = [_row(id="1"), _row(id="2", title="Del segundo lote", author="")]
+    state = {**_setup(tmp_path, rows), **first, "applied_corrections": []}
+    generic_input = Path(state["generic_source_csv_path"])
+    pd.DataFrame(rows).to_csv(generic_input, index=False)
+    before = _sha(generic_input)
+    second = _run(state)
+
+    assert _sha(generic_input) == before
+    assert second["generic_source_csv_path"] != str(generic_input)
+    pending = pd.read_csv(second["pending_to_review_csv_path"], dtype=str, keep_default_na=False)
+    assert list(pending["title"]) == ["", "Del segundo lote"]

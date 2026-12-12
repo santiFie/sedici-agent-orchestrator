@@ -12,7 +12,9 @@ archivos con roles separados:
   - **Genérico** (`generic_source_csv_path`): sin las filas en cuarentena, con
     `id` = clave de fila y con las correcciones verdaderas (fecha inequívoca,
     tipo inferido con evidencia). Esas correcciones se registran en
-    `applied_corrections` y la reconciliación las aplica a los metadatos.
+    `applied_corrections` y la reconciliación las aplica a los metadatos. Se escribe en un
+    archivo aparte (`<genérico>_sanitized.csv`) y el estado pasa a apuntar a él: así el
+    nodo se puede repetir desde el mismo checkpoint, porque sus entradas no cambian (H7).
   - **Copias para el Deduplicador** (`dedup_source_csv_path`,
     `dedup_sedici_csv_path`): solo las columnas que usa el servicio, sin
     separadores de línea dentro de las celdas y con las celdas truncadas. Solo
@@ -64,6 +66,7 @@ _REQUIRED_COLUMNS = ("title", "author", "date")
 _CREATABLE_COLUMNS = ("id", "type")
 
 ROW_KEY_COLUMN = "dedup_row_id"
+_SANITIZED_SUFFIX = "_sanitized"
 
 # ---------------------------------------------------------------------------
 # Fechas
@@ -297,6 +300,18 @@ def _output_path(state: Mapping[str, Any], key: str, workspace: str, filename: s
     return state.get(key) or os.path.join(workspace, filename)
 
 
+def _sanitized_generic_path(generic_path: str, workspace: str) -> str:
+    """
+    Dónde escribir el genérico saneado: nunca es el archivo de entrada.
+
+    Un segundo lote en el mismo thread entra con la ruta que dejó el primero (`..._sanitized.csv`):
+    en ese caso se quita el sufijo, y los dos nombres se alternan.
+    """
+    stem, extension = os.path.splitext(os.path.basename(generic_path))
+    stem = stem.removesuffix(_SANITIZED_SUFFIX) if stem.endswith(_SANITIZED_SUFFIX) else stem + _SANITIZED_SUFFIX
+    return os.path.join(workspace, stem + extension)
+
+
 def _write_dedup_copy(df: pd.DataFrame, path: str) -> None:
     """Copia para el Deduplicador: solo sus columnas, sin separadores de línea y con celdas truncadas."""
     columns = [column for column in DEDUP_COLUMNS if column in df.columns]
@@ -305,10 +320,20 @@ def _write_dedup_copy(df: pd.DataFrame, path: str) -> None:
 
 
 def _append_pending(df_pending: pd.DataFrame, path: str) -> None:
-    """Agrega filas a `pending_to_review.csv` sin pisar las que dejó otra etapa (p. ej. la curación)."""
+    """
+    Agrega filas a `pending_to_review.csv` sin pisar las que dejó otra etapa (p. ej. la curación).
+
+    Una fila idéntica a otra del archivo la agregó una ejecución anterior del nodo: no se repite. La
+    clave sola no alcanza, porque otro lote del mismo workspace puede usar las mismas (`1`, `item_2`).
+    """
     if os.path.isfile(path) and os.path.getsize(path) > 0:
         try:
             previous = _read_csv(path)
+            columns = list(df_pending.columns)
+            if set(columns) <= set(previous.columns):
+                known = set(previous[columns].itertuples(index=False, name=None))
+                is_new = [row not in known for row in df_pending.itertuples(index=False, name=None)]
+                df_pending = df_pending[is_new]
             df_pending = pd.concat([previous, df_pending], ignore_index=True, sort=False).fillna("")
         except Exception as exc:  # noqa: BLE001 - un pending ilegible no debe perder las filas nuevas
             logger.warning("[PreDedupSanitizer] No se pudo leer '%s' para agregar filas: %s", path, exc)
@@ -392,7 +417,7 @@ def pre_dedup_sanitizer(state: dict) -> dict[str, Any]:
     Entrada: `generic_source_csv_path`, `generic_sedici_csv_path` y el CSV fuente
     (`curated_csv_path` o `source_csv_path`).
 
-    Salida: `applied_corrections`, `pending_to_review_csv_path`,
+    Salida: `generic_source_csv_path` (el genérico saneado), `applied_corrections`, `pending_to_review_csv_path`,
     `sanitized_source_csv_path`, `dedup_row_id_column`, `dedup_source_csv_path`
     y `dedup_sedici_csv_path` (ver el docstring del módulo).
     """
@@ -532,7 +557,9 @@ def pre_dedup_sanitizer(state: dict) -> dict[str, Any]:
 
     # 6. Escritura: genérico, fuente saneada y copias para el Deduplicador
     df_kept = df[kept]
-    df_kept.to_csv(csv_path, index=False)
+    sanitized_generic_path = _sanitized_generic_path(csv_path, workspace)
+    df_kept.to_csv(sanitized_generic_path, index=False)
+    updates["generic_source_csv_path"] = sanitized_generic_path
 
     if df_source is not None:
         row_key_column = ROW_KEY_COLUMN
