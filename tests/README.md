@@ -121,6 +121,8 @@ pytest tests/evals/agents/curator/test_curator_decisions.py -s -v
 pytest tests/ -m "not eval and not llm_eval" -v
 ```
 
+> **Trazas de LangSmith:** están apagadas en los tests unitarios y de integración para no consumir la cuota mensual (`conftest.py` de la raíz). Los evals usan la configuración del `.env`.
+
 ---
 
 ## 💰 Matriz de Costos, Tiempos y Recursos
