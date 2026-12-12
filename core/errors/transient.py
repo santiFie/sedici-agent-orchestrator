@@ -14,9 +14,9 @@ Se reconocen los errores de `requests` (cliente de DSpace) y de `httpx`
 (clientes de crosswalk, deduplicador y enriquecedores).
 
 `NodeTimeoutError` (vence el `TimeoutPolicy` del nodo) **no** es transitorio a
-propósito: reintentar el nodo vuelve a enviar el job entero, porque todavía no
-se reanuda por `job_id` (H7). El clasificador del nodo lo traduce a su code de
-timeout y el escalamiento lo lleva a la revisión "reintentar más tarde".
+propósito: el nodo ya esperó todo su plazo, y repetirlo enseguida esperaría otro
+igual. En `Deduplicate`, además, vencer el plazo cancela el job. El clasificador
+del nodo lo traduce a su code de timeout y el escalamiento decide cómo seguir.
 """
 
 from __future__ import annotations

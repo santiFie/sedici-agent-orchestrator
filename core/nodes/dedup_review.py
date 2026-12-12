@@ -94,6 +94,16 @@ def manual_csv_fields(
     return ManualCsvFields
 
 
+def _backup(path: str) -> str:
+    """Guarda una copia de `path` como `<nombre>.bak-N<ext>`, sin pisar las anteriores."""
+    stem, extension = os.path.splitext(path)
+    number = 1
+    while os.path.exists(backup := f"{stem}.bak-{number}{extension}"):
+        number += 1
+    shutil.copy(path, backup)
+    return backup
+
+
 class ManualCsvOption(OptionHandler[ErrorContract]):
     """Reemplaza la copia que se envía al Deduplicador por un CSV corregido y validado."""
 
@@ -114,8 +124,12 @@ class ManualCsvOption(OptionHandler[ErrorContract]):
     def apply(self, subject: ErrorContract, values: dict[str, Any], state: Mapping[str, Any]) -> dict[str, Any]:
         target = values["target"]
         destination = dedup_input_path(state, target)
+        backup = _backup(destination)
         shutil.copy(values["csv_path"], destination)
-        logger.info("[ErrorReview[Deduplicate]] CSV manual '%s' copiado sobre '%s'.", values["csv_path"], destination)
+        logger.info(
+            "[ErrorReview[Deduplicate]] CSV manual '%s' copiado sobre '%s' (la copia anterior quedó en '%s').",
+            values["csv_path"], destination, backup,
+        )
         return clear_error(_NODE)
 
 

@@ -28,8 +28,12 @@ Cuánto espera (el paso 3):
   sigue vivo; si el job murió con él, vence `stall_timeout`.
 
   Al abortar la espera (falta de progreso, tope absoluto o cancelación del nodo) se pide la
-  cancelación del job (`PATCH`) como mejor esfuerzo: el backend puede perderla por una carrera
-  (ver relevamiento_backend_nacho.md §7.2).
+  cancelación del job (`PATCH`) como mejor esfuerzo. La excepción es un backend que no responde: el
+  job puede seguir vivo, así que no se cancela y queda para retomarlo.
+
+Reanudación (H7): con un `job_store`, el job queda registrado en disco apenas se envía y una segunda
+llamada con las mismas entradas lo retoma (o solo descarga el resultado, si ya terminó) en lugar de
+recalcularlo. El registro se borra cuando el job se cancela o ya no puede dar un resultado.
 """
 
 from __future__ import annotations
@@ -44,6 +48,13 @@ from typing import Callable, Optional
 import httpx
 
 from core.clients.base_client import JwtRestClient, JwtRestClientError, read_file_bytes
+from core.clients.job_record import (
+    JobRecord,
+    JobRecordStore,
+    download_error_discards_job,
+    find_resumable_job,
+    fingerprint_files,
+)
 from core.errors.transient import TRANSIENT_HTTP_STATUSES
 
 logger = logging.getLogger(__name__)
@@ -52,6 +63,9 @@ logger = logging.getLogger(__name__)
 _STATUS_FINISHED  = "FINISHED"
 _STATUS_FAILED    = "FAILED"
 _STATUS_CANCELLED = "CANCELLED"
+
+# Nombre del servicio en el registro de jobs
+_SERVICE = "deduplicator"
 
 # Cada cuánto se loguea el avance de un job largo
 _LOG_EVERY_S = 60.0
@@ -67,8 +81,13 @@ def _description(source_name: str) -> str:
 
 
 class DeduplicatorApiError(JwtRestClientError):
-    """Excepción lanzada ante errores con la API de deduplicación."""
-    pass
+    """
+    Excepción lanzada ante errores con la API de deduplicación.
+
+    `job_cancelled` indica que el cliente abandonó el job y pidió su cancelación: no se puede retomar.
+    """
+
+    job_cancelled: bool = False
 
 
 class DeduplicatorClient(JwtRestClient):
@@ -142,6 +161,7 @@ class DeduplicatorClient(JwtRestClient):
         source_name: str,
         multithread: bool = False,
         on_progress: Optional[Callable[[float], None]] = None,
+        job_store: Optional[JobRecordStore] = None,
     ) -> bytes:
         """
         Ejecuta el proceso completo de deduplicación y retorna el CSV de resultados en bytes.
@@ -153,31 +173,107 @@ class DeduplicatorClient(JwtRestClient):
             multithread:    Si el servidor debe usar procesamiento multihilo.
             on_progress:    Se llama con el `progress` (0-100) al empezar la espera y cada vez que
                             cambia. El nodo lo usa de heartbeat para el `idle_timeout` de LangGraph.
+            job_store:      Dónde registrar el job para poder retomarlo. None = siempre se envía uno nuevo.
 
         Returns:
             Contenido del CSV de resultados de deduplicación como bytes.
         """
         await self._ensure_authenticated()
-        job_data = await self._post_job(csv_file1_path, csv_file2_path, source_name, multithread)
-        job_id = job_data["id"]
-        logger.info(
-            "[DeduplicatorClient] Job de deduplicación %s iniciado (csv1=%s filas, csv2=%s filas).",
-            job_id, job_data.get("csv1_length"), job_data.get("csv2_length"),
-        )
+        if job_store is None:
+            job_data = await self._start_job(csv_file1_path, csv_file2_path, source_name, multithread)
+            await self._wait_for_job(
+                job_data["id"],
+                csv1_length=job_data.get("csv1_length"),
+                csv2_length=job_data.get("csv2_length"),
+                on_progress=on_progress,
+            )
+            return await self._download_results(job_data["id"])
 
-        await self._wait_for_job(
-            job_id,
-            csv1_length=job_data.get("csv1_length"),
-            csv2_length=job_data.get("csv2_length"),
-            on_progress=on_progress,
-        )
-        logger.info("[DeduplicatorClient] Job %s completado. Descargando resultados.", job_id)
-
-        return await self._download_results(job_id)
+        fingerprint = await asyncio.to_thread(fingerprint_files, (csv_file1_path, csv_file2_path))
+        try:
+            record = await find_resumable_job(
+                job_store,
+                service=_SERVICE,
+                base_url=self.base_url,
+                fingerprint=fingerprint,
+                fetch_job=lambda job_id: self._session.get(self._job_url(job_id)),
+                error_class=self.error_class,
+            )
+        except asyncio.CancelledError:
+            await asyncio.shield(self._abandon_job(job_store))
+            raise
+        if record is None:
+            job_data = await self._start_job(csv_file1_path, csv_file2_path, source_name, multithread)
+            record = JobRecord(
+                service=_SERVICE,
+                base_url=self.base_url,
+                job_id=job_data["id"],
+                fingerprint=fingerprint,
+                creation_date=job_data.get("creation_date"),
+                csv1_length=job_data.get("csv1_length"),
+                csv2_length=job_data.get("csv2_length"),
+            )
+            try:
+                await asyncio.to_thread(job_store.save, record)
+            except asyncio.CancelledError:
+                await asyncio.shield(self._abandon_job(job_store, record))
+                raise
+        return await self._download_recorded(record, job_store, on_progress)
 
     # ------------------------------------------------------------------
     # Métodos internos
     # ------------------------------------------------------------------
+
+    def _job_url(self, job_id: int) -> str:
+        return self._url(f"/api/tool/deduplicator/jobs/{job_id}/")
+
+    async def _start_job(
+        self, csv1_path: str, csv2_path: str, source_name: str, multithread: bool,
+    ) -> dict:
+        """Envía el job y registra en el log su id y sus tamaños."""
+        job_data = await self._post_job(csv1_path, csv2_path, source_name, multithread)
+        logger.info(
+            "[DeduplicatorClient] Job de deduplicación %s iniciado (csv1=%s filas, csv2=%s filas).",
+            job_data["id"], job_data.get("csv1_length"), job_data.get("csv2_length"),
+        )
+        return job_data
+
+    async def _abandon_job(self, job_store: JobRecordStore, record: Optional[JobRecord] = None) -> None:
+        """Cancela el job registrado y lo olvida: se canceló el run antes de empezar a esperarlo."""
+        record = record or await asyncio.to_thread(job_store.load)
+        if record is not None:
+            await self._cancel_job(record.job_id)
+            await asyncio.to_thread(job_store.clear)
+
+    async def _download_recorded(
+        self,
+        record: JobRecord,
+        job_store: JobRecordStore,
+        on_progress: Optional[Callable[[float], None]],
+    ) -> bytes:
+        """Espera y descarga un job registrado, y descarta el registro si el job ya no sirve."""
+        try:
+            await self._wait_for_job(
+                record.job_id,
+                csv1_length=record.csv1_length,
+                csv2_length=record.csv2_length,
+                on_progress=on_progress,
+            )
+        except asyncio.CancelledError:
+            # `_wait_for_job` ya pidió la cancelación del job
+            await asyncio.shield(asyncio.to_thread(job_store.clear))
+            raise
+        except DeduplicatorApiError as exc:
+            if exc.job_cancelled:
+                await asyncio.to_thread(job_store.clear)
+            raise
+
+        try:
+            return await self._download_results(record.job_id)
+        except DeduplicatorApiError as exc:
+            if download_error_discards_job(exc.http_status):
+                await asyncio.to_thread(job_store.clear)
+            raise
 
     async def _submit_job(
         self,
@@ -237,19 +333,22 @@ class DeduplicatorClient(JwtRestClient):
 
         Se espera mientras `progress` cambie. Falla si pasan `stall_timeout` segundos sin
         cambios o si se supera el tope absoluto `poll_timeout` (si hay uno); en ambos casos
-        `timed_out=True` y se pide la cancelación del job. Si la tarea se cancela (por ejemplo,
-        el `idle_timeout` del nodo), también se pide la cancelación antes de propagar.
+        `timed_out=True` y, si el backend responde, se pide la cancelación del job
+        (`job_cancelled=True`). Si la última consulta no tuvo respuesta no se cancela: el job puede
+        seguir vivo. Si la tarea se cancela (por ejemplo, el `idle_timeout` del nodo), también se
+        pide la cancelación antes de propagar.
 
         Raises:
             DeduplicatorApiError: Si el job falla, fue cancelado, o se supera el timeout.
         """
-        status_url = self._url(f"/api/tool/deduplicator/jobs/{job_id}/")
+        status_url = self._job_url(job_id)
         stall_timeout = self.stall_timeout or self.estimate_stall_timeout(csv1_length, csv2_length)
         started = time.monotonic()
         deadline = None if self.poll_timeout is None else started + self.poll_timeout
         last_progress: Optional[float] = None
         last_change = started
         last_log = started
+        backend_responds = True
 
         if on_progress:
             on_progress(0.0)
@@ -265,6 +364,7 @@ class DeduplicatorClient(JwtRestClient):
                 except httpx.TransportError as exc:
                     # Un corte de red o un reinicio del backend no tiene por qué perder un job de horas:
                     # se sigue consultando y, si el job no reaparece avanzando, vence `stall_timeout`
+                    backend_responds = False
                     logger.warning("[DeduplicatorClient] Job %s: no se pudo consultar el estado (%s).", job_id, exc)
                     if time.monotonic() - last_change > stall_timeout:
                         raise DeduplicatorApiError(
@@ -274,7 +374,8 @@ class DeduplicatorClient(JwtRestClient):
                             timed_out=True,
                         ) from exc
                     continue
-                if not response.is_success and response.status_code in TRANSIENT_HTTP_STATUSES:
+                backend_responds = response.is_success or response.status_code not in TRANSIENT_HTTP_STATUSES
+                if not backend_responds:
                     logger.warning("[DeduplicatorClient] Job %s: el backend respondió %s al consultar el estado.", job_id, response.status_code)
                     if time.monotonic() - last_change > stall_timeout:
                         raise DeduplicatorApiError(
@@ -352,8 +453,9 @@ class DeduplicatorClient(JwtRestClient):
             await asyncio.shield(self._cancel_job(job_id))
             raise
         except DeduplicatorApiError as exc:
-            if exc.timed_out:
+            if exc.timed_out and backend_responds:
                 await self._cancel_job(job_id)
+                exc.job_cancelled = True
             raise
 
     @staticmethod
@@ -367,23 +469,18 @@ class DeduplicatorClient(JwtRestClient):
     async def _cancel_job(self, job_id: int) -> None:
         """
         Pide la cancelación del job (`PATCH /jobs/{id}/`). Mejor esfuerzo: nunca lanza.
-
-        El backend puede perder la cancelación (el motor guarda el objeto completo en cada fila y
-        pisa `cancelled`): ver relevamiento_backend_nacho.md §7.2.
         """
         try:
             response = await self._session.patch(
-                self._url(f"/api/tool/deduplicator/jobs/{job_id}/"), timeout=httpx.Timeout(5.0),
+                self._job_url(job_id), timeout=httpx.Timeout(5.0),
             )
-            logger.warning(
-                "[DeduplicatorClient] Se pidió cancelar el job %s (HTTP %s); el backend puede no respetarlo.",
-                job_id, response.status_code,
-            )
+            logger.warning("[DeduplicatorClient] Se pidió cancelar el job %s (HTTP %s).", job_id, response.status_code)
         except Exception as exc:  # noqa: BLE001 - la cancelación nunca debe tapar el error original
             logger.warning("[DeduplicatorClient] No se pudo cancelar el job %s: %s", job_id, exc)
 
     async def _download_results(self, job_id: int) -> bytes:
         """Descarga el CSV de resultados del job finalizado."""
+        logger.info("[DeduplicatorClient] Job %s completado. Descargando resultados.", job_id)
         url = self._url(f"/api/tool/deduplicator/jobs/{job_id}/results/")
         response = await self._session.get(url)
 

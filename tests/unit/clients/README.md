@@ -28,7 +28,12 @@ Estas pruebas aseguran que los clientes mantengan **resiliencia de red**, gestio
 3. **Mecanismos de Polling Asíncrono:**
    - Verificación del bucle de sondeo para tareas de deduplicación de larga duración (`check_task_status`).
    - Control de límites de tiempo de espera (`timeout`) y cancelación controlada.
-4. **Serialización y Deserialización de Payloads:**
+4. **Reanudación de Jobs (H7):** `test_job_record.py` y `test_job_resume.py`
+   - El registro en disco (`<csv de salida>.job.json`): ida y vuelta, registro ilegible y `fingerprint` de las entradas.
+   - Cuántos jobs recibe un backend simulado que conserva su estado: un `503` después del envío no genera un segundo job.
+   - Cuándo se descarta un job: entradas distintas, job fallido, cancelado, borrado o ajeno, y esperas abandonadas.
+   - Los nodos reales con su `RetryPolicy`: tres intentos, un solo envío.
+5. **Serialización y Deserialización de Payloads:**
    - Envío de archivos en formato `multipart/form-data` (CSVs de entrada y configuraciones JSON).
    - Parseo seguro de respuestas en streaming o binarias (CSVs reconciliados devueltos por el backend).
 

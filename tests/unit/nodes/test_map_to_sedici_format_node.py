@@ -15,7 +15,7 @@ Verifica:
 import io
 import os
 import tempfile
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pandas as pd
 import pytest
@@ -87,7 +87,10 @@ async def test_map_to_sedici_format_success(mock_crosswalk_state):
         mock_client.run_crosswalk.assert_called_once_with(
             csv_path=state["reconciled_csv_path"],
             config_path=state["sedici_target_crosswalk_config"],
+            job_store=ANY,
         )
+        job_store = mock_client.run_crosswalk.call_args.kwargs["job_store"]
+        assert job_store.path == state["sedici_ready_csv_path"] + ".job.json"
 
         # Verificar que el archivo de salida fue creado con el contenido esperado
         out_path = state["sedici_ready_csv_path"]

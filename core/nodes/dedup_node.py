@@ -17,6 +17,10 @@ SEDICI. El nodo no tiene un tope de tiempo total: el cliente espera mientras el 
 avance y el nodo le pasa su heartbeat, que mantiene vivo el `idle_timeout` de LangGraph (ver el
 perfil de `Deduplicate`). Si el job deja de avanzar, el cliente falla con `timed_out` y se clasifica
 como `DEDUP_JOB_TIMEOUT`.
+
+Reanudación (H7): el job queda registrado junto al CSV de salida. Si el nodo vuelve a correr con las
+mismas entradas (reintento, "reintentar más tarde", caída del proceso), retoma ese job en lugar de
+recalcular la deduplicación.
 """
 
 from __future__ import annotations
@@ -32,6 +36,7 @@ from langgraph.runtime import get_runtime
 from langsmith import traceable
 
 from core.clients.deduplicator_client import DeduplicatorClient
+from core.clients.job_record import JobRecordStore
 from core.errors.report import build_error, clear_error, report
 from core.nodes.crosswalk_nodes import _save_csv
 
@@ -59,6 +64,7 @@ async def deduplicate(state: dict) -> dict[str, Any]:
     await asyncio.to_thread(_log_csv_columns, sedici_csv, "SEDICI")
     await asyncio.to_thread(_log_csv_columns, source_csv, "origen")
 
+    output_path = state["dedup_output_csv_path"]
     client = DeduplicatorClient()
     try:
         csv_bytes = await client.detect_duplicates(
@@ -66,11 +72,11 @@ async def deduplicate(state: dict) -> dict[str, Any]:
             csv_file2_path=source_csv,
             source_name=source_name,
             on_progress=_heartbeat(),
+            job_store=JobRecordStore.for_output(output_path),
         )
     finally:
         await client.aclose()
 
-    output_path = state["dedup_output_csv_path"]
     try:
         result = await asyncio.to_thread(_save_csv, csv_bytes, output_path)
     except OSError as exc:

@@ -7,6 +7,8 @@ El flujo completo (interrupt, reanudación y reintento) está en
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -83,6 +85,20 @@ class TestManualCsvOption:
         option = ManualCsvOption().option_for(_rejection(file="csv_file1"), state)
         assert option.fields.model_fields["target"].default == "csv_file1"
         assert ManualCsvOption.option.fields is None, "la opción compartida no se modifica"
+
+    def test_every_replaced_copy_is_kept(self, copies, tmp_path):
+        """Dos correcciones seguidas conservan las dos copias anteriores: permiten revisar qué se envió en cada intento."""
+        state = {"dedup_source_csv_path": copies["csv_file2"], "dedup_sedici_csv_path": copies["csv_file1"]}
+        sent = Path(copies["csv_file2"])
+        versions = [sent.read_text()]
+        for title in ("Dos bis", "Dos ter"):
+            versions.append(_CSV.replace("Dos", title))
+            values = {"csv_path": _manual(tmp_path, versions[-1]), "target": "csv_file2"}
+            ManualCsvOption().apply(_rejection(), values, state)
+
+        assert sent.read_text() == versions[2]
+        backups = [sent.with_name(f"{sent.stem}.bak-{number}{sent.suffix}").read_text() for number in (1, 2)]
+        assert backups == versions[:2]
 
     def test_options_are_offered_without_an_agent_decision(self):
         assert [handler.option.id for handler in DEDUP_REVIEW_OPTIONS] == ["provide_manual_csv"]

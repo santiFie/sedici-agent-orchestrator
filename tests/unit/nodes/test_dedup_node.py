@@ -46,7 +46,10 @@ class TestDeduplicateNode:
                 csv_file2_path=str(source_csv),
                 source_name="mi_fuente",
                 on_progress=ANY,
+                job_store=ANY,
             )
+            job_store = mock_client.detect_duplicates.call_args.kwargs["job_store"]
+            assert job_store.path == f"{dedup_output}.job.json"
             assert os.path.isfile(dedup_output)
             with open(dedup_output, "rb") as fh:
                 assert fh.read() == expected_bytes

@@ -24,6 +24,7 @@ from typing import Any
 from langsmith import traceable
 
 from core.clients.crosswalk_client import CrosswalkClient
+from core.clients.job_record import JobRecordStore
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +58,9 @@ class CrosswalkRunner:
             CrosswalkApiError: Si la API retorna un error o el job falla.
             httpx.HTTPError: Si no se puede conectar con el servicio o vence un timeout.
 
+        El job queda registrado junto a `csv_output_path`: si el nodo vuelve a correr con las mismas
+        entradas, lo retoma en lugar de reenviarlo (H7).
+
         Las excepciones se propagan sin envolver (D7 de H4): así la `RetryPolicy`
         reconoce las transitorias y el `error_handler` las clasifica por tipo.
         """
@@ -65,6 +69,7 @@ class CrosswalkRunner:
             result_bytes = await client.run_crosswalk(
                 csv_path=csv_input_path,
                 config_path=config_json_path,
+                job_store=JobRecordStore.for_output(csv_output_path),
             )
         finally:
             await client.aclose()

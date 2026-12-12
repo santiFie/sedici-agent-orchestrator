@@ -184,7 +184,10 @@ async def test_network_blip_while_polling_does_not_abort_the_wait():
 
 @pytest.mark.asyncio
 async def test_backend_that_never_comes_back_fails_with_timed_out(no_real_job_cancellation):
-    """El backend se reinició y el job murió con él: sin respuesta (o con 503) vence `stall_timeout`."""
+    """
+    Sin respuesta (o con 503) vence `stall_timeout`, pero no se pide cancelar: el job puede seguir vivo
+    en el backend y queda para retomarlo (H7).
+    """
     client = _client(stall_timeout=0.1)
 
     with patch.object(client._session, "get", side_effect=httpx.ConnectError("conexión rechazada")):
@@ -192,7 +195,7 @@ async def test_backend_that_never_comes_back_fails_with_timed_out(no_real_job_ca
             await client._wait_for_job(job_id=2)
 
     assert info.value.timed_out is True
-    no_real_job_cancellation.assert_awaited_once_with(2)
+    assert info.value.job_cancelled is False
 
     unavailable = MagicMock(spec=httpx.Response)
     unavailable.is_success = False
@@ -202,6 +205,7 @@ async def test_backend_that_never_comes_back_fails_with_timed_out(no_real_job_ca
         with pytest.raises(DeduplicatorApiError, match="respondió 503") as info:
             await client._wait_for_job(job_id=2)
     assert info.value.timed_out is True
+    no_real_job_cancellation.assert_not_awaited()
 
 
 @pytest.mark.asyncio
