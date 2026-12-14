@@ -28,7 +28,7 @@
         }
       ],
       "prior_mappings": [
-        {"left": "id_doc", "replace": "id", "required": true},
+        {"left": "id_doc", "replace": "id", "required": false},
         {"left": "Creator_Name", "replace": "author", "required": false},
         {"left": "Pub_Year", "replace": "date", "required": false},
         {"left": "Doc_Type", "replace": "type", "required": false}
@@ -77,8 +77,8 @@
         }
       ],
       "prior_mappings": [
-        {"left": "item_id", "replace": "id", "required": true},
-        {"left": "Titulo", "replace": "title", "required": true},
+        {"left": "item_id", "replace": "id", "required": false},
+        {"left": "Titulo", "replace": "title", "required": false},
         {"left": "Pérez, Juan", "replace": "author", "required": false},
         {"left": "Anio", "replace": "date", "required": false},
         {"left": "Tipo", "replace": "type", "required": false}
@@ -128,7 +128,7 @@
         }
       ],
       "prior_mappings": [
-        {"left": "paper_name", "replace": "title", "required": true},
+        {"left": "paper_name", "replace": "title", "required": false},
         {"left": "contributors", "replace": "author", "required": false},
         {"left": "doc_category", "replace": "type", "required": false}
       ],
@@ -176,8 +176,8 @@
         }
       ],
       "prior_mappings": [
-        {"left": "id", "replace": "id", "required": true},
-        {"left": "titulo_tesis", "replace": "title", "required": true},
+        {"left": "id", "replace": "id", "required": false},
+        {"left": "titulo_tesis", "replace": "title", "required": false},
         {"left": "autor_tesis", "replace": "author", "required": false},
         {"left": "fecha_defensa", "replace": "date", "required": false},
         {"left": "tipo_tesis", "replace": "type", "required": false}
@@ -233,11 +233,11 @@
         }
       ],
       "prior_mappings": [
-        {"left": "doi", "replace": "id", "required": true},
-        {"left": "title", "replace": "title", "required": true},
-        {"left": "authors", "replace": "author", "required": true},
-        {"left": "date", "replace": "date", "required": true},
-        {"left": "type", "replace": "type", "required": true},
+        {"left": "doi", "replace": "id", "required": false},
+        {"left": "title", "replace": "title", "required": false},
+        {"left": "authors", "replace": "author", "required": false},
+        {"left": "date", "replace": "date", "required": false},
+        {"left": "type", "replace": "type", "required": false},
         {"left": "journal_title", "replace": "citation", "required": false}
       ],
       "feedback": "Validación fallida. Faltan las siguientes columnas críticas en el resultado: id, title, author, date, type.\nMensaje detallado del sistema:\nERROR: No se produjeron filas de salida. Verificá que los 'left' coincidan con los nombres de columna del CSV y que los campos required tengan valores.\n\n⚠️ ANÁLISIS DE CAUSAS COMUNES ⚠️\n1. CONFUSIÓN VALOR-CABECERA: Usaste un valor de celda de las muestras en lugar del NOMBRE EXACTO de la cabecera en el campo 'left'.\n2. COLUMNA INEXISTENTE: Inventaste una columna o la escribiste mal. Verificá la lista de columnas proporcionada.\n3. FILTRADO AGRESIVO: Configuraste 'required': true en una columna que a veces está vacía (como 'doi'), provocando que toda la fila se elimine en la validación. Además, recordá que 'doi' NUNCA debe mapearse a 'id'; usá el identificador nativo ('id_doaj') para 'id' y mapeá 'doi' a 'doi' con 'required': false.\n\nINSTRUCCIÓN CRÍTICA: Analiza el error y coloca tu reflexión EXCLUSIVAMENTE en el parámetro 'thought' de la herramienta. Luego, pasa la lista COMPLETA de TODOS los mapeos corregidos en el parámetro 'mappings'."

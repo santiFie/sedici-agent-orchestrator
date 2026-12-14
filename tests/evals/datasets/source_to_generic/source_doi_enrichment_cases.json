@@ -356,7 +356,7 @@
         "id": "id",
         "doi": "doi",
         "genre": "type",
-        "inferred_citation": "citation",
+        "journal_name": "citation",
         "journal_issns": "issn",
         "published_date": "date",
         "inferred_title": "title",

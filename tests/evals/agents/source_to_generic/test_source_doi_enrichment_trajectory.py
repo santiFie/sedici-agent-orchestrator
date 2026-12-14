@@ -14,10 +14,11 @@ Evalúa con Pytest y LLMs reales (sin mocks):
 from __future__ import annotations
 
 import csv
+import functools
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 import pytest
 from langsmith import testing as t
@@ -60,20 +61,19 @@ class TrajectoryTrackingGenerator(SourceToGenericCrosswalkGenerator):
 
     def get_extra_tools(self, context: dict[str, Any]) -> list[Any]:
         tools = super().get_extra_tools(context)
-        instrumented_tools = []
-        for t_tool in tools:
-            name = t_tool.name
-            orig_func = t_tool.func
+        for extra_tool in tools:
+            # Las tools son async: el agente ejecuta `coroutine`, no `func`
+            assert extra_tool.coroutine is not None, f"La tool '{extra_tool.name}' no es async."
+            extra_tool.coroutine = self._tracked(extra_tool.coroutine, extra_tool.name)
+        return tools
 
-            def make_wrapper(orig, tool_name):
-                def wrapper(*args, **kwargs):
-                    self.tool_calls_log.append({"name": tool_name, "args": kwargs})
-                    return orig(*args, **kwargs)
-                return wrapper
-
-            t_tool.func = make_wrapper(orig_func, name)
-            instrumented_tools.append(t_tool)
-        return instrumented_tools
+    def _tracked(self, original: Callable[..., Awaitable[Any]], tool_name: str) -> Callable[..., Awaitable[Any]]:
+        """Envuelve la tool para registrar cada llamada antes de ejecutarla."""
+        @functools.wraps(original)
+        async def wrapper(*args: Any, **kwargs: Any) -> Any:
+            self.tool_calls_log.append({"name": tool_name, "args": kwargs})
+            return await original(*args, **kwargs)
+        return wrapper
 
 
 @pytest.mark.asyncio
