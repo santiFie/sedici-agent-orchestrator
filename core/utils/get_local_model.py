@@ -1,6 +1,7 @@
 import logging
-from typing import Any
+from typing import Any, Mapping
 
+from langchain_core.outputs import ChatResult
 from litellm import Router
 from langchain_litellm import ChatLiteLLMRouter
 from langchain_openai import ChatOpenAI
@@ -8,6 +9,7 @@ from langchain_groq import ChatGroq
 from langchain_nvidia import ChatNVIDIA
 
 from core.utils.config import config
+from core.utils.llm_errors import LLMNotConfiguredError
 
 logger = logging.getLogger(__name__)
 
@@ -17,6 +19,23 @@ _TIMEOUT_SEGUNDOS = 60.0
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
 DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
 DEFAULT_OPENROUTER_MODEL = "openai/gpt-oss-20b"
+
+# OpenRouter reparte cada pedido entre varios proveedores, y no todos respetan `tool_choice` aunque lo
+# declaren. Medido con gpt-oss-20b y gpt-oss-120b (diciembre de 2026):
+#   - amazon-bedrock, coreweave, nebius: ignoran `tool_choice` y contestan con texto
+#   - groq: cambia el nombre de la tool (y además ya es el proveedor primario)
+#   - darkbloom: rechaza los esquemas con campos opcionales (`anyOf`)
+#   - together: no ofrece gpt-oss-120b sin un endpoint dedicado
+#   - deepinfra: lo respeta, pero OpenRouter lo elige siempre que se pide `tool_choice="required"` y,
+#     si está saturado, devuelve el 429 sin probar con otro
+# No agregar `require_parameters`: descarta a AkashML, Parasail y PrimeIntellect, que sí lo respetan.
+_OPENROUTER_ROUTING: dict[str, Any] = {
+    "ignore": ["amazon-bedrock", "coreweave", "nebius", "groq", "darkbloom", "together", "deepinfra"],
+}
+
+# gpt-oss nombra las tools como `functions.X` en su formato interno y a veces el proveedor no lo limpia:
+# con el prefijo, el nombre no coincide con ninguna tool
+_TOOL_NAMESPACE = "functions."
 
 
 def _format_model_for_provider(model: str, provider: str) -> str:
@@ -69,8 +88,16 @@ def get_local_model_with_tools(tools: list) -> Any:
 class FallbackChatLiteLLMRouter(ChatLiteLLMRouter):
     """
     Subclase de ChatLiteLLMRouter que ofrece compatibilidad directa
-    con la API de FallbackLLM (.resolve() y .resolve_with_tools()).
+    con la API de FallbackLLM (.resolve() y .resolve_with_tools()) y
+    normaliza los nombres de las tools que devuelve el modelo.
     """
+
+    def _create_chat_result(self, response: Mapping[str, Any], **params: Any) -> ChatResult:
+        result = super()._create_chat_result(response, **params)
+        for generation in result.generations:
+            for call in getattr(generation.message, "tool_calls", []):
+                call["name"] = call["name"].removeprefix(_TOOL_NAMESPACE)
+        return result
 
     def resolve(self) -> "FallbackChatLiteLLMRouter":
         return self
@@ -161,6 +188,7 @@ class FallbackLLM:
                 "litellm_params": {
                     "model": _format_model_for_provider(self.openrouter_model, "openrouter"),
                     "api_key": config.OPEN_ROUTER_API_KEY,
+                    "extra_body": {"provider": _OPENROUTER_ROUTING},
                     "timeout": self._timeout,
                     "temperature": self.temperature,
                     "max_tokens": self.max_completion_tokens,
@@ -170,7 +198,7 @@ class FallbackLLM:
                 fallback_models.append(model_name)
 
         if not model_list:
-            raise RuntimeError(
+            raise LLMNotConfiguredError(
                 "No hay API key de LLM disponible. "
                 "Configurar GROQ_API_KEY, NVIDIA_API_KEY o OPEN_ROUTER_API_KEY."
             )
