@@ -27,13 +27,12 @@ from typing import Any
 from core.agent.metadata_curator_agent import (
     build_metadata_curator_agent,
     construir_mensaje_curacion,
-    parsear_respuesta_agente,
 )
 from core.errors.report import build_error, report
 from core.state import State
 from core.utils.config import config
 from core.utils.heuristic_detectors import triar_registros
-from core.utils.llm_content import message_text
+from core.utils.llm_errors import is_llm_unavailable
 from core.utils.text_fixers import aplicar_correctores_programaticos
 from langsmith import traceable
 
@@ -349,6 +348,10 @@ class CurationOrchestrator:
 
         Returns:
             Tupla (fila_original, correccion_o_None, error_str_o_None).
+
+        Raises:
+            Exception: si no hay LLM disponible (`is_llm_unavailable`). Le pasaría lo mismo a
+                todas las filas, así que falla el nodo (D15) en lugar de marcar el lote entero.
         """
         async with semaphore:
             try:
@@ -357,13 +360,14 @@ class CurationOrchestrator:
                     {"messages": [mensaje]},
                     config={"recursion_limit": 15},
                 )
-                respuesta_texto = self._extract_agent_response(resultado)
-                correcciones = parsear_respuesta_agente(respuesta_texto)
+                correcciones = resultado.get("corrections") or []
                 corr = next((c for c in correcciones if c.get("id") == fila.get("id")), None)
                 if not corr and correcciones:
                     corr = correcciones[0]
                 return fila, corr, None
             except Exception as exc:
+                if is_llm_unavailable(exc):
+                    raise
                 logger.error(
                     "[CurationOrchestrator] Error en curación de fila id='%s': %s",
                     fila.get("id", "?"),
@@ -380,6 +384,7 @@ class CurationOrchestrator:
         Invoca al MetadataCuratorAgent procesando cada fila de forma individual
         y concurrente (Scatter-Gather) mediante asyncio.gather y control de semáforo.
         Aísla los fallos por fila para que un error en un registro no afecte a los demás.
+        Si el agente no se puede construir o no hay LLM disponible, la excepción sale del nodo.
 
         Args:
             filas_sospechosas: Filas pre-procesadas por los correctores.
@@ -391,12 +396,7 @@ class CurationOrchestrator:
         if not filas_sospechosas:
             return [], []
 
-        try:
-            agente = await build_metadata_curator_agent()
-        except Exception as exc:
-            logger.error("[CurationOrchestrator] Error inicializando agente curador: %s", exc)
-            stats.errores += len(filas_sospechosas)
-            return [], self._mark_all_as_error(filas_sospechosas, exc)
+        agente = await build_metadata_curator_agent()
 
         max_concurrency = getattr(config, "CURATION_MAX_CONCURRENCY", 5)
         semaphore = asyncio.Semaphore(max_concurrency)
@@ -408,10 +408,17 @@ class CurationOrchestrator:
         )
 
         tasks = [
-            self._curate_single_row(agente, fila, semaphore)
+            asyncio.create_task(self._curate_single_row(agente, fila, semaphore))
             for fila in filas_sospechosas
         ]
-        resultados = await asyncio.gather(*tasks)
+        try:
+            resultados = await asyncio.gather(*tasks)
+        except BaseException:
+            # `gather` no cancela a las demás: seguirían llamando al LLM con el nodo ya terminado
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
 
         curadas: list[dict] = []
         marcadas: list[dict] = []
@@ -446,16 +453,6 @@ class CurationOrchestrator:
         return curadas, marcadas
 
     @staticmethod
-    def _extract_agent_response(resultado: dict) -> str:
-        """Extrae el último mensaje de texto de la respuesta del agente."""
-        mensajes = resultado.get("messages", [])
-        for msg in reversed(mensajes):
-            # `content` es un str (Groq) o una lista de bloques (NVIDIA, OpenRouter)
-            if hasattr(msg, "content") and isinstance(msg.content, (str, list)):
-                return message_text(msg.content)
-        return ""
-
-    @staticmethod
     def _merge_correction(fila: dict, correccion: dict) -> dict:
         """Aplica los campos corregidos por el agente sobre la fila, preservando las notas."""
         _EXCLUIR = {"id", "correction_notes", "_curation"}
@@ -478,18 +475,6 @@ class CurationOrchestrator:
                 for k, v in correccion.items()
             )
         )
-
-    @staticmethod
-    def _mark_all_as_error(filas: list[dict], exc: Exception) -> list[dict]:
-        """Marca todas las filas como error cuando el agente falla completamente."""
-        marcadas: list[dict] = []
-        for fila in filas:
-            fila_resultado = dict(fila)
-            _limpiar_metadatos_internos(fila_resultado)
-            fila_resultado["curation_needed"] = True
-            fila_resultado["correction_notes"] = f"Error en agente curador: {exc}"
-            marcadas.append(fila_resultado)
-        return marcadas
 
 
 # ---------------------------------------------------------------------------

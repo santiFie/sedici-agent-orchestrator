@@ -14,7 +14,10 @@ con anomalías claras; si no puede corregir con certeza, marca el campo
 como `curation_needed` en lugar de inventar valores.
 
 Flujo del agente:
-    START → metadata_curator_node → tools (si necesario) → metadata_curator_node → END
+    START → metadata_curator → tools (si necesario) → metadata_curator → structure_answer → END
+
+`structure_answer` pide la respuesta final con `with_structured_output` (D21 de H6): es una llamada
+aparte porque los proveedores no aceptan tools y formato de salida en el mismo pedido.
 """
 
 from __future__ import annotations
@@ -22,17 +25,22 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Any, Literal, NotRequired, Optional, TypedDict
 
+from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.tools import tool
+from langchain_core.utils.json import parse_json_markdown
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
+from pydantic import BaseModel, Field
 
+from core.clients.enrichers.base_enricher import EnricherServiceError
 from core.clients.enrichers.provider_factory import EnricherFactory
 from core.utils.config import config
 from core.utils.get_local_model import FallbackLLM
+from core.utils.llm_content import message_text
 from core.utils.prompt_loader import load_agent_prompt
 
 
@@ -57,6 +65,89 @@ def _construir_modelo_curador() -> FallbackLLM:
 class MetadataCuratorState(TypedDict):
     """Estado del agente curador de metadatos PDF."""
     messages: Annotated[list[BaseMessage], add_messages]
+    corrections: NotRequired[list[dict[str, Any]]]  # respuesta final, una corrección por registro
+
+
+# ---------------------------------------------------------------------------
+# Formato de la respuesta final
+# ---------------------------------------------------------------------------
+
+MetadataField = Literal[
+    "title", "author", "description", "date", "type", "subject",
+    "issn", "isbn", "doi", "citation", "rights", "rightsurl",
+]
+
+
+class CuratedRecord(BaseModel):
+    """Resultado de la curación de un registro."""
+
+    id: str = Field(description="Identificador original del registro, sin cambios.")
+    title: Optional[str] = Field(default=None, description="Título corregido. Solo si lo corregiste.")
+    author: Optional[str] = Field(default=None, description="Autores corregidos. Solo si los corregiste.")
+    description: Optional[str] = Field(default=None, description="Resumen corregido. Solo si lo corregiste.")
+    date: Optional[str] = Field(default=None, description="Fecha corregida. Solo si la corregiste.")
+    type: Optional[str] = Field(default=None, description="Tipo corregido. Solo si lo corregiste.")
+    subject: Optional[str] = Field(default=None, description="Materias corregidas. Solo si las corregiste.")
+    issn: Optional[str] = Field(default=None, description="ISSN corregido. Solo si lo corregiste.")
+    isbn: Optional[str] = Field(default=None, description="ISBN corregido. Solo si lo corregiste.")
+    doi: Optional[str] = Field(default=None, description="DOI corregido. Solo si lo corregiste.")
+    citation: Optional[str] = Field(default=None, description="Cita corregida. Solo si la corregiste.")
+    rights: Optional[str] = Field(default=None, description="Derechos corregidos. Solo si los corregiste.")
+    rightsurl: Optional[str] = Field(default=None, description="URL de la licencia corregida. Solo si la corregiste.")
+    fields_to_review: list[MetadataField] = Field(
+        default_factory=list,
+        description="Campos anómalos que no se pudieron recuperar con certeza y debe revisar una persona.",
+    )
+    correction_notes: str = Field(description="Qué herramienta se usó y por qué se tomó la decisión.")
+
+    def to_correction(self) -> dict[str, Any]:
+        """
+        Campos corregidos, más `<campo>_curation_needed: True` por cada campo a revisar.
+
+        Un texto vacío no es una corrección: algunos modelos completan así los campos que no cambiaron,
+        y aplicarlo borraría el dato original.
+        """
+        correction = {
+            name: value for name, value in self.model_dump(exclude={"fields_to_review"}).items()
+            if value is not None and value.strip()
+        }
+        return {**correction, **{f"{name}_curation_needed": True for name in self.fields_to_review}}
+
+
+class CurationAnswer(BaseModel):
+    """Respuesta final del curador: un elemento por cada registro recibido."""
+
+    records: list[CuratedRecord]
+
+
+def _parse_answer(output: dict[str, Any]) -> CurationAnswer:
+    """
+    Respuesta estructurada del modelo (salida de `with_structured_output(include_raw=True)`).
+
+    Algunos proveedores ignoran `tool_choice` y escriben el JSON como texto, a veces sin el objeto
+    `records`: la lista de registros sola, o un único registro. El contenido es válido igual.
+
+    Raises:
+        OutputParserException: si no hay una respuesta con el formato pedido.
+    """
+    if output["parsing_error"]:
+        raise output["parsing_error"]
+    if output["parsed"] is not None:
+        return output["parsed"]
+    try:
+        # `json.loads` y no el parser por defecto, que completa un JSON cortado a la mitad
+        data = parse_json_markdown(message_text(output["raw"].content), parser=json.loads)
+        if isinstance(data, dict) and "records" not in data:
+            data = [data]
+        return CurationAnswer.model_validate({"records": data} if isinstance(data, list) else data)
+    except ValueError as exc:  # incluye JSONDecodeError, ValidationError y OutputParserException
+        raise OutputParserException("El curador no devolvió el resultado con el formato pedido.") from exc
+
+
+_FINAL_ANSWER_REQUEST = (
+    "Devolvé ahora el resultado final de la curación con el formato pedido, un elemento por registro. "
+    "Usá solo lo que ya decidiste y lo que devolvieron las herramientas."
+)
 
 
 # ---------------------------------------------------------------------------
@@ -215,44 +306,54 @@ async def validate_with_enrichers(
         title:    Título del documento (requerido si strategy="by_title").
 
     Returns:
-        Dict con los metadatos encontrados en la fuente autoritativa, o
-        `{"found": false, "reason": "..."}` si no se encontró el ítem.
+        Dict con `status`:
+          - "found":           `data` trae los metadatos de la fuente autoritativa.
+          - "not_found":       la fuente respondió que no tiene el ítem.
+          - "service_error":   no se pudo consultar la fuente. NO significa que el identificador sea inválido.
+          - "invalid_request": la estrategia no existe o falta su parámetro.
+        Salvo en "found", `reason` explica el motivo.
     """
     strategy = strategy.lower().strip()
+    value = {"by_doi": doi, "by_issn": issn, "by_title": title}.get(strategy)
+    if not value:
+        return {
+            "found": False,
+            "status": "invalid_request",
+            "reason": f"Estrategia '{strategy}' no válida o parámetros vacíos. "
+                      "Usar: by_doi (con doi), by_issn (con issn), by_title (con title).",
+        }
 
-    try:
-        if strategy == "by_doi" and doi:
-            resultado = await _enrich_with("crossref", "enrich_by_doi", doi)
-            if resultado:
-                return {"found": True, "strategy": "crossref_doi", "data": resultado}
-            # Fallback a DOI Negotiation si Crossref no lo tiene
-            resultado_dn = await _enrich_with("doi_negotiation", "enrich_by_doi", doi)
-            if resultado_dn:
-                return {"found": True, "strategy": "doi_negotiation", "data": resultado_dn}
-            return {"found": False, "reason": f"DOI '{doi}' no encontrado en Crossref ni DOI Negotiation"}
+    service_errors: list[str] = []
+    for provider, method, label in _LOOKUPS[strategy]:
+        try:
+            data = await _enrich_with(provider, method, value)
+        except EnricherServiceError as exc:
+            logger.warning("[MetadataCuratorAgent] %s", exc)
+            service_errors.append(str(exc))
+            continue
+        if data:
+            return {"found": True, "status": "found", "strategy": label, "data": data}
 
-        elif strategy == "by_issn" and issn:
-            resultado = await _enrich_with("openalex", "enrich_by_issn", issn)
-            if resultado:
-                return {"found": True, "strategy": "openalex_issn", "data": resultado}
-            return {"found": False, "reason": f"ISSN '{issn}' no encontrado en OpenAlex"}
+    if service_errors:
+        return {"found": False, "status": "service_error", "reason": "; ".join(service_errors)}
+    providers = ", ".join(provider for provider, _, _ in _LOOKUPS[strategy])
+    return {
+        "found": False,
+        "status": "not_found",
+        "reason": f"{strategy}: '{value[:60]}' no encontrado ({providers})",
+    }
 
-        elif strategy == "by_title" and title:
-            resultado = await _enrich_with("openalex", "enrich_by_title", title)
-            if resultado:
-                return {"found": True, "strategy": "openalex_title", "data": resultado}
-            return {"found": False, "reason": f"Título no encontrado en OpenAlex: '{title[:60]}'"}
 
-        else:
-            return {
-                "found": False,
-                "reason": f"Estrategia '{strategy}' no válida o parámetros vacíos. "
-                          "Usar: by_doi (con doi), by_issn (con issn), by_title (con title).",
-            }
-
-    except Exception as exc:
-        logger.error("[MetadataCuratorAgent] Error en validate_with_enrichers: %s", exc)
-        return {"found": False, "reason": f"Error consultando enricher: {exc}"}
+# Consultas de cada estrategia de `validate_with_enrichers`, en orden: (proveedor, método, etiqueta).
+# DOI Negotiation es el respaldo de Crossref, que no tiene los DOI de otras agencias
+_LOOKUPS: dict[str, list[tuple[str, str, str]]] = {
+    "by_doi": [
+        ("crossref", "enrich_by_doi", "crossref_doi"),
+        ("doi_negotiation", "enrich_by_doi", "doi_negotiation"),
+    ],
+    "by_issn": [("openalex", "enrich_by_issn", "openalex_issn")],
+    "by_title": [("openalex", "enrich_by_title", "openalex_title")],
+}
 
 
 async def _enrich_with(provider: str, method: str, value: str) -> dict:
@@ -280,9 +381,16 @@ async def build_metadata_curator_agent():
     OCR y validación con enrichers.
 
     Returns:
-        Grafo compilado listo para ser invocado con un HumanMessage.
+        Grafo compilado listo para ser invocado con un HumanMessage. Su estado final
+        trae las correcciones en `corrections`.
+
+    Raises:
+        LLMNotConfiguredError: si no hay ningún proveedor de LLM configurado.
     """
-    curator_model = _construir_modelo_curador().bind_tools(tools=_CURATOR_TOOLS)
+    model = _construir_modelo_curador()
+    curator_model = model.bind_tools(tools=_CURATOR_TOOLS)
+    # `function_calling` y no `json_schema`: es lo que ya soportan los tres proveedores para las tools
+    answer_model = model.with_structured_output(CurationAnswer, method="function_calling", include_raw=True)
 
     async def metadata_curator_node(state: MetadataCuratorState) -> dict:
         """
@@ -297,14 +405,24 @@ async def build_metadata_curator_agent():
         response = await curator_model.ainvoke(prompt)
         return {"messages": [response]}
 
+    async def structure_answer_node(state: MetadataCuratorState) -> dict:
+        """Pide la respuesta final con el formato de `CurationAnswer`, a partir de la conversación."""
+        sys_msg = SystemMessage(content=await asyncio.to_thread(load_agent_prompt, "metadata_curator_agent"))
+        output = await answer_model.ainvoke([sys_msg, *state["messages"], HumanMessage(content=_FINAL_ANSWER_REQUEST)])
+        return {"corrections": [record.to_correction() for record in _parse_answer(output).records]}
+
     workflow = StateGraph(MetadataCuratorState)
 
     workflow.add_node("metadata_curator", metadata_curator_node)
     workflow.add_node("tools", ToolNode(tools=_CURATOR_TOOLS))
 
     workflow.add_edge(START, "metadata_curator")
-    workflow.add_conditional_edges("metadata_curator", tools_condition)
+    workflow.add_node("structure_answer", structure_answer_node)
+    workflow.add_conditional_edges(
+        "metadata_curator", tools_condition, {"tools": "tools", END: "structure_answer"},
+    )
     workflow.add_edge("tools", "metadata_curator")
+    workflow.add_edge("structure_answer", END)
 
     return workflow.compile(name="MetadataCuratorGraph")
 
@@ -346,52 +464,3 @@ def construir_mensaje_curacion(filas_sospechosas: list[dict]) -> HumanMessage:
     )
 
     return HumanMessage(content=contenido)
-
-
-# ---------------------------------------------------------------------------
-# Helper: parsear la respuesta del agente
-# ---------------------------------------------------------------------------
-
-def parsear_respuesta_agente(respuesta_texto: str) -> list[dict]:
-    """
-    Extrae el JSON de correcciones de la respuesta textual del agente.
-
-    El agente puede devolver el JSON dentro de un bloque ```json ... ```
-    o directamente como texto. Se intenta parsear de ambas formas.
-
-    Args:
-        respuesta_texto: Texto de la respuesta final del agente.
-
-    Returns:
-        Lista de dicts con las correcciones por ítem. Lista vacía si
-        no se pudo parsear la respuesta.
-    """
-    # Intentar extraer bloque JSON de markdown
-    import re
-    match = re.search(r"```(?:json)?\s*(.*?)\s*```", respuesta_texto, re.DOTALL)
-    if match:
-        try:
-            resultado = json.loads(match.group(1))
-            if isinstance(resultado, list):
-                return resultado
-            if isinstance(resultado, dict):
-                return [resultado]
-        except json.JSONDecodeError:
-            pass
-
-    # Intentar parsear directamente
-    try:
-        resultado = json.loads(respuesta_texto.strip())
-        if isinstance(resultado, list):
-            return resultado
-        if isinstance(resultado, dict):
-            return [resultado]
-    except json.JSONDecodeError:
-        pass
-
-    logger.warning(
-        "[MetadataCuratorAgent] No se pudo parsear la respuesta del agente como JSON. "
-        "Respuesta (primeros 200 chars): %s",
-        respuesta_texto[:200],
-    )
-    return []

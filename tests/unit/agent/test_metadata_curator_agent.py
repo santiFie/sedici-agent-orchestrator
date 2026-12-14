@@ -1,29 +1,40 @@
 """
-Tests unitarios de helpers y parsing del MetadataCuratorAgent.
+Tests unitarios de helpers, respuesta final y tools del MetadataCuratorAgent.
 
 Verifica de forma aislada, rápida y sin dependencias externas:
   1. Serialización del prompt en formato Markdown con bloque JSON estructurado.
   2. Inclusión y exclusión adecuada de campos vacíos y metadatos de curación.
-  3. Parsing tolerante de respuestas emitidas por el LLM (Markdown, JSON directo,
-     objetos únicos, arrays vacíos o cadenas no parseables).
+  3. Respuesta final estructurada y su conversión a correcciones.
+  4. Los estados que devuelve la tool `validate_with_enrichers`.
 """
 
 from __future__ import annotations
 
 import json
 import re
+from unittest.mock import patch
+
 import pytest
+from langchain_core.exceptions import OutputParserException
+from langchain_core.messages import AIMessage
+from langchain_core.runnables import RunnableLambda
+from pydantic import ValidationError
 
 from core.agent.metadata_curator_agent import (
+    CuratedRecord,
+    CurationAnswer,
+    _parse_answer,
+    build_metadata_curator_agent,
     construir_mensaje_curacion,
-    parsear_respuesta_agente,
+    validate_with_enrichers,
 )
+from core.clients.enrichers.base_enricher import EnricherServiceError
 
 
 @pytest.mark.unit
 class TestHelpersMensajeCuracion:
     """
-    Tests unitarios de construir_mensaje_curacion() y parsear_respuesta_agente().
+    Tests unitarios de construir_mensaje_curacion().
     No requieren red, MinIO ni LLM.
     """
 
@@ -93,44 +104,114 @@ class TestHelpersMensajeCuracion:
 
         assert "2 filas" in msg.content
 
-    def test_parsear_respuesta_bloque_json(self):
-        """parsear_respuesta_agente() debe extraer JSON de un bloque ```json```."""
-        respuesta = (
-            "Aquí están las correcciones:\n"
-            "```json\n"
-            '[{"id": "ast-06.pdf", "title": "Estimación Adquisición", '
-            '"correction_notes": "Título reconstruido"}]\n'
-            "```"
+
+class _FakeModel:
+    """Modelo curador doble: una respuesta de texto del ReAct y la estructurada (`answer`, o `text` sin tool call)."""
+
+    def __init__(self, answer, text=""):
+        self.answer = {"raw": AIMessage(content=text), "parsed": answer, "parsing_error": None}
+        self.structured_messages = None
+
+    def bind_tools(self, tools):
+        return RunnableLambda(lambda _: AIMessage(content="Corregí el título."))
+
+    def with_structured_output(self, schema, **_):
+        def respond(messages):
+            self.structured_messages = messages
+            return self.answer
+        return RunnableLambda(respond)
+
+
+class TestStructuredAnswer:
+    """La respuesta final sale de `with_structured_output` (D21 de H6)."""
+
+    def test_to_correction_keeps_only_changes_and_flags(self):
+        record = CuratedRecord(id="a.pdf", title="Nuevo", fields_to_review=["author"], correction_notes="n")
+        assert record.to_correction() == {
+            "id": "a.pdf", "title": "Nuevo", "correction_notes": "n", "author_curation_needed": True,
+        }
+
+    def test_blank_fields_are_not_corrections(self):
+        """Aplicarlos borraría el dato original."""
+        record = CuratedRecord(id="a", title="", author="  ", date="2020", correction_notes="n")
+        assert record.to_correction() == {"id": "a", "date": "2020", "correction_notes": "n"}
+
+    def test_unknown_field_is_rejected(self):
+        with pytest.raises(ValidationError):
+            CuratedRecord(id="a", fields_to_review=["titulo"], correction_notes="n")
+
+    @pytest.mark.asyncio
+    async def test_agent_returns_the_corrections(self):
+        model = _FakeModel(CurationAnswer(records=[CuratedRecord(id="a.pdf", title="Nuevo", correction_notes="n")]))
+        with patch("core.agent.metadata_curator_agent._construir_modelo_curador", return_value=model):
+            agent = await build_metadata_curator_agent()
+        result = await agent.ainvoke({"messages": [construir_mensaje_curacion([{"id": "a.pdf"}])]})
+
+        assert result["corrections"] == [{"id": "a.pdf", "title": "Nuevo", "correction_notes": "n"}]
+        # El pedido final incluye lo que el agente decidió en el bucle ReAct
+        assert "Corregí el título." in [m.content for m in model.structured_messages]
+
+    @pytest.mark.asyncio
+    async def test_missing_structured_answer_is_a_format_error(self):
+        with patch("core.agent.metadata_curator_agent._construir_modelo_curador", return_value=_FakeModel(None)):
+            agent = await build_metadata_curator_agent()
+        with pytest.raises(OutputParserException):
+            await agent.ainvoke({"messages": [construir_mensaje_curacion([{"id": "a.pdf"}])]})
+
+    @pytest.mark.parametrize("text", [
+        '{"records": [{"id": "a", "correction_notes": "n"}]}',
+        '[{"id": "a", "correction_notes": "n"}]',
+        '```json\n{"id": "a", "correction_notes": "n"}\n```',
+    ])
+    def test_json_written_as_text_is_accepted(self, text):
+        """Algunos proveedores ignoran `tool_choice` y escriben la respuesta como texto."""
+        answer = _parse_answer(_FakeModel(None, text).answer)
+        assert [record.id for record in answer.records] == ["a"]
+
+    @pytest.mark.parametrize("text", [
+        "No pude corregir nada.",
+        '{"id": "a"}',
+        '{"records": [{"id": "a", "correction_notes": "n"}, {"id": "b", "correc',
+    ])
+    def test_text_without_a_complete_answer_is_a_format_error(self, text):
+        with pytest.raises(OutputParserException):
+            _parse_answer(_FakeModel(None, text).answer)
+
+    def test_invalid_tool_call_keeps_its_own_error(self):
+        error = OutputParserException("argumentos inválidos")
+        with pytest.raises(OutputParserException, match="argumentos inválidos"):
+            _parse_answer({"raw": AIMessage(content=""), "parsed": None, "parsing_error": error})
+
+
+class TestValidateWithEnrichers:
+    """La tool distingue "no encontrado" de "no se pudo consultar" (D21 de H6)."""
+
+    @staticmethod
+    async def _validate(monkeypatch, answers: dict, **args) -> dict:
+        async def enrich(provider, method, value):
+            answer = answers[provider]
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        monkeypatch.setattr("core.agent.metadata_curator_agent._enrich_with", enrich)
+        return await validate_with_enrichers.ainvoke(args)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("crossref", "doi_negotiation", "status"), [
+        ({"title": "T"}, {}, "found"),
+        ({}, {"title": "T"}, "found"),
+        (EnricherServiceError("Crossref", "503"), {"title": "T"}, "found"),
+        ({}, {}, "not_found"),
+        (EnricherServiceError("Crossref", "503"), {}, "service_error"),
+        ({}, EnricherServiceError("DOINegotiation", "timeout"), "service_error"),
+    ])
+    async def test_doi_status(self, monkeypatch, crossref, doi_negotiation, status):
+        result = await self._validate(
+            monkeypatch, {"crossref": crossref, "doi_negotiation": doi_negotiation}, strategy="by_doi", doi="10.1/x",
         )
-        resultado = parsear_respuesta_agente(respuesta)
+        assert (result["status"], result["found"]) == (status, status == "found")
 
-        assert isinstance(resultado, list)
-        assert len(resultado) == 1
-        assert resultado[0]["id"] == "ast-06.pdf"
-        assert resultado[0]["title"] == "Estimación Adquisición"
-
-    def test_parsear_respuesta_json_directo(self):
-        """parsear_respuesta_agente() debe manejar JSON directo sin bloque markdown."""
-        respuesta = '[{"id": "ast-09.pdf", "correction_notes": "date marcado para revisión"}]'
-        resultado = parsear_respuesta_agente(respuesta)
-
-        assert isinstance(resultado, list)
-        assert resultado[0]["id"] == "ast-09.pdf"
-
-    def test_parsear_respuesta_json_objeto_unico(self):
-        """Debe envolver un objeto JSON único en una lista."""
-        respuesta = '{"id": "ast-10.pdf", "title": "Métodos de Monte Carlo"}'
-        resultado = parsear_respuesta_agente(respuesta)
-
-        assert isinstance(resultado, list)
-        assert len(resultado) == 1
-
-    def test_parsear_respuesta_invalida_retorna_lista_vacia(self):
-        """Una respuesta que no contiene JSON válido debe devolver lista vacía."""
-        resultado = parsear_respuesta_agente("No pude procesar estos registros.")
-        assert resultado == []
-
-    def test_parsear_respuesta_json_vacio(self):
-        """Lista vacía en la respuesta del agente es válida."""
-        resultado = parsear_respuesta_agente("```json\n[]\n```")
-        assert resultado == []
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("args", [{"strategy": "by_isbn"}, {"strategy": "by_doi"}])
+    async def test_invalid_request(self, monkeypatch, args):
+        assert (await self._validate(monkeypatch, {}, **args))["status"] == "invalid_request"

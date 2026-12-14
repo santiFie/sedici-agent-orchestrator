@@ -8,7 +8,6 @@ Los casos salen de llamadas reales a Groq, NVIDIA y OpenRouter a través de Lite
 import pytest
 from langchain_core.messages import AIMessage
 
-from core.nodes.curation_nodes import CurationOrchestrator
 from core.utils.llm_content import message_text
 
 GROQ = "\\s*;\\s*"
@@ -44,16 +43,6 @@ def test_message_text_of_a_real_message():
     assert message_text(AIMessage(content=NVIDIA_OR_OPENROUTER).content).strip() == "\\s*;\\s*"
 
 
-def test_curation_reads_the_final_answer_of_any_provider():
-    """Con NVIDIA/OpenRouter la respuesta final del agente llega en bloques: antes se descartaba y devolvía ''. """
-    answer = '[{"id": "a.pdf", "title": "Corregido"}]'
-    groq = {"messages": [AIMessage(content=answer)]}
-    other = {"messages": [AIMessage(content=[{"type": "thinking", "thinking": "..."}, {"type": "text", "text": answer}])]}
-
-    assert CurationOrchestrator._extract_agent_response(groq) == answer
-    assert CurationOrchestrator._extract_agent_response(other) == answer
-
-
 class _FakeLLM:
     """LLM que responde siempre con el mismo `AIMessage` (sin llamadas a tools)."""
 
@@ -74,7 +63,7 @@ async def test_regex_react_agent_accepts_any_provider_format(tmp_path, content):
     from core.nodes.source_to_generic.node import _phase2b_react_regex
 
     csv_path = tmp_path / "source.csv"
-    csv_path.write_text("authors\nPerez, J; Gomez, A\nDiaz, L; Ruiz, M\n", encoding="utf-8")
+    csv_path.write_text('authors\n"Perez, J; Gomez, A"\n"Diaz, L; Ruiz, M"\n', encoding="utf-8")
     head_rows = [{"authors": "Perez, J; Gomez, A"}, {"authors": "Diaz, L; Ruiz, M"}]
 
     regex = await _phase2b_react_regex(_FakeLLM(content), str(csv_path), "authors", head_rows)

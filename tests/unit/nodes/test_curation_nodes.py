@@ -3,15 +3,22 @@ Tests unitarios para el nodo de Curación de Metadatos (core/nodes/curation_node
 """
 
 import os
+import re
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import openai
 import pandas as pd
 import pytest
+from langchain_core.exceptions import OutputParserException
 
 from core.nodes.curation_nodes import (
     CsvHandler,
     CurationStats,
     curate_metadata_node,
 )
+from core.utils.llm_errors import LLMNotConfiguredError
 
 
 class TestCsvHandler:
@@ -144,3 +151,64 @@ class TestCurateMetadataNode:
         df_pending = pd.read_csv(res["pending_to_review_csv_path"])
         assert len(df_pending) == 1
         assert df_pending.iloc[0]["id"] == "empty_item"
+
+
+class TestAgentFailures:
+    """D21 de H6: un registro que falla va a revisión; sin LLM disponible falla el nodo."""
+
+    @staticmethod
+    def _state(tmp_path, rows: int = 3) -> dict:
+        source_csv = tmp_path / "source.csv"
+        CsvHandler.write([
+            # CAMPO_VACIO en `author`: los correctores no inventan datos, así que va al agente
+            {"id": f"item_{i}.pdf", "title": f"Un título completo y legible {i}", "author": "", "date": "2020",
+             "type": "Articulo", "description": "Texto normal."}
+            for i in range(rows)
+        ], str(source_csv))
+        return {"source_csv_path": str(source_csv), "workspace_dir": str(tmp_path)}
+
+    @staticmethod
+    def _agent(answer):
+        async def ainvoke(value, config=None):
+            row_id = re.search(r'"id": "([^"]+)"', value["messages"][0].content).group(1)
+            return answer(row_id)
+        return patch(
+            "core.nodes.curation_nodes.build_metadata_curator_agent",
+            AsyncMock(return_value=SimpleNamespace(ainvoke=ainvoke)),
+        )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("error", [
+        OutputParserException("formato inválido"),
+        openai.BadRequestError("registro demasiado largo", response=httpx.Response(400, request=httpx.Request("POST", "http://llm")), body=None),
+    ], ids=["formato", "pedido_rechazado"])
+    async def test_one_failed_row_goes_to_review_with_the_detail(self, tmp_path, error):
+        def answer(row_id):
+            if row_id == "item_1.pdf":
+                raise error
+            return {"corrections": [{"id": row_id, "author": "Pérez, Juan", "correction_notes": "ok"}]}
+
+        with self._agent(answer):
+            result = await curate_metadata_node(self._state(tmp_path))
+
+        assert list(pd.read_csv(result["curated_csv_path"])["id"]) == ["item_0.pdf", "item_2.pdf"]
+        pending = pd.read_csv(result["pending_to_review_csv_path"])
+        assert list(pending["id"]) == ["item_1.pdf"]
+        assert str(error) in pending["correction_notes"][0]
+        assert result["curation_stats"]["errores"] == 1
+
+    @pytest.mark.asyncio
+    async def test_exhausted_llm_fails_the_node(self, tmp_path):
+        """Antes todo el lote quedaba marcado para revisión manual, como si los datos estuvieran mal."""
+        def answer(row_id):
+            raise openai.APIConnectionError(request=httpx.Request("POST", "http://llm"))
+
+        with self._agent(answer), pytest.raises(openai.APIConnectionError):
+            await curate_metadata_node(self._state(tmp_path))
+
+    @pytest.mark.asyncio
+    async def test_agent_that_cannot_be_built_fails_the_node(self, tmp_path):
+        with patch(
+            "core.nodes.curation_nodes.build_metadata_curator_agent", AsyncMock(side_effect=LLMNotConfiguredError("x")),
+        ), pytest.raises(LLMNotConfiguredError):
+            await curate_metadata_node(self._state(tmp_path))

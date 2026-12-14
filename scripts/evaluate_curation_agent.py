@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from langsmith import Client, evaluate
-from core.agent.metadata_curator_agent import build_metadata_curator_agent, construir_mensaje_curacion, parsear_respuesta_agente
+from core.agent.metadata_curator_agent import build_metadata_curator_agent, construir_mensaje_curacion
 
 DATASET_NAME = "Metadata_Curator_Evaluation"
 DATASET_PATH = Path(__file__).parent.parent / "tests" / "data" / "ingest" / "curation" / "curation_dataset.json"
@@ -71,8 +71,7 @@ async def predict(inputs: dict) -> dict:
     ) if enricher_mock else contextlib.nullcontext():
 
         final_state = await agente.ainvoke(state, config={"recursion_limit": 15})
-        ultima_respuesta = final_state["messages"][-1]
-        correcciones = parsear_respuesta_agente(ultima_respuesta.content)
+        correcciones = final_state["corrections"]
         
         # Devolver solo la corrección correspondiente al input actual
         id_buscado = fila_input.get("id")

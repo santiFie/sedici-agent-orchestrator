@@ -101,7 +101,7 @@ class TestCurationDesdeCsvExistente:
         ) as mock_build:
             mock_agente = AsyncMock()
             mock_agente.ainvoke = AsyncMock(return_value={
-                "messages": [MagicMock(content="```json\n[]\n```")]
+                "corrections": []
             })
             mock_build.return_value = mock_agente
 
@@ -180,7 +180,7 @@ class TestCurationDesdeCsvExistente:
         ) as mock_build:
             mock_agente = AsyncMock()
             mock_agente.ainvoke = AsyncMock(return_value={
-                "messages": [MagicMock(content="```json\n[]\n```")]
+                "corrections": []
             })
             mock_build.return_value = mock_agente
 
@@ -223,7 +223,7 @@ class TestCurationDesdeCsvExistente:
         ) as mock_build:
             mock_agente = AsyncMock()
             mock_agente.ainvoke = AsyncMock(return_value={
-                "messages": [MagicMock(content="```json\n[]\n```")]
+                "corrections": []
             })
             mock_build.return_value = mock_agente
 
@@ -331,7 +331,7 @@ class TestCurationDesdeCsvSintetico:
         ) as mock_build:
             mock_agente = AsyncMock()
             mock_agente.ainvoke = AsyncMock(return_value={
-                "messages": [MagicMock(content="```json\n[]\n```")]
+                "corrections": []
             })
             mock_build.return_value = mock_agente
 
@@ -386,7 +386,7 @@ class TestCurationDesdeCsvSintetico:
         ) as mock_build:
             mock_agente = AsyncMock()
             mock_agente.ainvoke = AsyncMock(return_value={
-                "messages": [MagicMock(content="```json\n[]\n```")]
+                "corrections": []
             })
             mock_build.return_value = mock_agente
 

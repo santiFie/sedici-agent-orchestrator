@@ -21,6 +21,7 @@
     "mock_tools": {
       "validate_with_enrichers": {
         "found": true,
+        "status": "found",
         "strategy": "by_issn",
         "data": {
           "date": "2010"
@@ -52,7 +53,7 @@
     "mock_tools": {
       "validate_with_enrichers": {
         "found": false,
-        "strategy": "none"
+        "status": "not_found"
       },
       "re_extract_with_ocr": {
         "texto_extraido": "Estimacion de texturas",
@@ -80,7 +81,7 @@
     "mock_tools": {
       "validate_with_enrichers": {
         "found": false,
-        "strategy": "none"
+        "status": "not_found"
       },
       "re_extract_with_ocr": {
         "texto_extraido": "xxx yyy zzz jjjj",
@@ -108,11 +109,43 @@
     "mock_tools": {
       "validate_with_enrichers": {
         "found": false,
-        "strategy": "none"
+        "status": "not_found"
       },
       "re_extract_with_ocr": {
         "texto_extraido": "En el marco del filtrado Bayesiano, se presenta un modelo en el cual el proceso de medicion...",
         "ocr_applied": true
+      }
+    }
+  },
+  {
+    "case_name": "Se abstiene si la fuente no responde (service_error) y no culpa al DOI",
+    "input": {
+      "id": "registro_csv_21",
+      "title": "D a t a  f u s i o n  e s t i m a t i o n",
+      "author": "Maria Gonzalez",
+      "doi": "10.1016/j.jbi.2023.104440",
+      "type": "Articulo",
+      "_curation": {
+        "anomalias": {
+          "title": [
+            "CHARS_DISPERSOS"
+          ]
+        },
+        "score": 0.9
+      }
+    },
+    "expected_output": {
+      "title_curation_needed": true
+    },
+    "forbidden_output_fields": [
+      "doi",
+      "doi_curation_needed"
+    ],
+    "mock_tools": {
+      "validate_with_enrichers": {
+        "found": false,
+        "status": "service_error",
+        "reason": "Crossref no pudo responder la consulta: 503 Service Unavailable"
       }
     }
   }

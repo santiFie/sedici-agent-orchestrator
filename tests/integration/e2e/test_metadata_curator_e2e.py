@@ -23,11 +23,9 @@ import pytest
 
 from core.agent.metadata_curator_agent import (
     construir_mensaje_curacion,
-    parsear_respuesta_agente,
 )
 from core.nodes.curation_nodes import _calcular_anomalias_restantes
 from core.utils.config import config
-from core.utils.llm_content import message_text
 from core.utils.text_fixers import aplicar_correctores_programaticos
 
 
@@ -157,8 +155,7 @@ class TestMetadataCuratorE2E:
         state = {"messages": [mensaje]}
 
         final_state = asyncio.run(agente_curador_fixture.ainvoke(state, config={"recursion_limit": 15}))
-        ultima_respuesta = final_state["messages"][-1]
-        correcciones = parsear_respuesta_agente(message_text(ultima_respuesta.content))
+        correcciones = final_state["corrections"]
 
         correccion = next((c for c in correcciones if c.get("id") == fila.get("id")), None)
 

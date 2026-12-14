@@ -15,12 +15,13 @@ El directorio `tests/unit/agent/` contiene las pruebas unitarias del `MetadataCu
 
 ## 🔍 Qué se Evalúa
 
-### 1. Helpers y parsing (`test_metadata_curator_agent.py`)
+### 1. Helpers, respuesta final y tools (`test_metadata_curator_agent.py`)
 - **Construcción del mensaje:** `construir_mensaje_curacion` serializa las filas como un bloque JSON válido, incluye los campos de curación y excluye los vacíos.
-- **Parsing tolerante:** `parsear_respuesta_agente` acepta un bloque Markdown con JSON, JSON directo o un objeto único, y devuelve una lista vacía ante respuestas vacías o no parseables.
+- **Respuesta final estructurada:** el agente la pide con `with_structured_output` (`CurationAnswer`) y la deja en `corrections`; si falta, es un error de formato.
+- **`validate_with_enrichers`:** distingue `not_found` (la fuente no tiene el ítem) de `service_error` (no se la pudo consultar).
 
 ### 2. Arnés con tools simuladas (`test_metadata_curator_harness.py`)
-- Corre el grafo del agente con tools simuladas sobre `tests/data/ingest/curation/curation_dataset.json`: invocación, enrutamiento a las tools y consolidación de las correcciones.
+- Corre el grafo del agente con tools simuladas sobre `tests/data/ingest/curation/curation_dataset.json`: invocación, enrutamiento a las tools, consolidación de las correcciones y abstención cuando la fuente responde `service_error`.
 - Está marcado como `eval`: usa un LLM real y no corre con el filtro `-m "not eval and not llm_eval"`.
 
 ---
@@ -28,7 +29,7 @@ El directorio `tests/unit/agent/` contiene las pruebas unitarias del `MetadataCu
 ## 🚀 Cómo Ejecutar los Tests
 
 ```bash
-# Helpers y parsing (sin LLM)
+# Helpers, respuesta final y tools (sin LLM)
 pytest tests/unit/agent/test_metadata_curator_agent.py -v
 
 # Arnés con LLM real (consume tokens)
