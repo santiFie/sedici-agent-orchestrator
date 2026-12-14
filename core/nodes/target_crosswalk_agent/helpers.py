@@ -17,8 +17,11 @@ import re
 from typing import Any, Optional
 
 from core.nodes.crosswalk_base.helpers import (
+    DiscardedMapping,
     build_mapping_entry,
+    columns_of_left,
     read_crosswalk_config,
+    resolve_left,
     save_crosswalk_config_json,
 )
 
@@ -108,7 +111,7 @@ def map_generic_to_sedici_level1(
                     left=left,
                     replace=sedici_target,
                     default=m.get("default", ""),
-                    required=m.get("required", generic_field == "title"),
+                    required=False,  # true descartaría las filas con la celda vacía (D20)
                     filter_rule=m.get("filter", "trim"),
                 )
             )
@@ -140,6 +143,12 @@ def identify_remnant_columns(
 ) -> list[str]:
     """Devuelve las columnas del CSV reconciliado que no fueron cubiertas en el Nivel 1."""
     return [col for col in reconciled_columns if col not in covered_source_cols]
+
+
+def find_omitted_columns(columns: list[str], mappings: list[dict[str, Any]]) -> list[str]:
+    """Columnas del CSV reconciliado que ningún mapeo usa: sus datos no llegan a SEDICI."""
+    used = {column for m in mappings for column in columns_of_left(str(m.get("left", "")), columns)}
+    return [column for column in columns if column not in used]
 
 
 def read_remnant_samples(csv_path: str, remnant_cols: list[str], max_rows: int = 3) -> str:
@@ -187,38 +196,46 @@ def validate_and_filter_target_mappings(
     raw_mappings: list[dict[str, Any]],
     catalog: list[dict[str, Any]],
     reconciled_columns: list[str],
+    discarded: Optional[list[DiscardedMapping]] = None,
 ) -> list[dict[str, Any]]:
     """
     Nivel 3 Guardrail Determinista:
     Verifica que cada mapeo propuesto por el LLM:
-      1. Tenga un 'left' que exista en el CSV reconciliado.
+      1. Tenga un 'left' que exista en el CSV reconciliado (corrige diferencias de mayúsculas).
       2. Tenga un 'replace' que sea un metadato formalmente válido de SEDICI.
       3. Ajusta o corrige automáticamente calificadores de idioma.
       4. Si el LLM inventa un campo inexistente pero relacionado a identificadores,
          lo redirige a 'sedici.identifier.other'. Si no es recuperable, lo descarta.
+
+    Args:
+        discarded: si se pasa, se le agregan los mapeos descartados con su motivo.
     """
+    discarded = discarded if discarded is not None else []
     _, valid_base_fields, allow_lang_fields = get_valid_sedici_fields(catalog)
     validated: list[dict[str, Any]] = []
 
     for m in raw_mappings:
-        left = m.get("left", "").strip()
-        replace = m.get("replace", "").strip()
+        left = (m.get("left") or "").strip()
+        replace = (m.get("replace") or "").strip()
         if not left or not replace:
+            discarded.append(DiscardedMapping(left, replace, "falta 'left' o 'replace'"))
             continue
 
         # Validar que left exista en el CSV (o soporte '+' de columnas existentes)
-        parts = [p.strip() for p in left.split("+")]
-        if not all(p in reconciled_columns for p in parts):
+        resolved, missing = resolve_left(left, reconciled_columns)
+        if resolved is None:
             logger.warning(
                 "[TargetCrosswalk Guardrail] Columna origen '%s' no existe en el CSV. Mapeo omitido.",
                 left
             )
+            discarded.append(DiscardedMapping(left, replace, f"no existe en el CSV la columna {', '.join(map(repr, missing))}"))
             continue
 
         # Analizar replace (puede contener calificador [es], [en])
         match = re.match(r"^([a-zA-Z0-9\._\-]+)(?:\[([a-zA-Z]{2})\])?$", replace)
         if not match:
             logger.warning("[TargetCrosswalk Guardrail] Formato de metadato inválido: '%s'", replace)
+            discarded.append(DiscardedMapping(left, replace, "el 'replace' no tiene el formato de un metadato de SEDICI"))
             continue
 
         base_field = match.group(1)
@@ -244,19 +261,34 @@ def validate_and_filter_target_mappings(
                     "[TargetCrosswalk Guardrail] Campo '%s' no existe en el catálogo de SEDICI. Mapeo descartado.",
                     replace
                 )
+                discarded.append(DiscardedMapping(left, replace, "ese metadato no existe en el catálogo de SEDICI"))
                 continue
 
         validated.append(
             build_mapping_entry(
-                left=left,
+                left=resolved,
                 replace=replace_final,
-                default=m.get("default", ""),
-                required=bool(m.get("required", False)),
+                default=m.get("default") or "",
+                required=False,
                 filter_rule=m.get("filter", "trim"),
             )
         )
 
     return validated
+
+
+def separator_settings_from_source(source_opts: dict[str, Any]) -> dict[str, Any]:
+    """
+    Opciones de separador para el config hacia SEDICI, tomadas del config de la fuente.
+
+    El `separator_regex` no se copia: el motor lo aplicaría también a los títulos y resúmenes. Los
+    autores y temas ya llegan separados en el CSV reconciliado (`separate_multi_values`).
+    """
+    return {
+        "original_separator": source_opts.get("original_separator", "||"),
+        "replace_separator": source_opts.get("replace_separator", "||"),
+        "file_delimiter": source_opts.get("file_delimiter", ","),
+    }
 
 
 def build_and_save_target_config(
@@ -281,11 +313,7 @@ def build_and_save_target_config(
 
     # Extraer opciones de separador
     _, source_opts = read_crosswalk_config(source_config_path_or_dict)
-    options = {
-        "original_separator": source_opts.get("original_separator", "||"),
-        "replace_separator": source_opts.get("replace_separator", "||"),
-        "file_delimiter": source_opts.get("file_delimiter", ","),
-    }
+    options = separator_settings_from_source(source_opts)
 
     return save_crosswalk_config_json(
         mappings=merged_mappings,

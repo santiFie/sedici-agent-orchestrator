@@ -2,6 +2,8 @@
 Tests unitarios para los nodos de Crosswalk (core/nodes/crosswalk_nodes.py y subgrafos).
 """
 
+import csv
+import json
 import os
 import shutil
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -13,6 +15,7 @@ from core.nodes.crosswalk_nodes import (
     _run_crosswalk,
     _save_csv,
     map_source_to_generic,
+    prepare_separated_source,
     map_sedici_to_generic,
     map_to_sedici_format,
 )
@@ -94,6 +97,35 @@ class TestCrosswalkNodes:
                 config_json_path=state["source_crosswalk_config"],
                 csv_output_path=state["generic_source_csv_path"],
             )
+
+    @pytest.mark.parametrize(("settings", "author", "expected"), [
+        ({"original_separator": "||", "separator_regex": r"(?<=[a-z])(?=[A-Z])"}, "G. AadE. Abbott", "G. Aad|E. Abbott"),
+        ({"original_separator": ";"}, "Pérez, J;Gómez, A", "Pérez, J|Gómez, A"),
+    ])
+    def test_only_authors_and_subjects_are_separated(self, tmp_path, settings, author, expected):
+        """El motor aplicaba el separador a todas las columnas y el Deduplicador recibía títulos partidos."""
+        title = "Diphotons at 75 GeV; a search"
+        source, config = tmp_path / "src.csv", tmp_path / "cfg.json"
+        with open(source, "w", encoding="utf-8-sig", newline="") as fh:
+            csv.writer(fh, delimiter="\t").writerows([["Title", "Authors", "Topics"], [title, author, author]])
+        mappings = [{"left": "Title", "replace": "title"}, {"left": "Auth*", "replace": "author"},
+                    {"left": "Topics", "replace": "subject"}]
+        options = {"replace_separator": "|", "file_delimiter": "\t", **settings}
+        config.write_text(json.dumps([mappings, options]), encoding="utf-8")
+
+        out_csv, out_config = prepare_separated_source(str(source), str(config), str(tmp_path / "ws"))
+
+        with open(out_csv, encoding="utf-8", newline="") as fh:
+            assert list(csv.reader(fh, delimiter="\t"))[1] == [title, expected, expected]
+        sent = json.loads(open(out_config, encoding="utf-8").read())
+        assert sent == [mappings, {"replace_separator": "|", "file_delimiter": "\t", "original_separator": "||"}]
+        # El config guardado conserva el separador: lo usan la reconciliación y la caché
+        assert json.loads(config.read_text(encoding="utf-8"))[1] == options
+
+    def test_without_a_separator_the_original_files_are_sent(self, tmp_path):
+        config = tmp_path / "cfg.json"
+        config.write_text(json.dumps([[], {"original_separator": "||", "replace_separator": "|"}]), encoding="utf-8")
+        assert prepare_separated_source("/src.csv", str(config), str(tmp_path)) == ("/src.csv", str(config))
 
     @pytest.mark.asyncio
     async def test_map_sedici_to_generic(self, tmp_path):

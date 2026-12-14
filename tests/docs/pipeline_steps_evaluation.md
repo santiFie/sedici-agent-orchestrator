@@ -33,11 +33,11 @@ Genera automáticamente el archivo de configuración JSON que describe cómo map
 
 | Fase | Método | Descripción |
 |------|--------|-------------|
-| **1 — Mapeo de columnas** | LLM (Groq) + tool `save_column_mappings` | El LLM analiza las cabeceras y 5 filas de muestra del CSV. Llama a la herramienta con el array de mappings (`left`, `replace`, `default`, `required`, `filter`). Máximo 3 iteraciones. |
-| **2a — Detección del separador** | Python-first (`detect_separator`) | Analiza los valores reales de las columnas mapeadas a `author` / `subject` y clasifica el separador (literal o regex) sin LLM. |
+| **1 — Mapeo de columnas** | LLM (Groq) + tool `save_column_mappings` | El LLM analiza las cabeceras y 5 filas de muestra del CSV. Llama a la herramienta con el array de mappings (`left`, `replace`, `default`, `filter`; `required` siempre queda en `false`). Máximo 3 iteraciones. |
+| **2a — Detección del separador** | Candidatos en Python + elección del LLM (`detect_separator`) | Arma las opciones con los valores reales de `author` / `subject`, el LLM elige una y una heurística determinista la verifica contra toda la columna. |
 | **2b — Inferencia de regex** | Agente ReAct (`test_regex_on_samples`) | Solo si la Fase 2a no pudo clasificar. El agente prueba patrones regex contra muestras reales. Máximo 5 iteraciones. |
 | **3 — Construcción del config** | Python | Combina mappings + separador y escribe el JSON final en disco. |
-| **4 — Validación determinista** | Python (sin LLM) | Ejecuta el crosswalk sobre 3 filas reales. Verifica columnas críticas y splits de `author`. Si falla, reintenta la Fase 1 con feedback (máx. 1 reintento). |
+| **4 — Validación determinista** | Python (sin LLM) | Ejecuta el crosswalk sobre 3 filas reales. Verifica columnas críticas y separador. Si faltan columnas, reintenta la Fase 1 conservando los mapeos válidos (máx. 1 reintento); si sigue inválido, va a `ErrorReview`. |
 
 **Salida:** archivo `crosswalk_config_<source_name>.json` con estructura `[mappings, settings]`.
 

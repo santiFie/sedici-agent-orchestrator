@@ -4,7 +4,11 @@ Nodo agente para la generación del crosswalk hacia el formato SEDICI/DSpace.
 Implementa la Solución B (Mapeo en 2 Niveles):
   - Nivel 1: Composición determinista de campos genéricos conocidos y enriquecidos.
   - Nivel 2: Agente LLM focalizado para mapear columnas remanentes (guiado por el catálogo de SEDICI).
-  - Nivel 3: Guardrail determinista que valida contra la lista blanca oficial de DSpace/SEDICI.
+  - Nivel 3: Guardrail determinista que valida contra la lista blanca oficial de DSpace/SEDICI. Si
+    descarta mapeos, el LLM tiene un reintento para corregirlos, con el motivo exacto de cada uno.
+
+Las columnas que quedan sin mapear no detienen el flujo: se guardan en `sedici_omitted_columns` y
+el operador las ve en `ApproveImport` antes de importar (D20 de H6).
 """
 
 import asyncio
@@ -21,12 +25,14 @@ from core.nodes.crosswalk_base.models import CrosswalkColumnMapping
 from core.nodes.crosswalk_base.base import BaseCrosswalkGenerator
 from core.nodes.crosswalk_base.helpers import read_crosswalk_config
 from core.nodes.target_crosswalk_agent.helpers import (
+    find_omitted_columns,
     format_repair_prompt,
     format_sedici_catalog_for_prompt,
     identify_remnant_columns,
     load_sedici_catalog,
     map_generic_to_sedici_level1,
     read_remnant_samples,
+    separator_settings_from_source,
     validate_and_filter_target_mappings,
     validate_target_config_compatibility,
 )
@@ -52,6 +58,7 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
     """
 
     max_llm_iterations = 3
+    retry_discarded = True
 
     def __init__(self) -> None:
         super().__init__()
@@ -104,7 +111,10 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
 
         if compat_result.get("is_valid"):
             print(f"[GenerateSediciTargetConfig] Configuración del usuario 100% compatible: '{existing_target_config}'")
-            return {"sedici_target_crosswalk_config": existing_target_config}
+            return {
+                "sedici_target_crosswalk_config": existing_target_config,
+                "sedici_omitted_columns": find_omitted_columns(reconciled_columns, compat_result["valid_mappings"]),
+            }
 
         # Incompatibilidad detectada: resiliencia con LLM
         print(
@@ -159,15 +169,14 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
             "_override_prompt": repair_prompt,
         }
 
-        # Invocamos al LLM para resolver los mapeos incompatibles
+        # Invocamos al LLM para resolver los mapeos incompatibles. El Nivel 3 valida lo que propone y,
+        # si descarta algo, hay un reintento con el motivo exacto
         remaining_cols_to_repair = [
             item.get("mapping", {}).get("left", "")
-            for item in compat_result.get("incompatible_mappings", [])
+            for key in ("incompatible_mappings", "invalid_target_fields")
+            for item in compat_result.get(key, [])
         ]
-        raw_repaired = await self.execute_llm_mapping(repair_context, remaining_cols_to_repair)
-
-        # Nivel 3: Guardrail determinista sobre los mappings reparados
-        repaired_mappings = self.validate_mappings(raw_repaired, repair_context)
+        repaired_mappings = await self.map_with_llm(repair_context, remaining_cols_to_repair)
         print(f"[GenerateSediciTargetConfig] Guardrail validó {len(repaired_mappings)} mapeos reparados por el LLM")
 
         # Detectar y loguear columnas conflictivas descartadas por omisión
@@ -196,7 +205,10 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
         saved_config = await asyncio.to_thread(self.save_config_file, all_mappings, settings, output_path)
         print(f"[GenerateSediciTargetConfig] Configuración reparada guardada exitosamente en '{saved_config}'")
 
-        return {"sedici_target_crosswalk_config": saved_config}
+        return {
+            "sedici_target_crosswalk_config": saved_config,
+            "sedici_omitted_columns": find_omitted_columns(reconciled_columns, all_mappings),
+        }
 
     def prepare_context(self, state: dict[str, Any]) -> dict[str, Any]:
         source_name = state.get("source_name", "default_source")
@@ -256,8 +268,9 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
         remaining_columns: list[str],
         feedback: Optional[str] = None,
     ) -> str:
+        feedback_section = f"\n\n--- FEEDBACK DE LA PROPUESTA ANTERIOR ---\n{feedback}" if feedback else ""
         if context.get("_override_prompt"):
-            return context["_override_prompt"]
+            return context["_override_prompt"] + feedback_section
 
         samples_text = read_remnant_samples(context["csv_path"], remaining_columns, max_rows=3)
         catalog_text = format_sedici_catalog_for_prompt(context["catalog"])
@@ -267,13 +280,14 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
                 "target_sedici_agent",
                 sedici_catalog=catalog_text,
                 remnant_columns_with_samples=samples_text,
-            )
+            ) + feedback_section
         except Exception as exc:
             logger.warning("[GenerateSediciTargetConfig] Error al cargar prompt target_sedici_agent: %s", exc)
             return (
                 "Sos un experto en catalogación bibliográfica para SEDICI/DSpace.\n"
                 f"Catálogo de metadatos:\n{catalog_text}\n\n"
                 f"Columnas remanentes:\n{samples_text}\n"
+                f"{feedback_section}"
             )
 
     def validate_mappings(
@@ -285,6 +299,7 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
             raw_mappings=raw_mappings,
             catalog=context["catalog"],
             reconciled_columns=context["columns"],
+            discarded=context.setdefault("discarded_mappings", []),
         )
         print(f"[GenerateSediciTargetConfig] Nivel 3 guardrail validó {len(level2_mappings)} mapeos del LLM")
         return level2_mappings
@@ -296,15 +311,16 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
     ) -> dict[str, Any]:
         source_cfg = context.get("source_crosswalk_config")
         _, source_opts = await asyncio.to_thread(read_crosswalk_config, source_cfg)
-        return {
-            "original_separator": source_opts.get("original_separator", "||"),
-            "replace_separator": source_opts.get("replace_separator", "||"),
-            "file_delimiter": source_opts.get("file_delimiter", ","),
-        }
+        return separator_settings_from_source(source_opts)
 
     def build_result(self, config_path: str, context: dict[str, Any]) -> dict[str, Any]:
-        print(f"[GenerateSediciTargetConfig] Configuración generada exitosamente en '{config_path}'")
-        return {"sedici_target_crosswalk_config": config_path}
+        mappings, _ = read_crosswalk_config(config_path)
+        omitted = find_omitted_columns(context["columns"], mappings)
+        print(
+            f"[GenerateSediciTargetConfig] Configuración generada exitosamente en '{config_path}'. "
+            f"Columnas sin mapear: {omitted or '(ninguna)'}"
+        )
+        return {"sedici_target_crosswalk_config": config_path, "sedici_omitted_columns": omitted}
 
 
 @traceable(name="GenerateSediciTargetCrosswalkConfig", run_type="chain")
@@ -318,7 +334,8 @@ async def generate_sedici_target_crosswalk_config(state: dict[str, Any]) -> dict
     con guardrail para los campos específicos/remanentes de la fuente.
 
     Returns:
-        Dict con la actualización de ``sedici_target_crosswalk_config``.
+        Dict con ``sedici_target_crosswalk_config`` y ``sedici_omitted_columns`` (las columnas
+        que no se mapean a ningún metadato de SEDICI).
     """
     generator = TargetSediciCrosswalkGenerator()
     return await generator.generate_config(state)

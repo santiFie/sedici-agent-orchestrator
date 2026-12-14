@@ -35,6 +35,8 @@ Se prueban de forma exhaustiva los nodos de los 4 subgrafos del pipeline a trav�
 | `test_sanitizer_node.py` | `sanitizer_node.py` | `PreDedupSanitizer`: deja los CSV para el Deduplicador en un estado que el backend acepta, sin inventar metadatos | Ver la sección *PreDedupSanitizer* más abajo |
 | `test_dedup_input_rules.py` | `dedup_input_rules.py` | Réplica de la validación de `csv_to_list` del Deduplicador (`develop`) | Cada error E1–E7 del backend, con su fila y su campo |
 | `test_dedup_review.py` | `dedup_review.py` | Opciones y evidencia de `ErrorReview[Deduplicate]` | CSV manual validado (backend y mismos `id`), copia anterior guardada como `.bak-N`, fila rechazada tal como se envió |
+| `test_separators.py` | `source_to_generic/separators.py` | Lógica determinista de los separadores multivalor | Misma semántica que el motor (`re.sub`), filas con varios autores primero, tres señales de la heurística |
+| `test_source_crosswalk_retry.py` | `source_to_generic/` | Generación del config fuente → genérico | `required=false`, reintento que conserva lo válido, fallos del LLM y del servicio que no se ocultan, `SeparatorRegexReview` desde la Fase 4 |
 | `test_target_crosswalk_agent.py` | `target_crosswalk_agent.py` | Agente generador de configuraciones de crosswalk hacia SEDICI | Inferencia mockeada del esquema destino y validación de reglas |
 | `test_termination_node.py` | `termination_node.py` | Cierre del pipeline (`FinalizePipeline`) y helpers de finalización | `pipeline_status` según la finalización, cierre como `unresolved` del error abierto, conservando su code (H4), y fase asignada a cada nodo |
 
@@ -73,7 +75,8 @@ Y estos resultados:
 | Título vacío / tipo sin evidencia | Cuarentena (*Sin título* / *Sin tipo documental*) |
 | ID vacío o duplicado | Clave `item_N` en `dedup_row_id`; la columna de ID original no cambia |
 | Falta `title`, `author` o `date`, o todo el lote cae por el mismo motivo | `SANITIZER_SCHEMA_INCOMPLETE` (fatal) |
-| Fuente ilegible o con otra cantidad de filas | `SANITIZER_INPUT_UNREADABLE` / `SANITIZER_SOURCE_MISALIGNED` (fatal) |
+| Fuente ilegible | `SANITIZER_INPUT_UNREADABLE` (fatal) |
+| Fuente con otra cantidad de filas que el genérico | `SourceMisalignedError`: es un bug de un nodo anterior y rompe la ejecución (H6) |
 | Una copia sigue sin pasar la réplica | `SANITIZER_PREFLIGHT_FAILED` (fatal), antes de llamar al backend |
 
 ---

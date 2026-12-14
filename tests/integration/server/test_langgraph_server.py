@@ -128,12 +128,13 @@ def test_csv_pipeline_reaches_import_approval(api, tmp_path, enrichment):
     y dry-run reales, todo por el servidor sin `--allow-blocking`. Se detiene en la aprobación.
 
     El config de crosswalk de la fuente se deja junto al CSV con el nombre que espera el nodo, así
-    se reutiliza (y no hace falta un LLM).
+    se reutiliza y la fuente no pasa por el LLM. Tiene que cubrir las columnas críticas: con una
+    ausente el nodo descarta el config y genera otro.
     """
     source_dir = tmp_path / "source"
     source_dir.mkdir()
     shutil.copy(DATA / "crosswalk_dedup" / "source_inputs" / "springer_sample.csv", source_dir / "springer_sample.csv")
-    shutil.copy(DATA / "crosswalk_dedup" / "configs" / "crosswalk_config_springer.json", source_dir / "crosswalk_config_springer.json")
+    shutil.copy(DATA / "crosswalk_dedup" / "configs" / "crosswalk_config_springer_complete.json", source_dir / "crosswalk_config_springer.json")
 
     thread, result = _run(api, input={
         **_base_input(tmp_path / "ws", "springer"),

@@ -18,6 +18,12 @@ from typing import Any, Optional
 import pandas as pd
 from langsmith import traceable
 
+from core.nodes.crosswalk_base.helpers import (
+    build_value_joiner,
+    multi_value_source_columns,
+    read_crosswalk_config,
+)
+
 logger = logging.getLogger(__name__)
 
 # Columnas que pueden ser propagadas desde el CSV genérico enriquecido
@@ -324,6 +330,25 @@ def load_crosswalk_mappings(config_path: Any) -> tuple[dict[str, str], dict[str,
     return source_to_generic, generic_to_source
 
 
+def separate_multi_values(df: pd.DataFrame, config_path: Any) -> pd.DataFrame:
+    """
+    Separa los autores y los temas con el `separator_regex` del config de la fuente, si tiene uno.
+
+    El CSV reconciliado conserva los valores originales, así que hay que separarlos de nuevo antes de
+    SEDICI. No se hace en el config hacia SEDICI porque el motor aplica el regex a todas las columnas:
+    uno pensado para autores pegados ("AadE.") también parte títulos ("75 GeV" → "75 Ge|V"). Un
+    separador literal sí se copia al config (`separator_settings_from_source`).
+    """
+    mappings, options = read_crosswalk_config(config_path)
+    join_values = build_value_joiner(options) if options.get("separator_regex") else None
+    if join_values is None:
+        return df
+    df = df.copy()
+    for column in multi_value_source_columns(mappings, list(df.columns)):
+        df[column] = df[column].map(lambda value: join_values(value) if isinstance(value, str) else value)
+    return df
+
+
 # ---------------------------------------------------------------------------
 # Alias de compatibilidad (importado por tests y graph.py)
 # ---------------------------------------------------------------------------
@@ -394,6 +419,8 @@ def metadata_reconciliation(state: dict) -> dict[str, Any]:
     df_source = pd.read_csv(source_path, dtype=str)
 
     df_reconciled = reconciler.reconcile(df_dedup, df_source)
+    # Antes de propagar: los valores enriquecidos o corregidos ya vienen separados
+    df_reconciled = separate_multi_values(df_reconciled, state.get("source_crosswalk_config"))
 
     # Propagación de enriquecimiento (si el subgrafo de enriquecimiento estuvo habilitado)
     generic_csv_path = state.get("generic_source_csv_path")
@@ -416,9 +443,19 @@ def metadata_reconciliation(state: dict) -> dict[str, Any]:
                 row_id = str(corr.get("row_id", ""))
                 cleaned = corr.get("cleaned")
                 target_col = col if col in df_reconciled.columns else reconciler._generic_to_source.get(col)
+                if col and not target_col and cleaned is not None:
+                    # La fuente no tiene este metadato (p. ej. `type` inferido en un export de PubMed):
+                    # se crea la columna genérica para no perder la corrección
+                    df_reconciled[col] = pd.NA
+                    target_col = col
                 if target_col and target_col in df_reconciled.columns and cleaned is not None:
                     mask = df_reconciled[id_col_rec].astype(str) == row_id
                     df_reconciled.loc[mask, target_col] = cleaned
+                elif cleaned is not None:
+                    logger.warning(
+                        "[MetadataReconciliation] Corrección de '%s' sin aplicar en la fila %s: la columna de "
+                        "origen '%s' no está en la fuente.", col, row_id, target_col,
+                    )
 
     # Eliminación de las columnas identificadoras temporales antes de exportar a SEDICI:
     # la de la ingesta (`synthetic_id_column`) y la clave de fila del sanitizer (`dedup_row_id_column`)

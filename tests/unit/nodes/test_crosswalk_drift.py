@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 
 from core.nodes.source_to_generic.helpers import (
@@ -131,8 +132,11 @@ class TestValidateConfigAgainstCsv:
         assert report.unmapped_columns == []
         assert "drift" in report.message.lower()
 
-    def test_missing_optional_column_remains_valid(self, setup_test_files, tmp_path):
-        """Una columna con required=False que no está en el CSV no cuenta como missing_column."""
+    def test_missing_mapped_column_invalidates_cache_even_if_not_required(self, setup_test_files, tmp_path):
+        """
+        D18 de H6: `required` ya no distingue nada (siempre es False), así que se exigen todas las
+        columnas mapeadas. Si falta una, el config es de otra versión del CSV.
+        """
         drift_csv = tmp_path / "no_abstract.csv"
         # Omitimos "Abstract", que tiene required=False
         drift_csv.write_text(
@@ -142,9 +146,8 @@ class TestValidateConfigAgainstCsv:
         )
 
         report = validate_config_against_csv(str(drift_csv), setup_test_files["config_path"])
-        assert report.is_valid is True
-        assert report.missing_columns == []
-        assert report.unmapped_columns == []
+        assert report.is_valid is False
+        assert report.missing_columns == ["Abstract"]
 
     def test_unmapped_columns_detected(self, setup_test_files, tmp_path):
         """Columnas extras en el CSV se detectan como unmapped_columns sin invalidar is_valid si no faltan requeridas."""
@@ -258,6 +261,19 @@ class TestGetExistingConfig:
         mock_deterministic.assert_called_once_with(
             setup_test_files["csv_path"], setup_test_files["config_path"]
         )
+        # Un config guardado antes de H6 con required=true se corrige: descartaría filas (D18)
+        mappings = json.loads(Path(setup_test_files["config_path"]).read_text(encoding="utf-8"))[0]
+        assert [m["required"] for m in mappings] == [False] * len(mappings)
+
+    @pytest.mark.asyncio
+    @patch("core.nodes.source_to_generic.helpers._validate_config_deterministic")
+    async def test_service_failure_is_not_a_cache_miss(self, mock_deterministic, setup_test_files):
+        """Si el crosswalk está caído el error sale del nodo: antes se regeneraba el config con el LLM."""
+        mock_deterministic.side_effect = httpx.ConnectError("crosswalk caído")
+        with pytest.raises(httpx.ConnectError):
+            await get_existing_config({
+                "source_csv_path": setup_test_files["csv_path"], "source_name": setup_test_files["source_name"],
+            })
 
     @pytest.mark.asyncio
     @patch("core.nodes.source_to_generic.helpers._validate_config_deterministic")
@@ -372,6 +388,7 @@ class TestGenerateSourceCrosswalkConfigNode:
 
         result = await generate_source_crosswalk_config(state)
 
-        assert result == cached_result
+        # El borrador se limpia: un reintento desde ErrorReview puede traer el de la corrida anterior
+        assert result == {**cached_result, "source_crosswalk_draft": None}
         mock_get_existing_config.assert_called_once_with(state)
         mock_llm_cls.assert_not_called()

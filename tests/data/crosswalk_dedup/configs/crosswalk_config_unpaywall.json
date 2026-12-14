@@ -3,7 +3,7 @@
   {
    "left": "id",
    "replace": "id",
-   "required": true,
+   "required": false,
    "default": null,
    "filter": "trim"
   },

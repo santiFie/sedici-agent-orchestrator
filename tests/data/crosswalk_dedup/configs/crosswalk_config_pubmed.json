@@ -3,21 +3,21 @@
   {
    "left": "PMID",
    "replace": "id",
-   "required": true,
+   "required": false,
    "default": null,
    "filter": "trim"
   },
   {
    "left": "Title",
    "replace": "title",
-   "required": true,
+   "required": false,
    "default": null,
    "filter": "trim"
   },
   {
    "left": "Authors",
    "replace": "author",
-   "required": true,
+   "required": false,
    "default": null,
    "filter": "trim"
   },

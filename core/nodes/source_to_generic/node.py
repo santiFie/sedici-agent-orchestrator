@@ -4,15 +4,21 @@ Nodo agente para la generación del crosswalk config del repositorio origen.
 Implementa el Paso 2a del pipeline aplicando el patrón Template Method mediante
 SourceToGenericCrosswalkGenerator:
   - Fase 1: Mapeo asistido por LLM hacia los 12 campos estándar del deduplicador.
-  - Fase 2: Detección de separador multivalor (Python-first + ReAct + HITL).
+  - Fase 2: Detección de separador multivalor (candidatos deterministas + ReAct + HITL).
   - Fase 3: Construcción y serialización del archivo de configuración JSON.
   - Fase 4: Validación funcional determinista con CrosswalkClient y feedback para reintento.
 
-Si el agente ReAct propone un regex desconocido, la generación se parte en tres
-nodos para que el operador lo valide:
+Si el agente ReAct propone un regex desconocido, o si no se encuentra un separador
+correcto, la generación se parte en tres nodos para que decida el operador:
 
-  GenerateSourceCrosswalkConfig ──regex conocido / sin multivaluados──→ MapSourceToGeneric
-        └── regex desconocido → SeparatorRegexReview (HITL) → FinalizeSourceCrosswalkConfig
+  GenerateSourceCrosswalkConfig ──separador resuelto / sin multivaluados──→ MapSourceToGeneric
+        └── separador a validar → SeparatorRegexReview (HITL) → FinalizeSourceCrosswalkConfig ─→ MapSourceToGeneric
+                                          ▲                              │
+                                          └── el reintento de la Fase 4 ─┘
+                                              cambió author/subject
+
+El separador nunca se resuelve en silencio con un valor por defecto: si la fuente
+tiene autores mal separados, el Deduplicador compara mal todo el lote (D19).
 
 Al reanudar un `interrupt()`, LangGraph re-ejecuta el nodo entero. Si las fases
 1 y 2 (LLM, Crossref) estuvieran en el mismo nodo que el `interrupt()`, cada
@@ -22,14 +28,13 @@ borrador queda en el estado (`source_crosswalk_draft`) antes de preguntar.
 """
 
 import asyncio
-import csv as _csv_mod
 import json
 import logging
 import os
 import re
 from typing import Any, Mapping, Optional
 
-from langchain_core.messages import SystemMessage, ToolMessage
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool, BaseTool
 from langchain_core.language_models.chat_models import BaseChatModel
 from langsmith import traceable
@@ -40,13 +45,14 @@ from core.utils.get_local_model import FallbackLLM
 from core.errors.intent import CONTINUE, Intent
 from core.errors.profiles import get_profile, resolve_intent
 from core.errors.review import FunctionOption, HumanReview, OptionHandler
-from core.utils.hitl import CodeBlock, HitlOption, HitlRequest, TableBlock
+from core.utils.hitl import CodeBlock, EvidenceBlock, HitlOption, HitlRequest, TableBlock, TextBlock
 from core.utils.llm_content import message_text
 from core.utils.prompt_loader import load_agent_prompt
 from core.nodes.crosswalk_base.models import CrosswalkColumnMapping
 from core.errors.report import build_error, report
 from core.nodes.crosswalk_base.base import BaseCrosswalkGenerator, CrosswalkConfigInvalidError
-from core.nodes.crosswalk_base.helpers import build_mapping_entry
+from core.nodes.crosswalk_base.helpers import DiscardedMapping, build_mapping_entry, detect_delimiter
+from core.nodes.source_to_generic import separators
 from core.nodes.source_to_generic.helpers import (
     GENERIC_COLUMNS,
     _read_csv_head,
@@ -57,6 +63,8 @@ from core.nodes.source_to_generic.helpers import (
     enrich_source_with_crossref_doi,
     get_existing_config,
     is_known_regex,
+    multi_value_columns,
+    read_column_values,
     save_custom_regex,
 )
 
@@ -71,12 +79,10 @@ ColumnMapping = CrosswalkColumnMapping
 # ---------------------------------------------------------------------------
 
 def _detect_file_delimiter(csv_path: str) -> str:
-    """Detecta el delimitador de columnas del CSV usando csv.Sniffer."""
+    """Detecta el delimitador de columnas del CSV (ver `detect_delimiter`)."""
     try:
         with open(csv_path, "r", encoding="utf-8") as f:
-            sample = f.read(4096)
-        dialect = _csv_mod.Sniffer().sniff(sample)
-        return dialect.delimiter
+            return detect_delimiter(f.read(4096))
     except Exception:
         return ","
 
@@ -106,104 +112,132 @@ def _build_fallback_mappings(head_rows: list[dict]) -> list[dict]:
 # Fase 2b — Agente ReAct focalizado para inferencia de regex
 # ---------------------------------------------------------------------------
 
+_MAX_REACT_ITERATIONS = 5
+_NO_PATTERN = "SIN_PATRON"
+_NO_EVIDENCE = (
+    "Resultado: SIN EVIDENCIA. Ninguna celda parece tener más de un valor: que el patrón las divida "
+    f"no significa que sea correcto. Si cada celda tiene un solo valor, respondé {_NO_PATTERN}."
+)
+_NO_EVIDENCE_DOUBTFUL = (
+    "Resultado: SIN EVIDENCIA. Hay celdas dudosas, pero ninguna tiene claramente varios valores. Proponé el "
+    "patrón solo si cada parte es un valor completo (no el apellido por un lado y el nombre por otro): "
+    f"lo confirma una persona. Si cada celda tiene un solo valor, respondé {_NO_PATTERN}."
+)
+
+
+def _clean_final_pattern(text: str) -> str:
+    """
+    Saca las comillas y el formato Markdown que envuelven la respuesta final del agente.
+
+    La negrita (`**patrón**`) se puede sacar sin riesgo: ningún regex válido empieza con `**`.
+    """
+    quotes = "`'\" \n"
+    pattern = text.strip(quotes)
+    if len(pattern) > 4 and pattern.startswith("**") and pattern.endswith("**"):
+        pattern = pattern[2:-2].strip(quotes)
+    return pattern
+
+
 async def _phase2b_react_regex(
     llm: BaseChatModel,
     csv_path: str,
     column: str,
     head_rows: list[dict],
+    field_name: str = "author",
+    diagnosis: str = "",
 ) -> Optional[str]:
     """
     Lanza un agente ReAct mínimo para inferir un regex separador cuando
-    detect_separator() no pudo clasificar el patrón.
+    detect_separator() no encontró uno correcto.
+
+    Cada patrón se prueba con la semántica del motor (`re.sub`) sobre toda la columna. Si el patrón
+    final no compila o no pasa la heurística de 3 señales, el problema vuelve al agente como
+    observación mientras queden iteraciones.
+
+    Args:
+        column: `left` de la columna (soporta 'ColA+ColB' y 'author*').
+        head_rows: filas de muestra; se usan solo si la columna no tiene valores en el CSV.
+        field_name: campo genérico de la columna ("author" o "subject").
+        diagnosis: por qué falló el separador que se probó antes, si lo hubo.
+
+    Si se agotan las iteraciones sin una respuesta final válida, se usa el último patrón que la
+    herramienta marcó como CORRECTO: ya pasó la misma evaluación.
+
+    Returns:
+        El regex, o None si el agente no encontró ninguno que pase la heurística.
     """
-    @tool
-    def test_regex_on_samples(pattern: str, column: str) -> str:
-        """Testea un patrón regex contra una columna del CSV."""
-        sample_rows = _read_csv_head(csv_path, n=20)
-        if not sample_rows:
-            return "Error: No se pudieron leer filas de muestra del CSV."
+    values = await asyncio.to_thread(read_column_values, csv_path, column) or [
+        row.get(_find_column(column, row) or column, "") for row in head_rows
+    ]
+    samples = separators.rank_samples(values)
+    last_correct: Optional[str] = None
 
-        matched_col = _find_column(column, sample_rows[0])
-        if not matched_col:
-            return (
-                f"Error: columna '{column}' no encontrada. "
-                f"Disponibles: {list(sample_rows[0].keys())}"
-            )
-
+    def check_pattern(pattern: str) -> tuple[bool, str]:
+        """(es correcto, observación para el agente)."""
+        nonlocal last_correct
         try:
-            compiled = re.compile(pattern)
+            evaluation = separators.evaluate_separator(values, "regex", pattern, field_name)
         except re.error as exc:
-            return f"Error: patrón regex inválido '{pattern}': {exc}"
+            return False, f"Error: patrón regex inválido '{pattern}': {exc}"
+        rows = separators.before_after(samples, "regex", pattern)
+        lines = [f"Patrón: {pattern!r} | Columna: '{column}'", ""]
+        for i, row in enumerate(rows, start=1):
+            lines += [f"Muestra {i} — original : {row['original']}", f"Muestra {i} — separado ({len(row['tokens'])}): {row['tokens']}", ""]
+        if not evaluation.evaluated:
+            # La heurística no puede dar por bueno el patrón. Si al menos hay dudas se puede proponer:
+            # un regex nuevo siempre lo confirma el operador
+            ok = separators.has_doubt(values) and any(len(row["tokens"]) > 1 for row in rows)
+            lines.append(_NO_EVIDENCE_DOUBTFUL if ok else _NO_EVIDENCE)
+            return ok, "\n".join(lines)
+        ok = evaluation.ok
+        if ok:
+            last_correct = pattern
+        lines.append(separators.format_diagnosis(evaluation, "regex", pattern))
+        lines.append("Resultado: CORRECTO" if ok else "Resultado: INCORRECTO, probá otro patrón")
+        return ok, "\n".join(lines)
 
-        lines = [f"Patrón: '{pattern}' | Columna: '{matched_col}'", ""]
-        rows_with_multiple = 0
-        tested = 0
-        for i, row in enumerate(sample_rows):
-            val = row.get(matched_col, "").strip()
-            if not val:
-                continue
-            tested += 1
-            val_to_test = val[:250]
-            tokens = [t.strip() for t in compiled.split(val_to_test) if t and t.strip()]
-            if len(tokens) > 1:
-                rows_with_multiple += 1
-            display_val = val_to_test[:100] + "..." if len(val) > 100 else val_to_test
-            display_tokens = tokens[:8]
-            if len(tokens) > 8:
-                display_tokens.append(f"... (+{len(tokens)-8} más)")
-            lines.append(f"Fila {i+1} — original : {display_val}")
-            lines.append(f"Fila {i+1} — tokens ({len(tokens)}): {display_tokens}")
-            lines.append("")
-
-        pct = f"{rows_with_multiple}/{tested}"
-        lines.append(f"Resumen: {pct} filas no vacías produjeron más de 1 token.")
-        if tested > 0 and rows_with_multiple / tested < 0.5:
-            lines.append(
-                "ATENCIÓN: menos del 50% de filas se dividieron. "
-                "El patrón puede ser demasiado restrictivo."
-            )
-        return "\n".join(lines)
+    @tool
+    def test_regex_on_samples(pattern: str, column: str = "") -> str:
+        """Testea un patrón regex contra la columna del CSV con la misma operación que usa el motor de crosswalk."""
+        return check_pattern(pattern)[1]
 
     sub_llm = llm.bind_tools([test_regex_on_samples])
-    react_prompt = await asyncio.to_thread(load_agent_prompt, "regex_react_agent", column=column)
+    react_prompt = await asyncio.to_thread(
+        load_agent_prompt, "regex_react_agent",
+        column=column,
+        samples="\n".join(f"{i}. {separators.truncate_text(sample)}" for i, sample in enumerate(samples, start=1)),
+        diagnosis=diagnosis or "(no se probó ningún separador todavía)",
+    )
     sub_messages: list = [SystemMessage(content=react_prompt)]
 
-    for _ in range(5):
+    for _ in range(_MAX_REACT_ITERATIONS):
         response = await sub_llm.ainvoke(sub_messages)
         sub_messages.append(response)
 
         if not response.tool_calls:
-            candidate = message_text(response.content).strip().strip("`'\" \n")
-            print(f"[Fase 2b] LLM propuso regex final: {candidate!r} — evaluando contra muestras...")
-            try:
-                compiled = re.compile(candidate)
-                sample_values = [
-                    row.get(_find_column(column, row) or column, "")
-                    for row in head_rows
-                    if row.get(_find_column(column, row) or column, "").strip()
-                ]
-                if sample_values:
-                    splits = [len(compiled.split(v)) for v in sample_values]
-                    multi = sum(s > 1 for s in splits)
-                    pct = multi / len(splits)
-                    print(
-                        f"[Fase 2b] Regex {candidate!r}: {multi}/{len(splits)} muestras divididas ({pct:.0%})"
-                        f" → {'✓ aceptado' if pct > 0.5 else '✗ rechazado (cobertura insuficiente)'}"
-                    )
-                    if pct > 0.5:
-                        return candidate
-            except re.error as exc:
-                print(f"[Fase 2b] Regex inválido descartado: {candidate!r} — error: {exc}")
-            return None
+            candidate = _clean_final_pattern(message_text(response.content))
+            if not candidate or candidate == _NO_PATTERN:
+                print("[Fase 2b] El agente no encontró un patrón.")
+                return None
+            ok, observation = await asyncio.to_thread(check_pattern, candidate)
+            print(f"[Fase 2b] LLM propuso regex final {candidate!r}: {'aceptado' if ok else 'rechazado'}")
+            if ok:
+                return candidate
+            sub_messages.append(HumanMessage(content=f"El patrón final no es válido:\n{observation}"))
+            continue
 
         for tc in response.tool_calls:
             if tc["name"] == "test_regex_on_samples":
-                # La tool es sync y lee el CSV: `ainvoke` la corre en un hilo
+                # La tool es sync: `ainvoke` la corre en un hilo
                 res = await test_regex_on_samples.ainvoke(tc["args"])
             else:
                 res = f"Tool desconocida: {tc['name']}"
             sub_messages.append(ToolMessage(content=str(res), tool_call_id=tc["id"]))
 
+    if last_correct:
+        print(f"[Fase 2b] El agente agotó sus iteraciones: se usa el último patrón correcto, {last_correct!r}.")
+        return last_correct
+    print("[Fase 2b] El agente agotó sus iteraciones sin un patrón válido.")
     return None
 
 
@@ -225,16 +259,17 @@ def build_separator_settings(separator_info: dict[str, str], file_delimiter: str
     return settings
 
 
-def _build_separator_review(regex: str, column: str, head_rows: list[dict]) -> dict[str, Any]:
-    """Propuesta para SeparatorRegexReview: el regex y cómo separa las muestras."""
-    compiled = re.compile(regex)
-    samples = []
-    for row in head_rows:
-        val = row.get(_find_column(column, row) or column, "").strip()
-        if val:
-            tokens = [t.strip() for t in compiled.split(val) if t and t.strip()]
-            samples.append({"original": val, "tokens": tokens})
-    return {"proposed_regex": regex, "column": column, "samples": samples}
+def _build_separator_review(regex: Optional[str], column: str, values: list[str], reason: str = "") -> dict[str, Any]:
+    """
+    Tema de SeparatorRegexReview: el regex propuesto y cómo separa las muestras, o solo las
+    muestras sin separar si no hay propuesta.
+    """
+    samples = separators.rank_samples(values)
+    rows = (
+        separators.before_after(samples, "regex", regex) if regex
+        else [{"original": separators.truncate_text(sample), "tokens": []} for sample in samples]
+    )
+    return {"proposed_regex": regex, "column": column, "samples": rows, "reason": reason}
 
 
 class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
@@ -363,11 +398,42 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
                     "[SourceToGeneric Guardrail] Campo '%s' no pertenece al esquema genérico permitido. Mapeo descartado.",
                     rep,
                 )
+                context["discarded_mappings"].append(
+                    DiscardedMapping(m["left"], rep, "el campo no pertenece al esquema genérico")
+                )
 
         if not validated:
             print("[Fase 1] Fallback: usando mapeo 1:1")
             return _build_fallback_mappings(context["head_rows"])
         return validated
+
+    def frozen_mappings(self, mappings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # Los mapeos 1:1 del fallback apuntan a columnas que no son del esquema genérico: no se conservan
+        return [m for m in mappings if m.get("replace") in GENERIC_COLUMNS]
+
+    async def retry_draft(
+        self, draft: dict[str, Any], val_result: dict[str, Any], context: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Si el reintento cambió la columna de autores o de temas, el separador se vuelve a resolver (Fase 2)."""
+        retried = await super().retry_draft(draft, val_result, context)
+        if _multi_value_lefts(retried["mappings"]) != _multi_value_lefts(draft["mappings"]):
+            print("[Fase 4] Cambió la columna de autores o de temas: se recalcula el separador")
+            context["separator_review"] = None
+            retried["settings"] = await self.resolve_separator_settings(retried["mappings"], context)
+            retried["regex_to_save"] = None
+        return retried
+
+    def pending_draft(self, draft: dict[str, Any], context: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """Borrador para SeparatorRegexReview si el separador necesita la validación del operador."""
+        if not context.get("separator_review"):
+            return None
+        return {
+            "source_crosswalk_draft": {
+                **draft,
+                "augmented_path": context["augmented_path"],
+                "separator_review": context["separator_review"],
+            },
+        }
 
     async def resolve_separator_settings(
         self,
@@ -375,67 +441,51 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
         context: dict[str, Any],
     ) -> dict[str, Any]:
         """
-        Fase 2: Detección Python-first y ReAct fallback.
+        Fase 2: candidatos deterministas supervisados por el LLM (2a) y agente ReAct (2b).
 
-        Si el ReAct propone un regex desconocido, lo usa como propuesta y deja en
+        Un regex nuevo, o no encontrar ningún separador correcto, deja en
         `context["separator_review"]` lo que SeparatorRegexReview le muestra al operador.
+        Nunca se asume un separador por defecto sin avisar (D19).
         """
-        head_rows = context["head_rows"]
-        csv_path = context["csv_path"]
         file_delimiter = context["file_delimiter"]
+        columns = await asyncio.to_thread(multi_value_columns, context["csv_path"], mappings)
+        target = _column_to_separate(columns)
+        if target is None:
+            print("[Fase 2] Ninguna celda de author/subject parece tener más de un valor: no hace falta separador")
+            return build_separator_settings({"type": "literal", "value": separators.NO_SEPARATOR}, file_delimiter)
 
-        # Identificar columnas mapeadas a 'author' o 'subject'
-        multi_value_cols: list[str] = []
-        for mapping in mappings:
-            if mapping.get("replace") in {"author", "subject"}:
-                left = mapping.get("left", "")
-                multi_value_cols.extend(c.strip() for c in left.split("+") if c.strip())
-
-        separator_info: dict[str, str] = {"type": "unknown", "value": ""}
-        print(f"[Fase 2] Columnas multivaluadas detectadas (author/subject): {multi_value_cols or '(ninguna)'}")
-
+        field_name, left, values = target
+        print(f"[Fase 2a] Analizando {len(values)} valores de '{left}' ({field_name})")
         llm = FallbackLLM(groq_model=config.CROSSWALK_MODEL, openrouter_model=config.CROSSWALK_MODEL).resolve()
+        separator_info = await detect_separator(values, llm, field_name)
+        print(f"[Fase 2a] Resultado: type={separator_info['type']!r}, value={separator_info['value']!r}")
 
-        if multi_value_cols and head_rows:
-            sample_values: list[str] = []
-            for col in set(multi_value_cols):
-                matched = _find_column(col, head_rows[0])
-                if matched:
-                    sample_values.extend(
-                        row[matched].strip()
-                        for row in head_rows
-                        if row.get(matched, "").strip()
-                    )
-
-            if sample_values:
-                print(f"[Fase 2a] Analizando {len(sample_values)} valores de muestra de columnas: {sorted(set(multi_value_cols))}")
-                separator_info = await detect_separator(sample_values, llm)
-                print(f"[Fase 2a] Resultado: type={separator_info['type']!r}, value={separator_info['value']!r}")
-
-        # Fase 2b: ReAct focalizado si no se clasificó
-        if separator_info["type"] == "unknown" and multi_value_cols:
+        # Fase 2b: ReAct focalizado si ningún candidato sirve
+        if separator_info["type"] == "unknown":
             print("[Fase 2b] Lanzando agente ReAct para inferencia de regex")
             detected_regex = await _phase2b_react_regex(
                 llm=llm,
-                csv_path=csv_path,
-                column=multi_value_cols[0],
-                head_rows=head_rows,
+                csv_path=context["csv_path"],
+                column=left,
+                head_rows=context["head_rows"],
+                field_name=field_name,
+                diagnosis=separator_info.get("diagnosis", ""),
             )
-
-            if detected_regex:
-                separator_info = {"type": "regex", "value": detected_regex}
-                if await asyncio.to_thread(is_known_regex, detected_regex):
-                    print(f"[Fase 2b] Regex aprobado (ya conocido): {detected_regex!r}")
-                else:
-                    # Se usa como propuesta; SeparatorRegexReview pide la validación humana
-                    print("[HITL] Regex desconocido detectado. Queda pendiente de validación humana.")
-                    context["separator_review"] = _build_separator_review(
-                        detected_regex, multi_value_cols[0], head_rows,
-                    )
+            separator_info = {"type": "regex", "value": detected_regex} if detected_regex else {
+                "type": "literal", "value": separators.NO_SEPARATOR,
+            }
+            if detected_regex and await asyncio.to_thread(is_known_regex, detected_regex):
+                print(f"[Fase 2b] Regex aprobado (ya conocido): {detected_regex!r}")
             else:
-                separator_info = {"type": "literal", "value": "||"}
-                print("[Fase 2b] Sin resultado; usando fallback '||'")
+                print("[HITL] El separador queda pendiente de validación humana.")
+                context["separator_review"] = _build_separator_review(
+                    detected_regex, left, values,
+                    reason="" if detected_regex else "El agente no encontró un separador que divida bien los valores.",
+                )
 
+        _warn_uncovered_columns(columns, target, separator_info)
+        if field_name != "author" and not context.get("separator_review"):
+            context["separator_review"] = _review_unseparated_authors(columns, left, separator_info)
         return build_separator_settings(separator_info, file_delimiter)
 
     def restore_context(self, state: dict[str, Any], draft: dict[str, Any]) -> dict[str, Any]:
@@ -449,30 +499,23 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
         """Fase 4: Validación funcional determinista (sin LLM) con CrosswalkClient."""
         csv_path = context["csv_path"]
         print("[generate_source_crosswalk_config] Fase 4: validación determinista")
-        try:
-            validation = await _validate_config_deterministic(csv_path, config_path)
-            print(f"[Fase 4] {validation['message']}")
-        except Exception as e:
-            print(f"[Fase 4] Error en validación determinista: {repr(e)}")
-            validation = {"ok": False, "message": str(e), "missing": []}
+        # Si falla el servicio de crosswalk la excepción se propaga: el LLM no puede arreglarlo (D18)
+        validation = await _validate_config_deterministic(csv_path, config_path)
+        print(f"[Fase 4] {validation['message']}")
 
         if not validation["ok"]:
             if validation.get("missing"):
                 feedback = (
-                    f"Validación fallida. Faltan las siguientes columnas críticas en el resultado: {', '.join(validation['missing'])}.\n"
-                    f"Mensaje detallado del sistema:\n{validation['message']}\n\n"
-                    f"⚠️ ANÁLISIS DE CAUSAS COMUNES ⚠️\n"
-                    f"1. CONFUSIÓN VALOR-CABECERA: Usaste un valor de celda de las muestras en lugar del NOMBRE EXACTO de la cabecera en el campo 'left'.\n"
-                    f"2. COLUMNA INEXISTENTE: Inventaste una columna o la escribiste mal. Verificá la lista de columnas proporcionada.\n"
-                    f"3. FILTRADO AGRESIVO: Configuraste 'required': true en una columna que a veces está vacía, provocando que toda la fila se elimine en la validación.\n\n"
-                    f"INSTRUCCIÓN CRÍTICA: Analiza el error y coloca tu reflexión EXCLUSIVAMENTE en el parámetro 'thought' de la herramienta. "
-                    f"Luego, pasa la lista COMPLETA de TODOS los mapeos corregidos en el parámetro 'mappings'. "
-                    f"NO devuelvas texto explicativo fuera de la llamada a la herramienta."
+                    "Validación fallida. Faltan las siguientes columnas críticas en el resultado: "
+                    f"{', '.join(validation['missing'])}.\n"
+                    f"Mensaje detallado del sistema:\n{validation['message']}"
                 )
                 print("[Fase 4] Validación determinista solicitando reintento con feedback")
                 return {"ok": False, "retry_feedback": feedback, "missing": list(validation["missing"])}
             else:
-                print("[Fase 4] La validación falló por problemas de separación, pero los mapeos de columnas son correctos.")
+                # La Fase 2 ya evaluó el separador con la misma heurística: si llega acá es porque lo
+                # eligió el operador, y su decisión vale más que la heurística
+                logger.warning("[Fase 4] %s", validation["message"])
                 return {"ok": False}
 
         print("[generate_source_crosswalk_config] Fase 4: validación determinista completada exitosamente")
@@ -483,6 +526,65 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
         if context.get("augmented_path"):
             res["source_csv_path"] = context["augmented_path"]
         return res
+
+
+def _multi_value_lefts(mappings: list[dict[str, Any]]) -> set[tuple[str, str]]:
+    """Columnas mapeadas a author y subject: de ellas depende el separador."""
+    return {(m["replace"], m["left"]) for m in mappings if m.get("replace") in ("author", "subject")}
+
+
+def _column_to_separate(columns: list[tuple[str, str, list[str]]]) -> Optional[tuple[str, str, list[str]]]:
+    """
+    Columna con la que se resuelve el separador (el config admite uno solo), o None si ninguna
+    celda parece tener más de un valor.
+
+    Primero una con evidencia clara, `author` antes que `subject`. Si no hay, una columna de autores
+    con dudas: la resuelve el LLM o el operador, no se asume que cada celda tiene un solo autor.
+    """
+    for column in columns:
+        if separators.strong_values(column[2]):
+            return column
+    return next((c for c in columns if c[0] == "author" and separators.has_doubt(c[2])), None)
+
+
+def _review_unseparated_authors(
+    columns: list[tuple[str, str, list[str]]], resolved_left: str, separator_info: dict[str, str],
+) -> Optional[dict[str, Any]]:
+    """
+    Revisión del operador si el separador de los temas no divide una columna de autores con dudas.
+
+    El config admite un solo separador: sin esta pregunta, unos temas bien separados ocultarían que
+    los autores podrían estar juntos (D19).
+    """
+    kind, separator = separator_info["type"], separator_info["value"]
+    for field_name, left, values in columns:
+        if field_name != "author" or not separators.has_doubt(values):
+            continue
+        if any(separators.splits(value, kind, separator) for value in values):
+            continue
+        return _build_separator_review(
+            separator if kind == "regex" else None, left, values,
+            reason=(
+                f"El separador {separator!r} ({kind}) divide bien los temas ('{resolved_left}'), pero no los autores "
+                f"de '{left}', y algunas celdas podrían tener más de uno. El config admite un solo separador: si cada "
+                "celda tiene un autor, confirmá el de los temas; si no, indicá uno que sirva para las dos columnas."
+            ),
+        )
+    return None
+
+
+def _warn_uncovered_columns(
+    columns: list[tuple[str, str, list[str]]], target: tuple[str, str, list[str]], separator_info: dict[str, str],
+) -> None:
+    """Avisa si el separador elegido para una columna no sirve para otra (p. ej. temas separados distinto)."""
+    for field_name, left, values in columns:
+        if left == target[1]:
+            continue
+        if not separators.evaluate_separator(values, separator_info["type"], separator_info["value"], field_name).ok:
+            logger.warning(
+                "[Fase 2] El separador %r de '%s' no divide bien los valores de '%s' (%s): el config admite uno solo.",
+                separator_info["value"], target[1], left, field_name,
+            )
 
 
 # ---------------------------------------------------------------------------
@@ -497,25 +599,24 @@ async def generate_source_crosswalk_config(state: dict[str, Any]) -> dict[str, A
 
     Returns:
         dict con source_crosswalk_config actualizado (path al JSON generado), o
-        `source_crosswalk_draft` si un regex desconocido requiere validación humana.
+        `source_crosswalk_draft` si el separador requiere validación humana. Sin
+        pendientes, `source_crosswalk_draft` queda en None: un reintento desde
+        `ErrorReview` puede traer el borrador de la corrida anterior.
         No llama a `interrupt()` (H3).
     """
     generator = SourceToGenericCrosswalkGenerator()
     existing = await generator.get_existing_config(state)
     if existing:
-        return existing
+        return {**existing, "source_crosswalk_draft": None}
 
     context = await asyncio.to_thread(generator.prepare_context, state)
     draft = await generator.draft_config(context)
-    if context.get("separator_review"):
-        return {
-            "source_crosswalk_draft": {
-                **draft,
-                "augmented_path": context["augmented_path"],
-                "separator_review": context["separator_review"],
-            },
-        }
-    return await _finalize_or_report(generator, draft, context, "GenerateSourceCrosswalkConfig")
+    if pending := generator.pending_draft(draft, context):
+        return pending
+    return {
+        "source_crosswalk_draft": None,
+        **(await _finalize_or_report(generator, draft, context, "GenerateSourceCrosswalkConfig")),
+    }
 
 
 async def _finalize_or_report(
@@ -524,7 +625,10 @@ async def _finalize_or_report(
     context: dict[str, Any],
     node: str,
 ) -> dict[str, Any]:
-    """Guarda y valida el config; si sigue inválido, devuelve `CROSSWALK_CONFIG_INVALID` (fatal)."""
+    """
+    Guarda y valida el config. Si sigue inválido, deja `CROSSWALK_CONFIG_INVALID` abierto (va a
+    `ErrorReview`). Puede devolver un `source_crosswalk_draft` si el reintento cambió el separador.
+    """
     try:
         return await generator.finalize_config(draft, context)
     except CrosswalkConfigInvalidError as exc:
@@ -552,60 +656,85 @@ class RegexFields(BaseModel):
         return value
 
 
+class LiteralFields(BaseModel):
+    """Campos de la opción `literal` de SeparatorRegexReview."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    separator: str = Field(min_length=1, title="Separador literal (por ejemplo: ; o %)")
+
+
 class SeparatorSample(BaseModel):
-    """Un valor de muestra y cómo lo separa el regex propuesto."""
+    """Un valor de muestra y cómo lo separa el regex propuesto (sin `tokens` si no hay propuesta)."""
 
     original: str
     tokens: list[str]
 
 
 class SeparatorReview(BaseModel):
-    """Tema de SeparatorRegexReview: el regex que propuso el agente y sus muestras (D26)."""
+    """Tema de SeparatorRegexReview: las muestras y, si lo hay, el regex que propuso el agente (D26)."""
 
-    proposed_regex: str
+    proposed_regex: Optional[str] = None
     column: str
     samples: list[SeparatorSample] = Field(default_factory=list)
+    reason: str = ""
 
 
-def _choose_regex(option_id: str):
+def _choose_separator(option_id: str):
     """`apply` de una opción de SeparatorRegexReview: fija el separador final en el borrador."""
     def apply(review: SeparatorReview, values: dict[str, Any], state: Mapping[str, Any]) -> dict[str, Any]:
         draft = state["source_crosswalk_draft"]
-        final_regex = {"accept": review.proposed_regex, "edit": values.get("regex")}.get(option_id)
-        if final_regex:
-            separator_info = {"type": "regex", "value": final_regex}
-            print(f"[Fase 2b] Regex final tras HITL: {final_regex!r}")
-            save_custom_regex(final_regex)
-        else:
-            separator_info = {"type": "literal", "value": "||"}
-            print("[Fase 2b] Humano rechazó el regex; usando fallback '||'")
+        regex = {"accept": review.proposed_regex, "edit": values.get("regex")}.get(option_id)
+        separator_info = {"type": "regex", "value": regex} if regex else {
+            "type": "literal", "value": values.get("separator") or separators.NO_SEPARATOR,
+        }
+        print(f"[Fase 2b] Separador final tras HITL: {separator_info}")
         settings = build_separator_settings(separator_info, draft["settings"]["file_delimiter"])
-        return {"source_crosswalk_draft": {**draft, "settings": settings, "separator_review": None}}
+        return {"source_crosswalk_draft": {
+            # Solo los regex van a la base global, y recién cuando el config pasa la validación
+            **draft, "settings": settings, "separator_review": None, "regex_to_save": regex,
+        }}
 
     return apply
 
 
 class SeparatorRegexReview(HumanReview[SeparatorReview]):
     """
-    HITL: el operador valida el regex del separador que propuso el agente.
+    HITL: el operador valida el regex del separador que propuso el agente, o indica el separador
+    si el agente no encontró ninguno.
 
     La propuesta se lee del borrador guardado en el estado, así que la que se
     aplica es siempre la que vio el operador. Respuestas aceptadas en
     `Command(resume=...)` (contrato de core/utils/hitl.py), todas con intención
     CONTINUE → FinalizeSourceCrosswalkConfig:
-      - {"option_id": "accept"}: se usa el regex propuesto.
+      - {"option_id": "accept"}: se usa el regex propuesto (solo si hay propuesta).
       - {"option_id": "edit", "values": {"regex": "<regex>"}}: se usa el regex del operador.
-      - {"option_id": "reject"}: se usa el separador literal '||'.
+      - {"option_id": "literal", "values": {"separator": "<texto>"}}: se usa un separador literal.
+      - {"option_id": "reject"}: cada celda tiene un solo valor; no se separa (literal '||').
 
-    Un regex aceptado o editado se guarda en la base global de regex conocidos.
+    Un regex aceptado o editado se guarda en la base global de regex conocidos cuando
+    FinalizeSourceCrosswalkConfig valida el config.
     """
 
     def __init__(self) -> None:
         super().__init__("SeparatorRegexReview")
         self._handlers: list[OptionHandler[SeparatorReview]] = [
-            FunctionOption(HitlOption(id="accept", label="Usar el regex propuesto", intent="primary"), _choose_regex("accept")),
-            FunctionOption(HitlOption(id="edit", label="Usar otro regex", fields=RegexFields), _choose_regex("edit")),
-            FunctionOption(HitlOption(id="reject", label="Usar el separador literal '||'"), _choose_regex("reject")),
+            FunctionOption(
+                HitlOption(id="accept", label="Usar el regex propuesto", intent="primary"), _choose_separator("accept"),
+                available=lambda review, state: review.proposed_regex is not None,
+            ),
+            FunctionOption(HitlOption(id="edit", label="Usar otro regex", fields=RegexFields), _choose_separator("edit")),
+            FunctionOption(
+                HitlOption(id="literal", label="Usar un separador literal", fields=LiteralFields),
+                _choose_separator("literal"),
+            ),
+            FunctionOption(
+                HitlOption(
+                    id="reject", label="No separar los valores",
+                    description="Cada celda tiene un solo valor (se usa el separador literal '||').",
+                ),
+                _choose_separator("reject"),
+            ),
         ]
 
     def subject(self, state: Mapping[str, Any]) -> SeparatorReview:
@@ -632,23 +761,40 @@ review_separator_regex = SeparatorRegexReview()
 
 def build_regex_review_request(review: SeparatorReview, options: list[HitlOption]) -> HitlRequest:
     """Arma la pregunta de SeparatorRegexReview a partir de la propuesta guardada."""
-    return HitlRequest(
-        kind="validate_regex",
-        node="SeparatorRegexReview",
-        title="Validar el separador de valores múltiples",
-        summary=(
+    if review.proposed_regex:
+        summary = (
             f"El agente propuso un regex desconocido para separar los valores de la columna "
             f"'{review.column}'. Revisá cómo separa las muestras."
-        ),
-        severity="warning",
-        evidence=[
+        )
+        evidence: list[EvidenceBlock] = [
             CodeBlock(title="Regex propuesto", code=review.proposed_regex, language="regex"),
             TableBlock(
                 title="Muestras separadas con el regex",
                 columns=["Valor original", "Valores separados"],
                 rows=[[sample.original, " | ".join(sample.tokens)] for sample in review.samples],
             ),
-        ],
+        ]
+        if review.reason:
+            evidence.insert(0, TextBlock(title="Motivo", text=review.reason))
+    else:
+        summary = (
+            f"No se pudo determinar cómo se separan los valores de la columna '{review.column}'. "
+            "Indicá el separador, o que cada celda tiene un solo valor."
+        )
+        evidence = [
+            TextBlock(title="Motivo", text=review.reason or "No hay una propuesta del agente."),
+            TableBlock(
+                title="Muestras de la columna", columns=["Valor original"],
+                rows=[[sample.original] for sample in review.samples],
+            ),
+        ]
+    return HitlRequest(
+        kind="validate_regex",
+        node="SeparatorRegexReview",
+        title="Validar el separador de valores múltiples",
+        summary=summary,
+        severity="warning",
+        evidence=evidence,
         options=options,
     )
 
@@ -660,21 +806,33 @@ async def finalize_source_crosswalk_config(state: dict[str, Any]) -> dict[str, A
 
     Si no hay borrador (el config ya se generó en el paso anterior), no hace nada.
     En la ejecución paso a paso (`run_pipeline_until_step`) no hay HITL: si la
-    propuesta sigue pendiente, se usa el regex propuesto sin guardarlo en la base
+    propuesta sigue pendiente, se usa el separador propuesto sin guardarlo en la base
     global de regex conocidos.
+
+    Si la validación falla y el reintento cambia la columna de autores o de temas, puede
+    devolver otro borrador pendiente: el router lo lleva de nuevo a SeparatorRegexReview.
     """
     draft = state.get("source_crosswalk_draft")
     if not draft:
         return {}
     if draft.get("separator_review"):
         logger.warning(
-            "[FinalizeSourceCrosswalkConfig] Regex %r sin validación humana: se usa sin guardarlo.",
+            "[FinalizeSourceCrosswalkConfig] Separador sin validación humana (propuesta: %r): se usa sin guardarlo.",
             draft["separator_review"]["proposed_regex"],
         )
 
     generator = SourceToGenericCrosswalkGenerator()
     context = await asyncio.to_thread(generator.restore_context, state, draft)
-    return {
-        **(await _finalize_or_report(generator, draft, context, "FinalizeSourceCrosswalkConfig")),
-        "source_crosswalk_draft": None,
-    }
+    result = await _finalize_or_report(generator, draft, context, "FinalizeSourceCrosswalkConfig")
+    if draft.get("regex_to_save") and _uses_regex(result, draft["regex_to_save"]):
+        await asyncio.to_thread(save_custom_regex, draft["regex_to_save"])
+    return {"source_crosswalk_draft": None, **result}
+
+
+def _uses_regex(result: dict[str, Any], pattern: str) -> bool:
+    """True si el config quedó validado con ese regex (el reintento de la Fase 4 puede haberlo cambiado)."""
+    config_path = result.get("source_crosswalk_config")
+    if not config_path:
+        return False
+    with open(config_path, "r", encoding="utf-8") as f:
+        return json.load(f)[1].get("separator_regex") == pattern

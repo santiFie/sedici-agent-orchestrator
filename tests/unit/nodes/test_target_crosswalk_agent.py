@@ -471,6 +471,76 @@ class TestUserConfigCompatibilityAndResilience:
         assert mapped_dict["Author_Names"] == "sedici.creator.person[es]"
         assert "Authors" not in mapped_dict
 
+    @staticmethod
+    def _proposals(monkeypatch, *proposals) -> list[dict]:
+        """Reemplaza el LLM por propuestas fijas y devuelve los argumentos de cada llamada."""
+        from core.nodes.target_crosswalk_agent.node import TargetSediciCrosswalkGenerator
+        pending, calls = list(proposals), []
+
+        async def execute(self, context, remaining_cols, feedback=None):
+            calls.append({"prompt": self.build_prompt(context, remaining_cols, feedback), "cols": remaining_cols})
+            return pending.pop(0)
+
+        monkeypatch.setattr(TargetSediciCrosswalkGenerator, "execute_llm_mapping", execute)
+        return calls
+
+    def _state(self, tmp_path, source_config) -> dict:
+        csv_file = tmp_path / "reconciled.csv"
+        csv_file.write_text("Title,Notes,Interno\nUno,Una nota,x\n", encoding="utf-8")
+        return {
+            "source_name": "s", "workspace_dir": str(tmp_path), "reconciled_csv_path": str(csv_file),
+            "source_crosswalk_config": source_config,
+        }
+
+    @pytest.mark.asyncio
+    async def test_discarded_mapping_gets_one_retry_and_omitted_columns_are_reported(self, tmp_path, monkeypatch):
+        """D20 de H6: el reintento recibe el motivo del descarte; lo que queda sin mapear se informa y no corta."""
+        calls = self._proposals(
+            monkeypatch,
+            [{"left": "Notes", "replace": "dc.campo.inventado"}],
+            [{"left": "Notes", "replace": "sedici.description.note"}, {"left": "Interno", "replace": "dc.otro.inventado"}],
+        )
+        source_config = [
+            [{"left": "Title", "replace": "title"}],
+            {"original_separator": "||", "separator_regex": r"\s*;\s*", "file_delimiter": ","},
+        ]
+        config_file = tmp_path / "source_config.json"
+        config_file.write_text(json.dumps(source_config), encoding="utf-8")
+
+        result = await generate_sedici_target_crosswalk_config(self._state(tmp_path, str(config_file)))
+
+        assert len(calls) == 2
+        assert "dc.campo.inventado" not in calls[0]["prompt"] and "dc.campo.inventado" in calls[1]["prompt"]
+        with open(result["sedici_target_crosswalk_config"], encoding="utf-8") as fh:
+            mappings, settings = json.load(fh)
+        assert "Notes" in {m["left"] for m in mappings}
+        assert {m["required"] for m in mappings} == {False}
+        assert result["sedici_omitted_columns"] == ["Interno"]
+        # El motor aplicaría el regex también a los títulos: los autores ya llegan separados de la reconciliación
+        assert "separator_regex" not in settings
+
+    @pytest.mark.asyncio
+    async def test_repair_covers_invalid_targets_and_retries_with_feedback(self, tmp_path, monkeypatch):
+        """La reparación del config del usuario también recibe las columnas con un metadato destino inválido."""
+        calls = self._proposals(
+            monkeypatch,
+            [{"left": "Notes", "replace": "dc.campo.inventado"}],
+            [{"left": "Notes", "replace": "sedici.description.note"}],
+        )
+        user_config = tmp_path / "user.json"
+        user_config.write_text(json.dumps([
+            [{"left": "Title", "replace": "dc.title"}, {"left": "Notes", "replace": "dc.noexiste"}],
+            {"file_delimiter": ","},
+        ]), encoding="utf-8")
+
+        result = await generate_sedici_target_crosswalk_config({
+            **self._state(tmp_path, None), "sedici_target_crosswalk_config": str(user_config),
+        })
+
+        assert calls[0]["cols"] == ["Notes"]
+        assert "dc.campo.inventado" in calls[1]["prompt"]
+        assert result["sedici_omitted_columns"] == ["Interno"]
+
     def test_validate_compatibility_composite_columns(self, sample_catalog, tmp_path):
         """Verifica la validación de compatibilidad cuando el usuario incluye columnas compuestas '+'."""
         cfg_file = tmp_path / "custom_composite.json"
@@ -513,3 +583,11 @@ class TestUserConfigCompatibilityAndResilience:
         assert res_empty["is_valid"] is False
 
 
+
+
+def test_columns_used_through_a_wildcard_are_not_omitted():
+    """`author*` importa author1 y author2: no hay que avisarle al operador que se pierden."""
+    from core.nodes.target_crosswalk_agent.helpers import find_omitted_columns
+
+    mappings = [{"left": "author*"}, {"left": "title+subtitle"}]
+    assert find_omitted_columns(["author1", "author2", "title", "subtitle", "Interno"], mappings) == ["Interno"]

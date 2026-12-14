@@ -29,6 +29,7 @@ import pytest
 from core.clients.crosswalk_client import CrosswalkClient
 from core.clients.deduplicator_client import DeduplicatorClient
 from core.nodes.dedup_input_rules import validate_file
+from core.nodes.reconciliation_node import metadata_reconciliation
 from core.nodes.sanitizer_node import pre_dedup_sanitizer
 from core.utils.config import config
 
@@ -165,6 +166,28 @@ def test_real_source_reaches_the_deduplicator_without_a_400(name, tmp_path, gene
         assert correction["column"] in ("date", "type")
 
 
+def test_pubmed_inferred_type_reaches_the_reconciled_csv(tmp_path, generic_sedici):
+    """PubMed no trae el tipo: el que infiere el sanitizer tiene que llegar a SEDICI (Hallazgo 1 de H6)."""
+    csv_path, config_path = SOURCES_THAT_REACH_THE_DEDUPLICATOR["pubmed"]
+    state = {
+        **_state(tmp_path, csv_path, generic_sedici),
+        "source_crosswalk_config": str(config_path),
+        "dedup_output_csv_path": str(tmp_path / "dedup.csv"),
+        "reconciled_csv_path": str(tmp_path / "reconciled.csv"),
+        "enrichment_enabled": False,
+    }
+    asyncio.run(_crosswalk(csv_path, config_path, Path(state["generic_source_csv_path"])))
+    state.update(pre_dedup_sanitizer(state))
+    assert any(correction["column"] == "type" for correction in state["applied_corrections"])
+    Path(state["dedup_output_csv_path"]).write_bytes(asyncio.run(_deduplicate(state, "pubmed")))
+
+    metadata_reconciliation(state)
+    reconciled = _read(state["reconciled_csv_path"])
+
+    assert len(reconciled) > 0
+    assert (reconciled["type"] != "").all()
+
+
 @pytest.mark.parametrize("name", list(SOURCES_WITH_AN_INCOMPLETE_SCHEMA))
 def test_unusable_schema_ends_with_a_clear_fatal_error(name, tmp_path, generic_sedici):
     csv_path, config_path, reason, columns = SOURCES_WITH_AN_INCOMPLETE_SCHEMA[name]
@@ -233,7 +256,7 @@ def test_sedici_placeholders_stay_in_the_dedup_copy(tmp_path, generic_sedici):
 _BASE = {"title": "Un título", "author": "Pérez, Juan", "date": "2020", "type": "Articulo", "abstract": "Resumen"}
 EDGE_ROWS = {
     "base": {},
-    "unicode_separator": {"title": "Título con separador Unicode"},
+    "unicode_separator": {"title": "Título con\u2028separador Unicode"},
     "form_feed": {"title": "Título con\x0cform feed"},
     "huge_cell": {"abstract": "x" * 200_000},
     "only_stop_words": {"author": "de la"},

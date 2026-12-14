@@ -3,21 +3,21 @@
   {
    "left": "eid",
    "replace": "id",
-   "required": true,
+   "required": false,
    "default": null,
    "filter": "trim"
   },
   {
    "left": "title",
    "replace": "title",
-   "required": true,
+   "required": false,
    "default": null,
    "filter": "trim"
   },
   {
    "left": "authors",
    "replace": "author",
-   "required": true,
+   "required": false,
    "default": null,
    "filter": "trim"
   },

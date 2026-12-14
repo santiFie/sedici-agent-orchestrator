@@ -28,7 +28,7 @@ class TestCrosswalkBaseModelsAndHelpers:
         m = CrosswalkColumnMapping(left="Authors", replace="author")
         assert m.left == "Authors"
         assert m.replace == "author"
-        assert m.required is False
+        assert "required" not in CrosswalkColumnMapping.model_fields  # el LLM no lo decide (D18 de H6)
         assert m.default == ""
         assert m.filter == "trim"
 

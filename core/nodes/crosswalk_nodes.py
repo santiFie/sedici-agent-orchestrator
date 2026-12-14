@@ -17,6 +17,8 @@ event loop y su perfil puede llevar un `TimeoutPolicy` (F3 del plan async).
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import logging
 import os
 from typing import Any
@@ -25,6 +27,12 @@ from langsmith import traceable
 
 from core.clients.crosswalk_client import CrosswalkClient
 from core.clients.job_record import JobRecordStore
+from core.nodes.crosswalk_base.helpers import (
+    build_value_joiner,
+    multi_value_source_columns,
+    read_crosswalk_config,
+    save_crosswalk_config_json,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +130,58 @@ def _save_csv(csv_bytes: bytes, output_path: str) -> dict[str, Any]:
     return {"status": "ok", "csv_path": output_path, "row_count": row_count}
 
 
+# Separador literal que deja los valores como están: no aparece en los datos
+_NO_SEPARATOR = "||"
+
+
+def prepare_separated_source(csv_path: str, config_path: str, output_dir: str) -> tuple[str, str]:
+    """
+    Separa los autores y los temas de la fuente antes de enviarla al servicio de crosswalk.
+
+    El motor aplica el separador del config a todas las columnas, así que también partía títulos y
+    resúmenes ("75 GeV" → "75 Ge|V", o un título con ";") y el Deduplicador los comparaba mal. Acá se
+    separan solo las columnas de autores y temas, y el servicio recibe un config sin separador.
+
+    Returns:
+        `(CSV, config)` para enviar: copias en `output_dir`, o los originales si no hay nada que
+        separar. El config original no se modifica: `MetadataReconciliation` usa su separador.
+    """
+    mappings, options = read_crosswalk_config(config_path)
+    has_separator = bool(options.get("separator_regex")) or options.get("original_separator") != _NO_SEPARATOR
+    join_values = build_value_joiner(options) if has_separator else None
+    if join_values is None:
+        return csv_path, config_path
+
+    # Misma lectura que el servicio: UTF-8 con o sin BOM, o latin-1, y el delimitador del config
+    with open(csv_path, "rb") as fh:
+        raw = fh.read()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1")
+    delimiter = options.get("file_delimiter") or ","
+    rows = list(csv.reader(io.StringIO(text, newline=""), delimiter=delimiter))
+    header = rows[0] if rows else []
+    columns = set(multi_value_source_columns(mappings, header))
+    positions = [i for i, name in enumerate(header) if name in columns]
+    for row in rows[1:]:
+        for i in positions:
+            if i < len(row):
+                row[i] = join_values(row[i])
+
+    os.makedirs(output_dir or ".", exist_ok=True)
+    separated_csv = os.path.join(output_dir, "source_separated.csv")
+    with open(separated_csv, "w", encoding="utf-8", newline="") as fh:
+        csv.writer(fh, delimiter=delimiter).writerows(rows)
+
+    neutral = {key: value for key, value in options.items() if key != "separator_regex"}
+    separated_config = save_crosswalk_config_json(
+        mappings, {**neutral, "original_separator": _NO_SEPARATOR},
+        os.path.join(output_dir, "source_separated_config.json"),
+    )
+    return separated_csv, separated_config
+
+
 # ---------------------------------------------------------------------------
 # Nodos del grafo
 # ---------------------------------------------------------------------------
@@ -130,12 +190,17 @@ def _save_csv(csv_bytes: bytes, output_path: str) -> dict[str, Any]:
 async def map_source_to_generic(state: dict) -> dict[str, Any]:
     """
     Paso 2a (crosswalk) — Mapea el CSV del repositorio origen al formato
-    genérico entendido por el Deduplicador.
+    genérico entendido por el Deduplicador. Solo se separan los autores y los temas.
     """
+    output_path = state["generic_source_csv_path"]
+    csv_path, config_path = await asyncio.to_thread(
+        prepare_separated_source, state["source_csv_path"], state["source_crosswalk_config"],
+        os.path.dirname(output_path),
+    )
     result = await _runner.run(
-        csv_input_path=state["source_csv_path"],
-        config_json_path=state["source_crosswalk_config"],
-        csv_output_path=state["generic_source_csv_path"],
+        csv_input_path=csv_path,
+        config_json_path=config_path,
+        csv_output_path=output_path,
     )
     logger.info("[MapSourceToGeneric] %s", result)
     return {}
