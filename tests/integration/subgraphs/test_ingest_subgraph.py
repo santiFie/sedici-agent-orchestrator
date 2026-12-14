@@ -196,7 +196,7 @@ class TestIngestSubgraphMinioBuckets:
             # 2. Si el bucket no existe en el servidor MinIO o falló la conexión (H4):
             # el error queda registrado con el ErrorContract y el subgrafo no sigue a CurateMetadata
             if termination is not None:
-                assert termination["code"] in {"MINIO_BUCKET_NOT_FOUND", "PDF_ALL_FAILED"}
+                assert termination["code"] in {"MINIO_BUCKET_NOT_FOUND", "MINIO_AUTH_REJECTED", "PDF_ALL_FAILED"}
             else:
-                assert node_errors["PDFIngest"].code == "MINIO_LIST_FAILED"
+                assert node_errors["PDFIngest"].code in {"MINIO_SERVICE_UNAVAILABLE", "MINIO_TIMEOUT"}
             assert not expected_curated_csv.is_file()

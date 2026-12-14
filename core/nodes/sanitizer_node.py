@@ -27,9 +27,10 @@ Errores (H4):
   - El CSV genérico o el fuente no se pueden leer → `SANITIZER_INPUT_UNREADABLE`.
   - Faltan `title`, `author` o `date`, o todo el lote cae en cuarentena por la
     misma columna → `SANITIZER_SCHEMA_INCOMPLETE` (es un problema del config de crosswalk).
-  - El genérico y la fuente no tienen la misma cantidad de filas → `SANITIZER_SOURCE_MISALIGNED`.
   - Las copias todavía no pasan la validación del backend → `SANITIZER_PREFLIGHT_FAILED`.
   - Todo el lote en cuarentena por motivos distintos → finalización `empty_batch` (D4).
+  - El genérico y la fuente no tienen la misma cantidad de filas → excepción sin capturar
+    (`SourceMisalignedError`, nivel 3): es un bug de un nodo anterior, no un problema de los datos.
 """
 
 from __future__ import annotations
@@ -288,6 +289,15 @@ def quarantine_reasons(row: Mapping[str, Any]) -> list[str]:
     return reasons
 
 
+class SourceMisalignedError(RuntimeError):
+    """
+    El CSV genérico y el CSV fuente no tienen la misma cantidad de filas.
+
+    No es un error del catálogo: un CSV roto lo corta `ValidateInputCSVs` y el crosswalk no filtra
+    filas (`required=False`), así que solo pasa si un nodo intermedio tiene un bug (D17 de H6).
+    """
+
+
 def _read_csv(path: str) -> pd.DataFrame:
     return pd.read_csv(path, dtype=str, keep_default_na=False, index_col=False)
 
@@ -377,7 +387,9 @@ def _sanitize_sedici(state: Mapping[str, Any], out_path: str) -> Optional[dict[s
     if missing:
         return _schema_error(
             "sedici", sedici_path,
-            f"Al CSV genérico de SEDICI le faltan las columnas {missing}: revisar el config de crosswalk de SEDICI.",
+            f"Al export de SEDICI convertido al formato genérico le faltan columnas obligatorias: {', '.join(missing)}. "
+            "Sin ellas no se pueden buscar duplicados. Revisá que el export de SEDICI tenga esos metadatos "
+            f"y que el config de crosswalk los mapee (columnas encontradas: {', '.join(df.columns)}).",
             reason="missing_columns", missing_columns=missing, columns_found=list(df.columns),
             config_path=state.get("sedici_crosswalk_config"), rows=len(df),
         )
@@ -443,8 +455,9 @@ def pre_dedup_sanitizer(state: dict) -> dict[str, Any]:
     if missing:
         return _schema_error(
             "source", csv_path,
-            f"Al CSV genérico le faltan las columnas {missing} que exige el Deduplicador "
-            f"(columnas encontradas: {list(df.columns)}): revisar el config de crosswalk de la fuente.",
+            f"Al CSV de origen convertido al formato genérico le faltan columnas obligatorias: {', '.join(missing)}. "
+            "Sin ellas no se pueden buscar duplicados. Revisá que el CSV de origen tenga esos datos "
+            f"y que el config de crosswalk los mapee (columnas encontradas: {', '.join(df.columns)}).",
             reason="missing_columns", missing_columns=missing, columns_found=list(df.columns),
             config_path=state.get("source_crosswalk_config"), rows=len(df),
         )
@@ -470,16 +483,10 @@ def pre_dedup_sanitizer(state: dict) -> dict[str, Any]:
                 path=source_path, detail=str(exc),
             ))
         if len(df_source) != len(df):
-            message = (
-                f"El CSV genérico tiene {len(df)} filas y el CSV fuente {len(df_source)}: no se puede "
-                "relacionar cada ítem con sus metadatos (¿una fila rota en la fuente?)."
+            raise SourceMisalignedError(
+                f"El CSV genérico '{csv_path}' tiene {len(df)} filas y el CSV fuente '{source_path}' "
+                f"{len(df_source)}: no se puede relacionar cada ítem con sus metadatos."
             )
-            logger.error("[PreDedupSanitizer] %s", message)
-            return report(build_error(
-                "SANITIZER_SOURCE_MISALIGNED", _NODE, message,
-                generic_path=csv_path, source_path=source_path,
-                generic_rows=len(df), source_rows=len(df_source),
-            ))
 
     # 3. Clave de fila antes de cualquier corrección: ninguna queda con row_id "nan"
     keys = assign_row_keys(df["id"])
@@ -521,8 +528,9 @@ def pre_dedup_sanitizer(state: dict) -> dict[str, Any]:
             column = next(column for column in ("title", "author", "date", "type") if column in common)
             return _schema_error(
                 "source", csv_path,
-                f"Ninguna de las {len(df)} filas tiene un valor utilizable en '{column}': revisar cómo "
-                "mapea esa columna el config de crosswalk de la fuente.",
+                f"Ninguna de las {len(df)} filas tiene un valor utilizable en la columna obligatoria '{column}'. "
+                "Revisá que el CSV de origen tenga ese dato y que el config de crosswalk de la fuente "
+                "lo mapee desde la columna correcta.",
                 reason="column_unusable", missing_columns=[column], columns_found=list(df.columns),
                 config_path=state.get("source_crosswalk_config"), rows=len(df),
             )

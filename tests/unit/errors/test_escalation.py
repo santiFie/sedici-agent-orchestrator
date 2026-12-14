@@ -15,17 +15,22 @@ from typing import Annotated, Any, Optional, TypedDict
 from unittest.mock import MagicMock
 
 import httpx
+import openai
 import pytest
 import requests
+from langchain_core.exceptions import OutputParserException
 from langgraph.errors import NodeTimeoutError
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import RetryPolicy
+from litellm.types.router import RouterRateLimitError
+from minio.error import S3Error
+from urllib3.exceptions import ConnectTimeoutError, MaxRetryError, NewConnectionError
 
 from core.clients.crosswalk_client import CrosswalkApiError
 from core.clients.deduplicator_client import DeduplicatorApiError
 from core.errors.catalog import ERROR_CODES
-from core.errors.classifiers import classify_deduplicate, crosswalk_classifier
+from core.errors.classifiers import classify_deduplicate, classify_llm, classify_pdf_ingest, crosswalk_classifier
 from core.errors.contract import ErrorCategory, ErrorContract
 from core.errors.escalation import (
     error_destinations,
@@ -46,6 +51,7 @@ from core.errors.profiles import (
 )
 from core.errors.report import build_error, escalate, merge_node_errors
 from core.errors.transient import is_transient
+from core.utils.llm_errors import LLMNotConfiguredError
 from core.subgraphs.crosswalk_dedup import build_crosswalk_dedup_subgraph
 from core.subgraphs.enrichment import build_enrichment_subgraph
 from core.subgraphs.export import build_export_subgraph
@@ -56,6 +62,10 @@ def _http_error(status: int) -> requests.HTTPError:
     response = MagicMock(spec=requests.Response)
     response.status_code = status
     return requests.HTTPError(response=response)
+
+
+def _s3_error(code: str) -> S3Error:
+    return S3Error(response=None, code=code, message="m", resource="r", request_id="1", host_id="h")
 
 
 # ---------------------------------------------------------------------------
@@ -130,13 +140,16 @@ class TestClassifiers:
         # Credenciales
         (DeduplicatorApiError("Error de autenticación: 401", http_status=401), "DEDUP_AUTH_REJECTED"),
         (DeduplicatorApiError("x", http_status=403), "DEDUP_AUTH_REJECTED"),
-        (DeduplicatorApiError("Credenciales no configuradas. Definí CROSSWALK_API_USERNAME"), "DEDUP_AUTH_REJECTED"),
+        (DeduplicatorApiError("Credenciales no configuradas", missing_credentials=True), "DEDUP_AUTH_REJECTED"),
         # Fallas del servicio que no son de datos (antes iban al agente)
         (DeduplicatorApiError("Error de autenticación: 500", http_status=500), "DEDUP_JOB_FAILED"),
         (DeduplicatorApiError("Error al descargar resultados: 404", http_status=404, job_id=3), "DEDUP_JOB_FAILED"),
         (DeduplicatorApiError("El proceso de deduplicación 3 falló en el servidor: ", job_id=3), "DEDUP_JOB_FAILED"),
         (DeduplicatorApiError("El proceso de deduplicación 3 fue cancelado.", job_id=3), "DEDUP_JOB_FAILED"),
-        (DeduplicatorApiError("No se obtuvo el ID del job de deduplicación."), "DEDUP_JOB_FAILED"),
+        # El servicio no habla el protocolo esperado: reintentar no lo arregla
+        (DeduplicatorApiError("No se obtuvo el ID del job", invalid_response=True), "DEDUP_PROTOCOL_ERROR"),
+        (DeduplicatorApiError("x", http_status=404), "DEDUP_PROTOCOL_ERROR"),
+        (DeduplicatorApiError("x", http_status=405), "DEDUP_PROTOCOL_ERROR"),
     ])
     def test_dedup_classification_table(self, exc, code):
         assert classify_deduplicate(exc, {}).code == code
@@ -162,8 +175,7 @@ class TestClassifiers:
         assert classify_deduplicate(timeout, {}).code == "DEDUP_JOB_TIMEOUT"
         assert crosswalk_classifier("a", "b")(timeout, {"a": "/a", "b": "/b"}).code == "CROSSWALK_JOB_TIMEOUT"
 
-    def test_dspace_nodes_only_classify_their_timeout(self):
-        """Los nodos de DSpace reportan sus errores de dominio; el clasificador solo ve el `TimeoutPolicy`."""
+    def test_dspace_node_timeouts(self):
         timeout = NodeTimeoutError("N", 1.0, kind="run", run_timeout=1.0)
         expected = {
             "ValidateDspaceTarget": "DSPACE_UNAVAILABLE",
@@ -171,9 +183,14 @@ class TestClassifiers:
             "ImportToDspace": "IMPORT_OUTCOME_UNKNOWN",
         }
         for node, code in expected.items():
-            classify = get_profile(node).classifier
-            assert classify(timeout, {"dspace_collection": "c"}).code == code
-            assert classify(requests.ConnectionError("x"), {}) is None
+            assert get_profile(node).classifier(timeout, {"dspace_collection": "c"}).code == code
+
+    @pytest.mark.parametrize("exc", [requests.ConnectionError("x"), _http_error(503), _http_error(500)])
+    def test_dspace_down_is_classified_except_in_the_pivot(self, exc):
+        """Validate y DryRun dejan escapar el error para su RetryPolicy; ImportToDspace lo decide adentro."""
+        for node in ("ValidateDspaceTarget", "DryRunImport"):
+            assert get_profile(node).classifier(exc, {"dspace_collection": "c"}).code == "DSPACE_UNAVAILABLE"
+        assert get_profile("ImportToDspace").classifier(exc, {"dspace_collection": "c"}) is None
 
     def test_polling_timeout_is_a_job_timeout_not_a_data_error(self):
         """H5: el job que no termina no es un rechazo de datos: no va al agente LLM de N1."""
@@ -195,11 +212,64 @@ class TestClassifiers:
     def test_crosswalk(self):
         classify = crosswalk_classifier("source_csv_path", "source_crosswalk_config")
         state = {"source_csv_path": "/in.csv", "source_crosswalk_config": "/cfg.json"}
-        failed = classify(CrosswalkApiError("x", http_status=400, detail="mal"), state)
+        failed = classify(CrosswalkApiError("x", job_id=3, detail="mal"), state)
         assert failed.code == "CROSSWALK_JOB_FAILED"
         assert failed.context["input_path"] == "/in.csv" and failed.context["config_path"] == "/cfg.json"
         assert classify(requests.Timeout(), state).code == "CROSSWALK_SERVICE_UNAVAILABLE"
         assert classify(ValueError(), state) is None
+
+    @pytest.mark.parametrize(("exc", "code"), [
+        (CrosswalkApiError("x", http_status=401), "CROSSWALK_AUTH_REJECTED"),
+        (CrosswalkApiError("x", http_status=403), "CROSSWALK_AUTH_REJECTED"),
+        (CrosswalkApiError("sin credenciales", missing_credentials=True), "CROSSWALK_AUTH_REJECTED"),
+        (CrosswalkApiError("x", http_status=400), "CROSSWALK_REQUEST_INVALID"),
+        (CrosswalkApiError("x", http_status=404), "CROSSWALK_PROTOCOL_ERROR"),
+        (CrosswalkApiError("sin id", invalid_response=True), "CROSSWALK_PROTOCOL_ERROR"),
+        # El job se perdió en el servidor: enviarlo de nuevo puede funcionar
+        (CrosswalkApiError("x", http_status=404, job_id=3), "CROSSWALK_JOB_FAILED"),
+        (CrosswalkApiError("x", http_status=500), "CROSSWALK_JOB_FAILED"),
+        (CrosswalkApiError("x", http_status=503), "CROSSWALK_SERVICE_UNAVAILABLE"),
+    ])
+    def test_crosswalk_classification_table(self, exc, code):
+        result = crosswalk_classifier("a", "b")(exc, {"a": "/a", "b": "/b"})
+        assert result.code == code
+        build_error(result.code, "N", result.message, **result.context)
+
+    @pytest.mark.parametrize(("exc", "code"), [
+        (MaxRetryError(None, "/", ConnectTimeoutError(None, "lento")), "MINIO_TIMEOUT"),
+        (MaxRetryError(None, "/", NewConnectionError(None, "rechazada")), "MINIO_SERVICE_UNAVAILABLE"),
+        (_s3_error("SlowDown"), "MINIO_SERVICE_UNAVAILABLE"),
+        (_s3_error("AccessDenied"), "MINIO_AUTH_REJECTED"),
+        (_s3_error("InvalidAccessKeyId"), "MINIO_AUTH_REJECTED"),
+        (_s3_error("NoSuchBucket"), "MINIO_BUCKET_NOT_FOUND"),
+        (_s3_error("InvalidBucketName"), "MINIO_BUCKET_NOT_FOUND"),
+    ])
+    def test_minio_classification_table(self, exc, code):
+        result = classify_pdf_ingest(exc, {"minio_bucket": "b"})
+        assert result.code == code
+        build_error(result.code, "PDFIngest", result.message, **result.context)
+
+    def test_minio_unknown_errors_are_not_classified(self):
+        assert classify_pdf_ingest(KeyError("x"), {}) is None
+        assert classify_pdf_ingest(_s3_error("MalformedXML"), {}) is None
+
+    @pytest.mark.parametrize(("exc", "code"), [
+        (LLMNotConfiguredError("sin API keys"), "LLM_UNAVAILABLE"),
+        (openai.APIConnectionError(request=httpx.Request("POST", "http://llm")), "LLM_UNAVAILABLE"),
+        (RouterRateLimitError(model="m", cooldown_time=60, enable_pre_call_checks=False, cooldown_list=[]), "LLM_UNAVAILABLE"),
+        (OutputParserException("no es JSON"), "LLM_OUTPUT_INVALID"),
+    ])
+    def test_llm_classification_table(self, exc, code):
+        result = classify_llm(exc, {})
+        assert result.code == code
+        assert ERROR_CODES[code].category is ErrorCategory.FATAL
+
+    def test_every_llm_node_recognizes_llm_failures(self):
+        """D15: ningún nodo con LLM queda sin clasificador para un fallback agotado."""
+        for node, profile in NODE_PROFILES.items():
+            if profile.kind is NodeKind.LLM:
+                state = {"source_csv_path": "/a", "source_crosswalk_config": "/b"}
+                assert profile.classifier(LLMNotConfiguredError("x"), state).code == "LLM_UNAVAILABLE", node
 
     @pytest.mark.parametrize(
         ("classify", "exc", "state"),
@@ -309,8 +379,12 @@ class TestResolveIntent:
         ("node", "codes"),
         [
             ("Deduplicate", ["DEDUP_SERVICE_UNAVAILABLE", "DEDUP_DATA_REJECTED"]),
-            ("ValidateDspaceTarget", ["DSPACE_AUTH_REJECTED", "DSPACE_COLLECTION_NOT_FOUND", "DSPACE_COLLECTION_INVALID"]),
-            ("DryRunImport", ["DSPACE_AUTH_REJECTED"]),
+            ("ValidateDspaceTarget", ["DSPACE_UNAVAILABLE", "DSPACE_COLLECTION_NOT_FOUND", "DSPACE_COLLECTION_INVALID"]),
+            ("DryRunImport", ["DSPACE_UNAVAILABLE"]),
+            ("PDFIngest", ["MINIO_SERVICE_UNAVAILABLE", "MINIO_TIMEOUT"]),
+            ("MapSourceToGeneric", ["CROSSWALK_SERVICE_UNAVAILABLE", "CROSSWALK_JOB_FAILED"]),
+            ("GenerateSourceCrosswalkConfig", ["CROSSWALK_CONFIG_INVALID", "CROSSWALK_SERVICE_UNAVAILABLE"]),
+            ("FinalizeSourceCrosswalkConfig", ["CROSSWALK_CONFIG_INVALID", "CROSSWALK_JOB_FAILED"]),
         ],
     )
     def test_review_options_resolve(self, node: str, codes: list[str]):
@@ -339,6 +413,17 @@ def dedup_with_agent(monkeypatch):
     return "RecoveryAgent"
 
 
+@pytest.fixture
+def map_source_without_review(monkeypatch):
+    """Desde H6 todos los nodos externos tienen ErrorReview: el caso sin revisión se prueba con un perfil de prueba."""
+    import dataclasses
+
+    import core.errors.profiles as profiles
+
+    profile = dataclasses.replace(profiles._PROFILES["MapSourceToGeneric"], review=False)
+    monkeypatch.setitem(profiles._PROFILES, "MapSourceToGeneric", profile)
+
+
 def _agent_recoverable() -> ErrorContract:
     return ErrorContract(
         node="Deduplicate", code="DEDUP_DATA_REJECTED", category=ErrorCategory.AGENT_RECOVERABLE, message="x",
@@ -361,8 +446,8 @@ class TestEscalationTarget:
         assert escalation_target(_agent_recoverable(), state) == "ErrorReview[Deduplicate]"
 
     def test_human_recoverable_goes_to_review(self):
-        err = build_error("DSPACE_AUTH_REJECTED", "DryRunImport", "x", collection="c")
-        assert escalation_target(err, {}) == "ErrorReview[DryRunImport]"
+        err = build_error("DSPACE_COLLECTION_NOT_FOUND", "ValidateDspaceTarget", "x", collection="c")
+        assert escalation_target(err, {}) == "ErrorReview[ValidateDspaceTarget]"
 
     def test_exhausted_transient_goes_to_review(self):
         err = escalate(
@@ -371,7 +456,7 @@ class TestEscalationTarget:
         )
         assert escalation_target(err, {}) == "ErrorReview[Deduplicate]"
 
-    def test_no_review_leaves_error_open(self):
+    def test_no_review_leaves_error_open(self, map_source_without_review):
         """Sin revisión, el error queda abierto: END del subgrafo y el gate lo cierra como unresolved."""
         err = escalate(
             build_error("CROSSWALK_SERVICE_UNAVAILABLE", "MapSourceToGeneric", "x", input_path="a", config_path="b"),
@@ -511,7 +596,7 @@ class TestErrorHandler:
         assert values["calls"] == []
         assert (values["termination"]["kind"], values["termination"]["code"]) == ("fatal", "DEDUP_AUTH_REJECTED")
 
-    def test_exhausted_without_review_stays_open(self):
+    def test_exhausted_without_review_stays_open(self, map_source_without_review):
         """Sin ErrorReview, el error queda abierto y el subgrafo termina (el gate lo cierra)."""
         values = _run(
             _graph("MapSourceToGeneric", [requests.ConnectionError("down")] * 3),
@@ -529,7 +614,7 @@ class TestErrorHandler:
         assert values.get("node_errors", {}) == {}
         termination = values["termination"]
         assert (termination["kind"], termination["code"], termination["phase"]) == (
-            "fatal", "CROSSWALK_JOB_FAILED", "CrosswalkDedup",
+            "fatal", "CROSSWALK_REQUEST_INVALID", "CrosswalkDedup",
         )
         assert termination["cause"].context["http_status"] == 400
 

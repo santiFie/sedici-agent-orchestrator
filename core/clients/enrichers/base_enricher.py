@@ -90,6 +90,19 @@ class BaseEnricherError(Exception):
     pass
 
 
+class EnricherServiceError(BaseEnricherError):
+    """
+    No se pudo consultar al proveedor: red, timeout, HTTP de error o respuesta ilegible.
+
+    Es distinto de "no encontrado", que los enriquecedores informan con `{}`: un servicio
+    caído no dice nada sobre si el identificador es válido (D21 de H6).
+    """
+
+    def __init__(self, provider: str, detail: object) -> None:
+        super().__init__(f"{provider} no pudo responder la consulta: {detail}")
+        self.provider = provider
+
+
 class BaseEnricher(ABC):
     """
     Contrato para proveedores de enriquecimiento de metadatos.
@@ -97,6 +110,9 @@ class BaseEnricher(ABC):
     Cada subclase implementa las estrategias de consulta que soporta
     (DOI, título, ISSN, ISBN) y expone los resultados normalizados
     vía ``parse_response`` + ``map_to_csv_columns``.
+
+    Las consultas devuelven ``{}`` si el proveedor respondió que no tiene el
+    ítem, y lanzan ``EnricherServiceError`` si no se lo pudo consultar.
     """
 
     # ------------------------------------------------------------------

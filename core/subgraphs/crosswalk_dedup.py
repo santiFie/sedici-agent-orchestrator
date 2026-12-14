@@ -3,7 +3,7 @@ Subgrafo de Crosswalk y Deduplicación.
 
 Encapsula los pasos 1 a 4 del pipeline:
   Paso 1  — GenerateSourceCrosswalkConfig (agente LLM, si no viene de PDFs)
-  Paso 1a — SeparatorRegexReview          (HITL, solo si el agente propone un regex desconocido)
+  Paso 1a — SeparatorRegexReview          (HITL: regex nuevo, o separador que no se pudo resolver)
   Paso 1b — FinalizeSourceCrosswalkConfig (guarda y valida el config tras el HITL)
   Paso 2a — MapSourceToGeneric            (crosswalk fuente → genérico)
   Paso 2b — MapSediciToGeneric            (crosswalk SEDICI → genérico, paralelo)
@@ -18,7 +18,10 @@ Topología:
     ├─ (crosswalk LLM) → GenerateSourceCrosswalkConfig → MapSourceToGeneric ──┐
     └─ (pdf minio)     → BypassSourceCrosswalk ───────────────────────────────┴→ EnrichmentSubgraph → MapSediciToGeneric → Deduplicate → MetadataReconciliation → END
 
-  Regex desconocido:   GenerateSourceCrosswalkConfig → SeparatorRegexReview → FinalizeSourceCrosswalkConfig → MapSourceToGeneric
+  Separador a validar: GenerateSourceCrosswalkConfig → SeparatorRegexReview → FinalizeSourceCrosswalkConfig → MapSourceToGeneric
+                       (regex nuevo, o separador que no se pudo resolver)      └─ si el reintento cambia el separador → SeparatorRegexReview
+  Servicio caído o job fallido en los nodos con crosswalk (Generate/Finalize, MapSourceToGeneric, MapSediciToGeneric):
+                       <nodo> → ErrorReview[<nodo>] ─reintentar→ <nodo> · abort→ END
   Error de dedup:      Deduplicate ─(router de escalamiento)→ ErrorReview[Deduplicate]
                                             ─CSV manual / reintentar más tarde→ Deduplicate · abort→ END
   Error fatal (credenciales, pedido inválido) → END: el gate de la fase lo cierra.
@@ -40,6 +43,7 @@ import shutil
 from langgraph.graph import END, START, StateGraph
 from langsmith import traceable
 
+from core.errors.escalation import error_destinations, make_error_router
 from core.errors.wiring import add_error_edges, add_error_review, add_node
 from core.state import State
 from core.nodes.source_to_generic.node import (
@@ -58,6 +62,9 @@ from core.nodes.dedup_review import DEDUP_REVIEW_OPTIONS, dedup_rejection_presen
 from core.subgraphs.enrichment import build_enrichment_subgraph
 
 
+_SOURCE_CONFIG_NODES = ("GenerateSourceCrosswalkConfig", "FinalizeSourceCrosswalkConfig")
+
+
 def route_source_crosswalk(state: State) -> str:
     """Decide si se requiere generar un crosswalk mediante LLM para la fuente."""
     if state.get("input_source_type") == "pdf_minio":
@@ -65,13 +72,26 @@ def route_source_crosswalk(state: State) -> str:
     return "GenerateSourceCrosswalkConfig"
 
 
-def route_post_source_crosswalk(state: State) -> str:
-    """Si quedó un borrador pendiente (regex desconocido), pasa por la validación humana."""
-    if state.get("termination"):
-        return END
-    if state.get("source_crosswalk_draft"):
-        return "SeparatorRegexReview"
-    return "MapSourceToGeneric"
+def make_source_config_router(node: str):
+    """
+    Salida de un nodo que arma el config de la fuente (`GenerateSourceCrosswalkConfig` o
+    `FinalizeSourceCrosswalkConfig`): una finalización o un error abierto siguen el router de
+    escalamiento; un borrador pendiente va a la validación humana del separador (H3).
+    """
+    route_error = make_error_router(node, _NEXT_AFTER_SOURCE_CONFIG)
+
+    def route(state: State) -> str:
+        target = route_error(state)
+        if target == _NEXT_AFTER_SOURCE_CONFIG and state.get("source_crosswalk_draft"):
+            return "SeparatorRegexReview"
+        return target
+
+    route.__name__ = f"route_source_config_{node}"
+    return route
+
+
+_NEXT_AFTER_SOURCE_CONFIG = "MapSourceToGeneric"
+route_post_source_crosswalk = make_source_config_router("GenerateSourceCrosswalkConfig")
 
 
 @traceable(name="BypassSourceCrosswalk", run_type="chain")
@@ -113,19 +133,23 @@ async def build_crosswalk_dedup_subgraph():
         graph, "Deduplicate", options=DEDUP_REVIEW_OPTIONS, presenters={"dedup_rejection": dedup_rejection_presenter},
     )
 
+    # Crosswalk caído o job fallido: reintentar más tarde o abortar (H6, D12)
+    for node in (*_SOURCE_CONFIG_NODES, "MapSourceToGeneric", "MapSediciToGeneric"):
+        add_error_review(graph, node)
+
     # Rutas Condicionales para el flujo de la fuente
     graph.add_conditional_edges(START, route_source_crosswalk, {
         "GenerateSourceCrosswalkConfig": "GenerateSourceCrosswalkConfig",
         "BypassSourceCrosswalk": "BypassSourceCrosswalk"
     })
 
-    # Regex desconocido: validación humana en un nodo aparte (H3)
-    graph.add_conditional_edges("GenerateSourceCrosswalkConfig", route_post_source_crosswalk, {
-        "SeparatorRegexReview": "SeparatorRegexReview",
-        "MapSourceToGeneric": "MapSourceToGeneric",
-        END: END,
-    })
-    add_error_edges(graph, "FinalizeSourceCrosswalkConfig", "MapSourceToGeneric")
+    # Separador a validar: revisión humana en un nodo aparte (H3). También puede hacer falta después de
+    # Finalize, si el reintento de la validación cambió la columna de autores o de temas
+    for node in _SOURCE_CONFIG_NODES:
+        graph.add_conditional_edges(
+            node, make_source_config_router(node),
+            ["SeparatorRegexReview", *error_destinations(node, _NEXT_AFTER_SOURCE_CONFIG)],
+        )
 
     # Ambas rutas de la fuente generan generic_source.csv y pasan por EnrichmentSubgraph
     add_error_edges(graph, "MapSourceToGeneric", "EnrichmentSubgraph")

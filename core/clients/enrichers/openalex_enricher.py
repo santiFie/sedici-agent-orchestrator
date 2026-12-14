@@ -16,7 +16,7 @@ import logging
 from typing import Any, Optional
 
 import httpx
-from core.clients.enrichers.base_enricher import BaseEnricher, BaseEnricherError, retry_transient
+from core.clients.enrichers.base_enricher import BaseEnricher, BaseEnricherError, EnricherServiceError, retry_transient
 from core.utils.config import config
 
 logger = logging.getLogger(__name__)
@@ -74,6 +74,9 @@ class OpenAlexEnricher(BaseEnricher):
 
         Returns:
             Diccionario con metadatos enriquecidos o vacío si no se encontró.
+
+        Raises:
+            EnricherServiceError: si no se pudo consultar a OpenAlex.
         """
         if not title or not str(title).strip():
             return {}
@@ -84,9 +87,9 @@ class OpenAlexEnricher(BaseEnricher):
                 "per-page": 1,
                 "mailto": self._email,
             })
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, ValueError) as exc:  # ValueError: la respuesta no es JSON
             logger.warning("[OpenAlexEnricher] Error al buscar título '%s': %s", title[:60], exc)
-            return {}
+            raise EnricherServiceError(self.provider_name, exc) from exc
 
         results = data.get("results", [])
         if not results:
@@ -105,6 +108,9 @@ class OpenAlexEnricher(BaseEnricher):
 
         Returns:
             Diccionario con metadatos enriquecidos o vacío si no se encontró.
+
+        Raises:
+            EnricherServiceError: si no se pudo consultar a OpenAlex.
         """
         if not issn or not str(issn).strip():
             return {}
@@ -117,9 +123,9 @@ class OpenAlexEnricher(BaseEnricher):
                 "per-page": 1,
                 "mailto": self._email,
             })
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, ValueError) as exc:  # ValueError: la respuesta no es JSON
             logger.warning("[OpenAlexEnricher] Error al buscar ISSN '%s': %s", issn_clean, exc)
-            return {}
+            raise EnricherServiceError(self.provider_name, exc) from exc
 
         results = data.get("results", [])
         if not results:

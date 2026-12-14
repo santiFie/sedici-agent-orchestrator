@@ -17,7 +17,7 @@ from typing import Any
 
 import httpx
 
-from core.clients.enrichers.base_enricher import BaseEnricher, BaseEnricherError
+from core.clients.enrichers.base_enricher import BaseEnricher, BaseEnricherError, EnricherServiceError
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +51,9 @@ class OpenLibraryEnricher(BaseEnricher):
         """
         Consulta la API de OpenLibrary a partir de un ISBN y retorna los
         metadatos parseados en el schema configurado.
+
+        Raises:
+            EnricherServiceError: si no se pudo consultar a OpenLibrary.
         """
         norm = _normalize_isbn(isbn)
         if not norm:
@@ -60,19 +63,18 @@ class OpenLibraryEnricher(BaseEnricher):
         params = {"bibkeys": f"ISBN:{norm}", "format": "json", "jscmd": "data"}
         try:
             response = await self._session.get(url, params=params)
-            if response.status_code != 200:
-                logger.debug(
-                    "[OpenLibrary] HTTP %s para ISBN %s", response.status_code, norm,
-                )
+            if response.status_code == 404:
+                logger.debug("[OpenLibrary] ISBN %s no encontrado (404)", norm)
                 return {}
+            response.raise_for_status()
             payload = response.json()
             entry = payload.get(f"ISBN:{norm}")
             if not entry:
                 logger.debug("[OpenLibrary] ISBN %s no encontrado", norm)
                 return {}
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, ValueError) as exc:  # ValueError: la respuesta no es JSON
             logger.warning("[OpenLibrary] Error para ISBN %s: %s", norm, exc)
-            return {}
+            raise EnricherServiceError(self.provider_name, exc) from exc
 
         parsed = self.parse_response(entry)
         parsed["isbn"] = norm

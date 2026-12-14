@@ -10,8 +10,9 @@ Solo es transitorio lo que puede resolverse esperando: la conexión, un timeout
 de red o un status HTTP de sobrecarga o de gateway. Un 500 no entra: el servicio
 respondió y falló, y repetir el mismo pedido suele dar el mismo error.
 
-Se reconocen los errores de `requests` (cliente de DSpace) y de `httpx`
-(clientes de crosswalk, deduplicador y enriquecedores).
+Se reconocen los errores de `requests` (cliente de DSpace), de `httpx`
+(clientes de crosswalk, deduplicador y enriquecedores) y de `urllib3`/`minio`
+(SDK de MinIO).
 
 `NodeTimeoutError` (vence el `TimeoutPolicy` del nodo) **no** es transitorio a
 propósito: el nodo ya esperó todo su plazo, y repetirlo enseguida esperaría otro
@@ -23,10 +24,22 @@ from __future__ import annotations
 
 import httpx
 import requests
+import urllib3.exceptions
+from minio.error import S3Error, ServerError
 
 from core.clients.base_client import JwtRestClientError
 
 TRANSIENT_HTTP_STATUSES: frozenset[int] = frozenset({408, 429, 502, 503, 504})
+
+# Errores de red que el SDK de MinIO deja pasar sin envolver. No se usa la base `HTTPError`:
+# incluye errores de configuración (URL mal formada), que no se arreglan esperando.
+MINIO_NETWORK_ERRORS: tuple[type[BaseException], ...] = (
+    urllib3.exceptions.MaxRetryError,
+    urllib3.exceptions.TimeoutError,
+    urllib3.exceptions.ProtocolError,
+)
+# Codes de S3 que piden volver a intentar (equivalen a un 503)
+_MINIO_OVERLOADED_CODES: frozenset[str] = frozenset({"ServiceUnavailable", "SlowDown"})
 
 
 def is_transient(exc: BaseException) -> bool:
@@ -41,4 +54,10 @@ def is_transient(exc: BaseException) -> bool:
         return exc.response.status_code in TRANSIENT_HTTP_STATUSES
     if isinstance(exc, JwtRestClientError):
         return exc.http_status in TRANSIENT_HTTP_STATUSES
+    if isinstance(exc, MINIO_NETWORK_ERRORS):
+        return True
+    if isinstance(exc, S3Error):
+        return exc.code in _MINIO_OVERLOADED_CODES
+    if isinstance(exc, ServerError):
+        return exc.status_code in TRANSIENT_HTTP_STATUSES
     return False

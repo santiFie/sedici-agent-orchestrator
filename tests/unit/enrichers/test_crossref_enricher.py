@@ -17,6 +17,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from core.clients.enrichers.base_enricher import EnricherServiceError
 from core.clients.enrichers.crossref_enricher import CrossrefEnricher
 
 
@@ -170,15 +171,14 @@ class TestEnrichByDoi:
 
     @pytest.mark.asyncio
     @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
-    async def test_returns_empty_on_request_exception(self, MockSession):
+    async def test_request_exception_is_a_service_error(self, MockSession):
         import httpx
         session_instance = MockSession.return_value
         session_instance.get.side_effect = httpx.ConnectError("timeout")
 
         enricher = CrossrefEnricher(email="test@example.com")
-        result = await enricher.enrich_by_doi("10.1000/fake-doi")
-
-        assert result == {}
+        with pytest.raises(EnricherServiceError):
+            await enricher.enrich_by_doi("10.1000/fake-doi")
 
     @pytest.mark.asyncio
     @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)

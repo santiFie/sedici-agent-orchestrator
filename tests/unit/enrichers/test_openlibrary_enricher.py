@@ -10,6 +10,7 @@ Ejecutar test de integración contra la API real de OpenLibrary:
 
 import sys
 import os
+import httpx
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -17,6 +18,7 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from core.clients.enrichers.base_enricher import EnricherServiceError
 from core.clients.enrichers.openlibrary_enricher import OpenLibraryEnricher, _normalize_isbn
 
 
@@ -69,6 +71,8 @@ def _mock_response(json_data, status_code=200):
     resp.status_code = status_code
     resp.json.return_value = json_data
     resp.raise_for_status = MagicMock()
+    if status_code >= 400:
+        resp.raise_for_status.side_effect = httpx.HTTPStatusError("error", request=MagicMock(), response=resp)
     return resp
 
 
@@ -161,27 +165,25 @@ class TestEnrichByIsbn:
 
     @pytest.mark.asyncio
     @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
-    async def test_returns_empty_on_request_exception(self, MockSession):
+    async def test_request_exception_is_a_service_error(self, MockSession):
         import httpx
         session_instance = MockSession.return_value
         session_instance.get.side_effect = httpx.ConnectError("timeout")
 
         enricher = OpenLibraryEnricher()
-        result = await enricher.enrich_by_isbn("9780132350884")
-
-        assert result == {}
+        with pytest.raises(EnricherServiceError):
+            await enricher.enrich_by_isbn("9780132350884")
 
     @pytest.mark.asyncio
     @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
-    async def test_returns_empty_on_non_200_status(self, MockSession):
+    async def test_http_error_is_a_service_error(self, MockSession):
         mock_resp = _mock_response({}, status_code=503)
         session_instance = MockSession.return_value
         session_instance.get.return_value = mock_resp
 
         enricher = OpenLibraryEnricher()
-        result = await enricher.enrich_by_isbn("9780132350884")
-
-        assert result == {}
+        with pytest.raises(EnricherServiceError):
+            await enricher.enrich_by_isbn("9780132350884")
 
     @pytest.mark.asyncio
     @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)

@@ -17,11 +17,12 @@ Topología:
   START → GenerateSediciTargetConfig → MapToSediciFormat → MetadataCorrections
        → GenerateSafToImport → ValidateDspaceTarget
   ValidateDspaceTarget ─┬─ ok ────────────────→ DryRunImport
-                        ├─ error del destino ─→ ErrorReview[ValidateDspaceTarget] ─┬─ retry / colección → ValidateDspaceTarget
-                        └─ termination ───────→ END                                └─ abort ────────────→ END
+                        ├─ colección / caído ─→ ErrorReview[ValidateDspaceTarget] ─┬─ reintentar / colección → ValidateDspaceTarget
+                        └─ termination ───────→ END                                └─ abort ─────────────────→ END
   DryRunImport ─┬─ ok ─────→ ApproveImport ─┬─ aprueba → ImportToDspace → END
-                ├─ 401/403 → ErrorReview[DryRunImport] (vuelve a ValidateDspaceTarget)
+                ├─ caído ──→ ErrorReview[DryRunImport] (vuelve a ValidateDspaceTarget)
                 └─ termination → END        └─ rechaza → END
+  MapToSediciFormat ── crosswalk caído o con falla ─→ ErrorReview[MapToSediciFormat] (reintenta el nodo o aborta)
 
 Los routers de errores salen del registro de perfiles (`make_error_router`) y las
 revisiones (`ErrorReview`, `ApproveImport`) eligen su destino con `Command(goto)`
@@ -65,11 +66,12 @@ async def build_export_subgraph(checkpointer=None):
     add_node(graph, "DryRunImport",               dry_run_import)
     add_node(graph, "ApproveImport",              approve_import, destinations=approve_import.destinations())
     add_node(graph, "ImportToDspace",             import_to_dspace)  # pivot: nunca se reintenta solo
-    for node in ("ValidateDspaceTarget", "DryRunImport"):
-        add_error_review(graph, node, options=[CHANGE_COLLECTION])
+    add_error_review(graph, "MapToSediciFormat")
+    add_error_review(graph, "ValidateDspaceTarget", options=[CHANGE_COLLECTION])
+    add_error_review(graph, "DryRunImport")
 
     graph.add_edge(START,                        "GenerateSediciTargetConfig")
-    graph.add_edge("GenerateSediciTargetConfig", "MapToSediciFormat")
+    add_error_edges(graph, "GenerateSediciTargetConfig", "MapToSediciFormat")
     add_error_edges(graph, "MapToSediciFormat",    "MetadataCorrections")
     graph.add_edge("MetadataCorrections",        "GenerateSafToImport")
     # Un SAF que no se pudo generar corta antes de tocar DSpace (H4)

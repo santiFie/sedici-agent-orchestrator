@@ -378,24 +378,27 @@ async def test_auth_rejection_ends_without_review(pipeline):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_unresolved_error_closes_with_its_code(pipeline, monkeypatch):
-    """Un error abierto sin revisión llega al final de la fase y se cierra como unresolved con su code (D4)."""
+async def test_crosswalk_outage_goes_to_review_and_retries(pipeline, monkeypatch):
+    """H6: con el crosswalk caído el nodo agota sus reintentos, pausa en su ErrorReview y se puede reintentar."""
     client = AsyncMock()
     client.run_crosswalk.side_effect = httpx.ConnectError("crosswalk caído")
     monkeypatch.setattr("core.nodes.crosswalk_nodes.CrosswalkClient", lambda: client)
     from core.nodes.crosswalk_nodes import map_source_to_generic
 
     run = await pipeline([], map_source=map_source_to_generic)
-    values = await run(run.state)
+    payload = _interrupt(await run(run.state))
 
     assert client.run_crosswalk.call_count == 3
-    assert run.calls == ["GenerateSourceCrosswalkConfig", "FinalizePipeline"]
-    termination = values["termination"]
-    assert (termination["kind"], termination["code"], termination["node"]) == (
-        "fatal", "CROSSWALK_SERVICE_UNAVAILABLE", "MapSourceToGeneric",
+    assert (payload["node"], [o["id"] for o in payload["options"]]) == (
+        "ErrorReview[MapSourceToGeneric]", ["retry_later", "abort"],
     )
-    assert [s.reason for s in termination["cause"].escalations] == ["retries_exhausted", "phase_ended_open"]
-    assert termination["cause"].category is ErrorCategory.UNRESOLVED
+
+    values = await run(Command(resume={"option_id": "abort"}))
+
+    assert run.service.calls == 0  # nunca llega a Deduplicate
+    assert (values["termination"]["kind"], values["termination"]["cause"].code) == (
+        "human_abort", "CROSSWALK_SERVICE_UNAVAILABLE",
+    )
 
 
 @pytest.mark.asyncio
@@ -417,7 +420,7 @@ async def test_review_attends_only_its_own_error(pipeline):
     suyo, el router de Deduplicate no se confunde con el ajeno y no hay bucle. El ajeno
     llega abierto al cierre y se cierra como unresolved.
     """
-    other = build_error("DSPACE_AUTH_REJECTED", "DryRunImport", "401 previo", collection="c")
+    other = build_error("DSPACE_COLLECTION_NOT_FOUND", "DryRunImport", "404 previo", collection="c")
     run = await pipeline([_DOWN, _DOWN, _DOWN])
 
     payload = _interrupt(await run({**run.state, "node_errors": {"DryRunImport": other}}))
@@ -427,5 +430,5 @@ async def test_review_attends_only_its_own_error(pipeline):
     values = await run(Command(resume={"option_id": "retry_later"}))
 
     assert "MetadataReconciliation" in run.calls
-    assert values["termination"]["code"] == "DSPACE_AUTH_REJECTED"
+    assert values["termination"]["code"] == "DSPACE_COLLECTION_NOT_FOUND"
     assert values["termination"]["cause"].category is ErrorCategory.UNRESOLVED

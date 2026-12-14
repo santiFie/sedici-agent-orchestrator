@@ -317,7 +317,7 @@ class DeduplicatorClient(JwtRestClient):
 
         job_data = response.json()
         if not job_data.get("id"):
-            raise DeduplicatorApiError("No se obtuvo el ID del job de deduplicación.")
+            raise DeduplicatorApiError("No se obtuvo el ID del job de deduplicación.", invalid_response=True)
 
         return job_data
 

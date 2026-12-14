@@ -8,7 +8,7 @@ Tests unitarios del manejo de errores unificado con `ErrorContract` (`core/error
 - **Escalamiento con el grafo compilado (`test_escalation_graph.py`, D19):** los caminos de §6 sobre el `CrosswalkDedupSubgraph` real dentro de un grafo padre con `FinalizePipeline`: transitorio resuelto y agotado ("reintentar más tarde"), CSV rechazado resuelto con un CSV manual, CSV manual inválido al que se le vuelve a preguntar (B4/B5), job cancelado con "reintentar más tarde", credenciales rechazadas como fatal, error sin resolver que se cierra con su code, excepción inesperada que se propaga y revisión que atiende solo su propio error.
 - **Mitigación del bug de ids de LangGraph (`test_handler_keep_alive.py`):** el `error_handler` mantiene viva, sin traceback, cada excepción que traduce, para que un `GraphInterrupt` posterior no reutilice su id y pierda la pausa de la revisión (§10.4 del informe de errores del Deduplicador); una excepción sin clasificar se relanza intacta y la cola está acotada.
 - **Cableado (`test_wiring.py`):** cada nodo de los subgrafos compilados tiene la `RetryPolicy` de su perfil y lleva `error_handler` solo si es una hoja que clasifica (D27); `ImportToDspace` nunca se reintenta solo.
-- **Revisión humana (`test_review.py`):** `ErrorReview[<nodo>]`: opciones del catálogo, intención → destino (`retry_later`, `abort`, `change_collection`), escalamiento al entrar, errores de cableado y el presentador por defecto.
+- **Revisión humana (`test_review.py`):** `ErrorReview[<nodo>]`: opciones del catálogo, intención → destino (`retry_later`, `abort`, volver a validar el destino), escalamiento al entrar, errores de cableado y el presentador por defecto.
 
 ```bash
 pytest tests/unit/errors -v

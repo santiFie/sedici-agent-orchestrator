@@ -83,13 +83,16 @@ class TestErrorReviewFlow:
         )
         assert termination["cause"].code == "DEDUP_SERVICE_UNAVAILABLE"
 
-    def test_change_collection_resumes_at_validation(self):
-        """D21: tras un error de DryRunImport, la opción corrige la colección y revalida desde ValidateDspaceTarget."""
-        err = build_error("DSPACE_AUTH_REJECTED", "DryRunImport", "401", collection="c")
-        review = ErrorReview("DryRunImport", options=[CHANGE_COLLECTION])
+    def test_dry_run_outage_resumes_at_validation(self):
+        """D21: tras un error de DryRunImport, se vuelve a validar el destino desde ValidateDspaceTarget."""
+        err = escalate(
+            build_error("DSPACE_UNAVAILABLE", "DryRunImport", "503", collection="c"),
+            ErrorCategory.HUMAN_RECOVERABLE, by="error_handler", reason="retries_exhausted",
+        )
+        review = ErrorReview("DryRunImport")
         _, resume = _flow("DryRunImport", review, {"node_errors": {"DryRunImport": err}})
 
-        values = resume("retry")
+        values = resume("retry_later")
 
         assert values["calls"] == ["ValidateDspaceTarget"]
         assert values["node_errors"] == {}

@@ -203,6 +203,11 @@ async def arun_pipeline_until_step(state: dict, stop_after: str) -> dict[str, di
             result = fn(state)
             if inspect.isawaitable(result):
                 result = await result
+            # El reintento de la Fase 4 puede dejar otro borrador para SeparatorRegexReview. Sin HITL se usa
+            # el separador propuesto: una segunda corrida alcanza, porque ese borrador ya usó su reintento
+            if node_name == "FinalizeSourceCrosswalkConfig" and (result or {}).get("source_crosswalk_draft"):
+                state.update(result)
+                result = await fn(state)
             results[node_name] = result if isinstance(result, dict) else {}
             if isinstance(result, dict):
                 # node_errors se combina por clave, como lo hace su reducer en el grafo compilado

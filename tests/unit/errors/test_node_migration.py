@@ -22,6 +22,7 @@ import core.subgraphs.ingest as ingest_module
 from core.nodes.crosswalk_base.base import BaseCrosswalkGenerator, CrosswalkConfigInvalidError
 from core.nodes.source_to_generic.node import _finalize_or_report
 from core.nodes.termination_node import build_termination
+from core.errors.contract import ErrorCategory
 from core.errors.report import build_error, clear_error, report
 
 
@@ -87,9 +88,10 @@ class TestCrosswalkValidation:
 
         update = await _finalize_or_report(generator, _DRAFT, {}, "GenerateSourceCrosswalkConfig")
 
-        termination = update["termination"]
-        assert (termination["code"], termination["node"]) == ("CROSSWALK_CONFIG_INVALID", "GenerateSourceCrosswalkConfig")
-        assert termination["cause"].context == {"config_path": "/cfg.json", "missing_columns": ["dc.title"], "attempts": 2}
+        # H6: queda abierto, para que el operador pueda regenerar el config desde ErrorReview
+        error = update["node_errors"]["GenerateSourceCrosswalkConfig"]
+        assert (error.code, error.category) == ("CROSSWALK_CONFIG_INVALID", ErrorCategory.HUMAN_RECOVERABLE)
+        assert error.context == {"config_path": "/cfg.json", "missing_columns": ["dc.title"], "attempts": 2}
 
 
 # ---------------------------------------------------------------------------
@@ -210,6 +212,22 @@ class TestStepMode:
         self._run(monkeypatch, {"Deduplicate": lambda s: clear_error("Deduplicate")}, "Deduplicate", state)
 
         assert state["node_errors"] == {"DryRunImport": other}
+
+    def test_second_pending_separator_is_finalized(self, monkeypatch):
+        """Sin HITL, un borrador que vuelve a quedar pendiente se cierra con el separador propuesto."""
+        drafts = []
+
+        async def finalize(state: dict) -> dict:
+            drafts.append(state["source_crosswalk_draft"])
+            if len(drafts) == 1:
+                return {"source_crosswalk_draft": {"attempts": 1}}
+            return {"source_crosswalk_draft": None, "source_crosswalk_config": "/cfg.json"}
+
+        state: dict = {"source_crosswalk_draft": {"attempts": 0}}
+        self._run(monkeypatch, {"FinalizeSourceCrosswalkConfig": finalize}, "FinalizeSourceCrosswalkConfig", state)
+
+        assert drafts == [{"attempts": 0}, {"attempts": 1}]
+        assert state["source_crosswalk_config"] == "/cfg.json"
 
     def test_stops_on_open_error(self, monkeypatch):
         err = build_error("DEDUP_DATA_REJECTED", "Deduplicate", "rechazado")

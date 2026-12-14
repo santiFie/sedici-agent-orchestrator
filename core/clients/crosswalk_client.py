@@ -208,7 +208,8 @@ class CrosswalkClient(JwtRestClient):
         job_data = response.json()
         if not job_data.get("id"):
             raise CrosswalkApiError(
-                f"La respuesta del servidor no contiene 'id': {job_data}"
+                f"La respuesta del servidor no contiene 'id': {job_data}",
+                invalid_response=True,
             )
 
         return job_data

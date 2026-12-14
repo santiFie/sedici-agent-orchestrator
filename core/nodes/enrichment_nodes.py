@@ -112,7 +112,9 @@ class EnrichmentChain:
     Cadena de responsabilidad para enriquecer una fila de metadatos.
 
     Itera sobre las estrategias en orden y retorna el primer resultado
-    no vacío. Si ninguna estrategia produce datos, la fila se omite.
+    no vacío. Si ninguna estrategia produce datos, la fila se omite. Un proveedor
+    que falla no corta la cadena: la fila cuenta como error solo si ninguna de
+    las otras estrategias la pudo enriquecer.
 
     Agregar un nuevo proveedor es tan simple como añadir una nueva
     `EnrichmentStrategy` a la lista y registrar el enriquecedor en `EnricherFactory`.
@@ -143,21 +145,21 @@ class EnrichmentChain:
             resultado en lugar de modificar un contador compartido, así el conteo
             no depende del orden en que terminan las filas concurrentes.
         """
-        try:
-            for strategy in self._strategies:
+        failed = False
+        for strategy in self._strategies:
+            try:
                 enriched = await self._try_strategy(strategy, row, schema)
-                if enriched:
-                    return enriched, strategy.stat_key
+            except _ENRICHABLE_ERRORS as exc:
+                failed = True
+                logger.warning(
+                    "[EnrichmentChain] Error enriqueciendo fila (ref=%s): %s",
+                    self._find_field(row, strategy.field_candidates), exc,
+                )
+                continue
+            if enriched:
+                return enriched, strategy.stat_key
 
-        except _ENRICHABLE_ERRORS as exc:
-            field_val = self._find_field(row, _DOI_CANDIDATES) or self._find_field(row, _ISBN_CANDIDATES)
-            logger.warning(
-                "[EnrichmentChain] Error enriqueciendo fila (ref=%s): %s",
-                field_val or "N/A", exc,
-            )
-            return {}, "errors"
-
-        return {}, "skipped"
+        return {}, "errors" if failed else "skipped"
 
     async def _try_strategy(self, strategy: EnrichmentStrategy, row: pd.Series, schema: str) -> dict:
         """

@@ -218,7 +218,7 @@ async def test_crosswalk_dedup_termination_skips_export(build_pipeline, kind, ex
 @pytest.mark.asyncio
 async def test_export_error_is_reflected_in_final_status(build_pipeline):
     """TH1.2 — Export es la última fase: no hay nada que cortar, pero su error debe dejar el cierre en "failed"."""
-    error = build_error("DSPACE_AUTH_REJECTED", "DryRunImport", "401", collection="c")
+    error = build_error("DSPACE_COLLECTION_NOT_FOUND", "DryRunImport", "404", collection="c")
     final_state, calls = await build_pipeline(export={"node_errors": {"DryRunImport": error}})
 
     assert calls == ["Ingest", "CrosswalkDedup", "Export", "Finalize"]

@@ -16,7 +16,7 @@ except ImportError:
 from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from core.errors.contract import ErrorContract, merge_node_errors
 
@@ -59,6 +59,7 @@ class ImportApproval(BaseModel):
     item_count: int              # ítems del paquete SAF
     saf_path: str                # paquete SAF que se va a importar
     log_summary: str = ""        # resumen del log del dry-run (saneado y truncado)
+    omitted_columns: list[str] = Field(default_factory=list)  # columnas de la fuente que no se mapearon a SEDICI
 
 
 class State(TypedDict):
@@ -110,6 +111,7 @@ class State(TypedDict):
     source_crosswalk_draft: NotRequired[Optional[dict]]  # Borrador del crosswalk origen pendiente de SeparatorRegexReview / FinalizeSourceCrosswalkConfig
     sedici_crosswalk_config: NotRequired[str]        # JSON de crosswalk para SEDICI → formato genérico
     sedici_target_crosswalk_config: NotRequired[str] # JSON de crosswalk origen → formato SEDICI
+    sedici_omitted_columns: NotRequired[list[str]]   # Columnas reconciliadas que no se mapearon a SEDICI (las muestra ApproveImport)
 
     generic_source_csv_path: NotRequired[str]       # CSV del repositorio origen en formato genérico
     generic_sedici_csv_path: NotRequired[str]       # CSV de SEDICI en formato genérico

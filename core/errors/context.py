@@ -123,15 +123,6 @@ class SanitizerSchemaContext(PathContext):
     rows: int = 0
 
 
-class SanitizerAlignmentContext(ErrorContext):
-    """El CSV genérico y el CSV fuente no tienen la misma cantidad de filas."""
-
-    generic_path: str
-    source_path: str
-    generic_rows: int
-    source_rows: int
-
-
 class SanitizerPreflightContext(ErrorContext):
     """Las copias para el Deduplicador todavía tienen filas que el backend rechazaría."""
 

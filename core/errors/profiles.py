@@ -30,8 +30,11 @@ from langgraph.types import RetryPolicy, TimeoutPolicy
 from core.errors.classifiers import (
     Classifier,
     classify_deduplicate,
+    classify_llm,
+    classify_pdf_ingest,
     crosswalk_classifier,
-    dspace_timeout_classifier,
+    dspace_classifier,
+    first_match,
 )
 from core.errors.intent import Intent, IntentKind
 from core.errors.transient import is_transient
@@ -108,20 +111,36 @@ _DSPACE_VALIDATE_TIMEOUT = TimeoutPolicy(run_timeout=60)   # login + GET de la c
 _DSPACE_PROCESS_TIMEOUT = TimeoutPolicy(run_timeout=420)   # zip + lanzamiento + polling (300 s) + archivos
 _DSPACE_TARGET = MappingProxyType({"dspace_target": "ValidateDspaceTarget"})
 
+# Los nodos que generan el config de la fuente usan el LLM y, para validar el config, el servicio de
+# crosswalk. No se reintentan solos: repetirlos volvería a gastar tokens. Un servicio caído va a su
+# `ErrorReview` (D18) y un LLM que falla es fatal (D15).
+_SOURCE_CONFIG_CLASSIFIER = first_match(
+    classify_llm, crosswalk_classifier("source_csv_path", "source_crosswalk_config"),
+)
+
+# Un config que sigue inválido se vuelve a generar desde el principio, no desde el borrador que ya falló
+_SOURCE_CONFIG = MappingProxyType({"source_config": "GenerateSourceCrosswalkConfig"})
+
 _PROFILES: dict[str, NodeProfile] = {
     # IngestSubgraph
-    "PDFIngest":                     NodeProfile(_INGEST, NodeKind.EXTERNAL),
-    "CurateMetadata":                NodeProfile(_INGEST, NodeKind.LLM),
+    "PDFIngest":                     NodeProfile(
+        _INGEST, NodeKind.EXTERNAL, classifier=classify_pdf_ingest, review=True,
+    ),
+    "CurateMetadata":                NodeProfile(_INGEST, NodeKind.LLM, classifier=classify_llm),
     "ValidateInputCSVs":             NodeProfile(_INGEST, NodeKind.LOCAL),
     # CrosswalkDedupSubgraph
-    "GenerateSourceCrosswalkConfig": NodeProfile(_CROSSWALK_DEDUP, NodeKind.LLM),
+    "GenerateSourceCrosswalkConfig": NodeProfile(
+        _CROSSWALK_DEDUP, NodeKind.LLM, classifier=_SOURCE_CONFIG_CLASSIFIER, review=True, resume_points=_SOURCE_CONFIG,
+    ),
     "SeparatorRegexReview":          NodeProfile(
         _CROSSWALK_DEDUP, NodeKind.HITL, continue_to="FinalizeSourceCrosswalkConfig",
     ),
-    "FinalizeSourceCrosswalkConfig": NodeProfile(_CROSSWALK_DEDUP, NodeKind.LOCAL),
+    "FinalizeSourceCrosswalkConfig": NodeProfile(
+        _CROSSWALK_DEDUP, NodeKind.LLM, classifier=_SOURCE_CONFIG_CLASSIFIER, review=True, resume_points=_SOURCE_CONFIG,
+    ),
     "MapSourceToGeneric":            NodeProfile(
         _CROSSWALK_DEDUP, NodeKind.EXTERNAL,
-        classifier=crosswalk_classifier("source_csv_path", "source_crosswalk_config"),
+        classifier=crosswalk_classifier("source_csv_path", "source_crosswalk_config"), review=True,
         timeout=_CROSSWALK_TIMEOUT,
     ),
     "BypassSourceCrosswalk":         NodeProfile(_CROSSWALK_DEDUP, NodeKind.LOCAL),
@@ -129,7 +148,7 @@ _PROFILES: dict[str, NodeProfile] = {
     "EnrichMetadata":                NodeProfile(_CROSSWALK_DEDUP, NodeKind.EXTERNAL),
     "MapSediciToGeneric":            NodeProfile(
         _CROSSWALK_DEDUP, NodeKind.EXTERNAL,
-        classifier=crosswalk_classifier("repository_csv_path", "sedici_crosswalk_config"),
+        classifier=crosswalk_classifier("repository_csv_path", "sedici_crosswalk_config"), review=True,
         timeout=_CROSSWALK_TIMEOUT,
     ),
     "PreDedupSanitizer":             NodeProfile(_CROSSWALK_DEDUP, NodeKind.LOCAL),
@@ -140,29 +159,33 @@ _PROFILES: dict[str, NodeProfile] = {
     ),
     "MetadataReconciliation":        NodeProfile(_CROSSWALK_DEDUP, NodeKind.LOCAL),
     # ExportSubgraph
-    "GenerateSediciTargetConfig":    NodeProfile(_EXPORT, NodeKind.LLM),
+    "GenerateSediciTargetConfig":    NodeProfile(_EXPORT, NodeKind.LLM, classifier=classify_llm),
     "MapToSediciFormat":             NodeProfile(
         _EXPORT, NodeKind.EXTERNAL,
-        classifier=crosswalk_classifier("reconciled_csv_path", "sedici_target_crosswalk_config"),
+        classifier=crosswalk_classifier("reconciled_csv_path", "sedici_target_crosswalk_config"), review=True,
         timeout=_CROSSWALK_TIMEOUT,
     ),
     "MetadataCorrections":           NodeProfile(_EXPORT, NodeKind.LOCAL),
     "GenerateSafToImport":           NodeProfile(_EXPORT, NodeKind.LOCAL),
     "ValidateDspaceTarget":          NodeProfile(
         _EXPORT, NodeKind.EXTERNAL, review=True, resume_points=_DSPACE_TARGET,
-        classifier=dspace_timeout_classifier("DSPACE_UNAVAILABLE", "DSpace no respondió a tiempo al validar el destino"),
+        classifier=dspace_classifier(
+            "DSPACE_UNAVAILABLE", "DSpace no respondió a tiempo al validar el destino", service_errors=True,
+        ),
         timeout=_DSPACE_VALIDATE_TIMEOUT,
     ),
     "DryRunImport":                  NodeProfile(
         _EXPORT, NodeKind.EXTERNAL, review=True, resume_points=_DSPACE_TARGET,
-        classifier=dspace_timeout_classifier("DRY_RUN_FAILED", "El dry-run no terminó dentro del tiempo máximo del nodo"),
+        classifier=dspace_classifier(
+            "DRY_RUN_FAILED", "El dry-run no terminó dentro del tiempo máximo del nodo", service_errors=True,
+        ),
         timeout=_DSPACE_PROCESS_TIMEOUT,
     ),
     "ApproveImport":                 NodeProfile(_EXPORT, NodeKind.HITL, continue_to="ImportToDspace"),
     # Pivot: el timeout nunca se reintenta. El proceso pudo haberse lanzado igual en DSpace
     "ImportToDspace":                NodeProfile(
         _EXPORT, NodeKind.PIVOT,
-        classifier=dspace_timeout_classifier(
+        classifier=dspace_classifier(
             "IMPORT_OUTCOME_UNKNOWN",
             "La importación no terminó dentro del tiempo máximo del nodo. "
             "Verificar en DSpace si se crearon ítems antes de reintentar",

@@ -12,16 +12,19 @@ Flujos soportados:
 """
 
 import asyncio
+import contextlib
 import csv
 import json
 import logging
 import os
-from typing import Any
+from typing import Any, Iterator
 
 import certifi
 import httpx
 import urllib3
 from minio import Minio
+from minio.error import S3Error
+from minio.helpers import check_bucket_name
 
 from core.errors.context import MAX_SAMPLE_ROWS
 from core.errors.report import build_error, report
@@ -73,6 +76,31 @@ def _build_minio_client() -> Minio:
     )
 
 
+@contextlib.contextmanager
+def _annotatable_s3_errors() -> Iterator[None]:
+    """
+    Permite que LangGraph anote los `S3Error` que escapan del nodo.
+
+    El SDK congela esa excepción al crearla, y LangGraph le agrega una nota (`exc.add_note`) antes de
+    reintentar o de llamar al `error_handler`. La nota falla con `AttributeError` y tapa al error
+    original: no se reintenta ni se clasifica, y rompe la ejecución.
+    """
+    try:
+        yield
+    except S3Error as exc:
+        object.__setattr__(exc, "_is_frozen", False)
+        raise
+
+
+def _is_valid_bucket_name(bucket: str) -> bool:
+    """False si el SDK rechaza el nombre del bucket sin consultar a MinIO: ese bucket no puede existir."""
+    try:
+        check_bucket_name(bucket)
+    except ValueError:
+        return False
+    return True
+
+
 def route_input_source(state: State) -> str:
     """
     Determina el camino de ingesta según el tipo de fuente de entrada.
@@ -107,8 +135,9 @@ async def pdf_ingest_node(state: State) -> dict[str, Any]:
     `PDF_INGEST_MAX_CONCURRENCY` PDFs a la vez, acotados con un semáforo.
 
     Errores (H4):
-      - El bucket no existe → `MINIO_BUCKET_NOT_FOUND` (fatal).
-      - No se puede listar el bucket → `MINIO_LIST_FAILED` (queda abierto).
+      - El bucket no existe o su nombre no es válido → `MINIO_BUCKET_NOT_FOUND` (fatal).
+      - MinIO caído, con timeout o con credenciales inválidas → la excepción escapa y la
+        traduce `classify_pdf_ingest` (H6, D13).
       - Un PDF que falla no es un error del nodo (D16): va a la cuarentena
         `workspace_dir/pdf_quarantine.csv` para una revisión fuera del grafo.
         Solo si fallan todos → `PDF_ALL_FAILED` (fatal).
@@ -138,17 +167,11 @@ async def pdf_ingest_node(state: State) -> dict[str, Any]:
     # ── 1. Configurar MinIO Client ───────────────────────────────────────────
     minio_client = _build_minio_client()
 
-    # Verificar existencia del bucket. Un corte de red o un timeout acá es transitorio,
-    # no un bucket inexistente: queda como `MINIO_LIST_FAILED`
-    try:
-        bucket_exists = await asyncio.to_thread(minio_client.bucket_exists, minio_bucket)
-    except Exception as exc:
-        logger.error("[PDFIngest] Error al verificar el bucket en MinIO: %s", exc)
-        return report(build_error(
-            "MINIO_LIST_FAILED", _NODE, f"No se pudo verificar el bucket '{minio_bucket}': {exc}",
-            bucket=minio_bucket, prefix=minio_prefix, detail=str(exc),
-        ))
-    if not bucket_exists:
+    # Los errores de MinIO no se manejan acá (`_annotatable_s3_errors` los relanza): la `RetryPolicy` del nodo reintenta los transitorios
+    # y `classify_pdf_ingest` traduce los conocidos a su code. El resto rompe la ejecución (D13).
+    with _annotatable_s3_errors():
+        exists = _is_valid_bucket_name(minio_bucket) and await asyncio.to_thread(minio_client.bucket_exists, minio_bucket)
+    if not exists:
         message = f"El bucket '{minio_bucket}' no existe en MinIO."
         logger.error("[PDFIngest] %s", message)
         return report(build_error(
@@ -157,16 +180,8 @@ async def pdf_ingest_node(state: State) -> dict[str, Any]:
 
     # ── 2. Listar objetos PDF en el bucket ───────────────────────────────────
     logger.info("[PDFIngest] Listando PDFs en MinIO...")
-
-    try:
+    with _annotatable_s3_errors():
         pdf_paths = await asyncio.to_thread(_list_pdf_paths, minio_client, minio_bucket, minio_prefix)
-    except Exception as exc:
-        logger.error("[PDFIngest] Error al listar objetos en MinIO: %s", exc)
-        return report(build_error(
-            "MINIO_LIST_FAILED", _NODE, f"No se pudo listar el bucket '{minio_bucket}': {exc}",
-            bucket=minio_bucket, prefix=minio_prefix, detail=str(exc),
-        ))
-
     logger.info("[PDFIngest] PDFs encontrados: %d", len(pdf_paths))
 
     if not pdf_paths:

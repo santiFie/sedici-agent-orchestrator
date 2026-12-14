@@ -33,7 +33,6 @@ from core.errors.context import (
     PathContext,
     PdfBatchContext,
     SafContext,
-    SanitizerAlignmentContext,
     SanitizerPreflightContext,
     SanitizerSchemaContext,
 )
@@ -70,11 +69,32 @@ _RETRY_LATER_REVIEW = ReviewSpec(
     options={"retry_later": RETRY, "abort": TERMINATE},
 )
 
+# Revisión de un job que el servidor no pudo completar: el servicio responde, pero falló (H6, D8)
+_JOB_FAILED_REVIEW = ReviewSpec(
+    title="El servicio falló al procesar el pedido",
+    severity="warning",
+    options={"retry_later": RETRY, "abort": TERMINATE},
+)
+
 # El destino de la importación se revalida siempre desde ValidateDspaceTarget (D21)
 _DSPACE_TARGET = resume_at("dspace_target")
 
 
 _CODES: dict[str, ErrorCodeSpec] = {
+    # ------------------------------------------------------------------
+    # Nodos con LLM (todas las fases; H6, D15)
+    # ------------------------------------------------------------------
+    "LLM_UNAVAILABLE": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description=(
+            "Ningún proveedor de LLM respondió: fallaron todos los del fallback o no hay API keys configuradas "
+            "(GROQ_API_KEY, NVIDIA_API_KEY, OPEN_ROUTER_API_KEY)."
+        ),
+    ),
+    "LLM_OUTPUT_INVALID": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="El LLM respondió, pero su salida no respeta el formato pedido y no se puede interpretar.",
+    ),
     # ------------------------------------------------------------------
     # Ingest
     # ------------------------------------------------------------------
@@ -83,9 +103,20 @@ _CODES: dict[str, ErrorCodeSpec] = {
         description="El bucket de MinIO indicado no existe.",
         context_model=MinioContext,
     ),
-    "MINIO_LIST_FAILED": ErrorCodeSpec(
+    "MINIO_AUTH_REJECTED": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="MinIO rechazó las credenciales o los permisos (MINIO_ROOT_USER y MINIO_ROOT_PASSWORD en .env).",
+        context_model=MinioContext,
+    ),
+    "MINIO_SERVICE_UNAVAILABLE": ErrorCodeSpec(
         category=ErrorCategory.TRANSIENT,
-        description="No se pudo listar el contenido del bucket de MinIO.",
+        description="MinIO no responde (50X o sin conexión).",
+        context_model=MinioContext,
+        review=_RETRY_LATER_REVIEW,
+    ),
+    "MINIO_TIMEOUT": ErrorCodeSpec(
+        category=ErrorCategory.TRANSIENT,
+        description="MinIO no respondió dentro del tiempo máximo de espera.",
         context_model=MinioContext,
         review=_RETRY_LATER_REVIEW,
     ),
@@ -123,9 +154,13 @@ _CODES: dict[str, ErrorCodeSpec] = {
     # CrosswalkDedup
     # ------------------------------------------------------------------
     "CROSSWALK_CONFIG_INVALID": ErrorCodeSpec(
-        category=ErrorCategory.FATAL,
-        description="El config de crosswalk generado sigue siendo inválido después de los reintentos con feedback.",
+        category=ErrorCategory.HUMAN_RECOVERABLE,
+        description="El config de crosswalk generado sigue siendo inválido después del reintento con feedback.",
         context_model=CrosswalkConfigContext,
+        review=ReviewSpec(
+            title="No se pudo generar un config de crosswalk válido",
+            options={"retry": resume_at("source_config"), "abort": TERMINATE},
+        ),
     ),
     "CROSSWALK_SERVICE_UNAVAILABLE": ErrorCodeSpec(
         category=ErrorCategory.TRANSIENT,
@@ -139,10 +174,32 @@ _CODES: dict[str, ErrorCodeSpec] = {
         context_model=CrosswalkJobContext,
         review=_RETRY_LATER_REVIEW,
     ),
-    "CROSSWALK_JOB_FAILED": ErrorCodeSpec(
+    "CROSSWALK_AUTH_REJECTED": ErrorCodeSpec(
         category=ErrorCategory.FATAL,
-        description="El servicio de crosswalk rechazó o no pudo completar el job.",
+        description="El servicio de crosswalk rechazó las credenciales o no están configuradas (CROSSWALK_API_* en .env).",
         context_model=CrosswalkJobContext,
+    ),
+    "CROSSWALK_REQUEST_INVALID": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="El servicio de crosswalk rechazó el pedido (400): el CSV, el config o los parámetros no son válidos.",
+        context_model=CrosswalkJobContext,
+    ),
+    "CROSSWALK_PROTOCOL_ERROR": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description=(
+            "La API de crosswalk no es la que espera el cliente: la ruta no existe (404/405) "
+            "o la respuesta no trae el id del job o el token."
+        ),
+        context_model=CrosswalkJobContext,
+    ),
+    "CROSSWALK_JOB_FAILED": ErrorCodeSpec(
+        category=ErrorCategory.HUMAN_RECOVERABLE,
+        description=(
+            "El servidor de crosswalk falló (500), el job terminó FAILED o CANCELLED, "
+            "o sus resultados no están disponibles."
+        ),
+        context_model=CrosswalkJobContext,
+        review=_JOB_FAILED_REVIEW,
     ),
     "SANITIZER_INPUT_UNREADABLE": ErrorCodeSpec(
         category=ErrorCategory.FATAL,
@@ -156,11 +213,6 @@ _CODES: dict[str, ErrorCodeSpec] = {
             "columna obligatoria no tiene ningún dato utilizable en todo el lote: hay que revisar el config de crosswalk."
         ),
         context_model=SanitizerSchemaContext,
-    ),
-    "SANITIZER_SOURCE_MISALIGNED": ErrorCodeSpec(
-        category=ErrorCategory.FATAL,
-        description="El CSV genérico y el CSV fuente no tienen la misma cantidad de filas: no se pueden relacionar.",
-        context_model=SanitizerAlignmentContext,
     ),
     "SANITIZER_PREFLIGHT_FAILED": ErrorCodeSpec(
         category=ErrorCategory.FATAL,
@@ -209,7 +261,15 @@ _CODES: dict[str, ErrorCodeSpec] = {
             "o sus resultados no están disponibles."
         ),
         context_model=DedupContext,
-        review=_RETRY_LATER_REVIEW,
+        review=_JOB_FAILED_REVIEW,
+    ),
+    "DEDUP_PROTOCOL_ERROR": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description=(
+            "La API del deduplicador no es la que espera el cliente: la ruta no existe (404/405) "
+            "o la respuesta no trae el id del job o el token."
+        ),
+        context_model=DedupContext,
     ),
     "DEDUP_OUTPUT_WRITE_FAILED": ErrorCodeSpec(
         category=ErrorCategory.FATAL,
@@ -230,13 +290,9 @@ _CODES: dict[str, ErrorCodeSpec] = {
         context_model=SafContext,
     ),
     "DSPACE_AUTH_REJECTED": ErrorCodeSpec(
-        category=ErrorCategory.HUMAN_RECOVERABLE,
-        description="DSpace rechazó las credenciales o los permisos.",
+        category=ErrorCategory.FATAL,
+        description="DSpace rechazó las credenciales o los permisos (credenciales DSPACE_* en .env).",
         context_model=DspaceTargetContext,
-        review=ReviewSpec(
-            title="DSpace rechazó las credenciales",
-            options={"retry": _DSPACE_TARGET, "abort": TERMINATE},
-        ),
     ),
     "DSPACE_COLLECTION_NOT_FOUND": ErrorCodeSpec(
         category=ErrorCategory.HUMAN_RECOVERABLE,
@@ -257,9 +313,14 @@ _CODES: dict[str, ErrorCodeSpec] = {
         ),
     ),
     "DSPACE_UNAVAILABLE": ErrorCodeSpec(
-        category=ErrorCategory.FATAL,
-        description="DSpace no responde (50X o sin conexión).",
+        category=ErrorCategory.TRANSIENT,
+        description="DSpace no responde (50X, sin conexión o timeout).",
         context_model=DspaceTargetContext,
+        review=ReviewSpec(
+            title="DSpace no responde",
+            severity="warning",
+            options={"retry_later": _DSPACE_TARGET, "abort": TERMINATE},
+        ),
     ),
     "DRY_RUN_FAILED": ErrorCodeSpec(
         category=ErrorCategory.FATAL,

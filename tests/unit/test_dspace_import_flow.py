@@ -240,28 +240,19 @@ async def test_human_abort_never_reaches_import(export_flow, fake_dspace, base_s
 
 
 # ---------------------------------------------------------------------------
-# HITL de credenciales y colección
+# Credenciales y colección
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_invalid_credentials_are_reread_from_env_on_retry(export_flow, fake_dspace, base_state, env_file):
-    """
-    Credenciales rechazadas → pausa en el review. El operador corrige el .env y
-    responde "retry": la validación lee el archivo de nuevo y el flujo sigue al dry-run.
-    """
+async def test_rejected_credentials_are_fatal(export_flow, fake_dspace, base_state, env_file):
+    """D7 de H6: credenciales rechazadas terminan la importación, sin pausar ni llegar al dry-run."""
     _write_env(env_file, "incorrecta")
 
     result = await export_flow(base_state)
-    payload = _interrupt(result)
-    assert (payload["kind"], payload["node"]) == ("error_review", "ErrorReview[ValidateDspaceTarget]")
-    assert _error_code(payload) == "DSPACE_AUTH_REJECTED"
-    assert [o["id"] for o in payload["options"]] == ["retry", "abort"]
 
-    _write_env(env_file, GOOD_PASSWORD)
-    result = await export_flow(Command(resume={"option_id": "retry"}))
-
-    assert _interrupt(result)["kind"] == "approve_import"
-    assert fake_dspace.runs == [True]
+    assert _interrupt(result) is None
+    assert (result["termination"]["kind"], result["termination"]["code"]) == ("fatal", "DSPACE_AUTH_REJECTED")
+    assert fake_dspace.runs == []
 
 
 @pytest.mark.asyncio
@@ -300,54 +291,74 @@ async def test_invalid_review_response_asks_again(export_flow, fake_dspace, base
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [401, 403])
-async def test_dry_run_auth_error_returns_to_target_review(export_flow, fake_dspace, base_state, status):
-    """
-    Un 40X de autenticación en el dry-run abre ErrorReview[DryRunImport]; "retry" no
-    repite el dry-run sino que revalida desde ValidateDspaceTarget (D21).
-    """
+async def test_dry_run_auth_error_is_fatal(export_flow, fake_dspace, base_state, status):
     fake_dspace.dry_run = _http_error(status)
 
     result = await export_flow(base_state)
-    payload = _interrupt(result)
 
-    assert (payload["kind"], payload["node"]) == ("error_review", "ErrorReview[DryRunImport]")
-    assert _error_code(payload) == "DSPACE_AUTH_REJECTED"
-    assert str(status) in payload["summary"]
+    assert _interrupt(result) is None
+    assert result["termination"]["code"] == "DSPACE_AUTH_REJECTED"
+    assert result["termination"]["node"] == "DryRunImport"
 
+
+# ---------------------------------------------------------------------------
+# DSpace caído: reintentos automáticos y revisión
+# ---------------------------------------------------------------------------
+
+@pytest.fixture
+def fast_retry(monkeypatch):
+    """Reintentos sin espera. Se pide antes que `export_flow`, que compila el grafo."""
+    policy = profiles_module.RETRY_POLICIES[profiles_module.NodeKind.EXTERNAL]._replace(initial_interval=0.001, jitter=False)
+    monkeypatch.setattr(profiles_module, "RETRY_POLICIES", {
+        **profiles_module.RETRY_POLICIES, profiles_module.NodeKind.EXTERNAL: policy,
+    })
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("fetch_error", "dry_run", "node", "option_ids"),
+    [
+        (_http_error(503), _COMPLETED, "ValidateDspaceTarget", ["retry_later", "abort"]),
+        (requests.ConnectionError("connection refused"), _COMPLETED, "ValidateDspaceTarget", ["retry_later", "abort"]),
+        (None, _http_error(500), "DryRunImport", ["retry_later", "abort"]),
+    ],
+    ids=["validation_503", "validation_connection_error", "dry_run_500"],
+)
+async def test_dspace_unavailable_goes_to_review_and_revalidates(
+    fast_retry, export_flow, fake_dspace, base_state, fetch_error, dry_run, node, option_ids,
+):
+    """D12 de H6: DSpace caído pausa en la revisión del nodo; "retry_later" revalida el destino y sigue."""
+    fake_dspace.fetch_error = fetch_error
+    fake_dspace.dry_run = dry_run
+
+    payload = _interrupt(await export_flow(base_state))
+
+    assert payload["node"] == f"ErrorReview[{node}]"
+    assert _error_code(payload) == "DSPACE_UNAVAILABLE"
+    assert [o["id"] for o in payload["options"]] == option_ids
+
+    fake_dspace.fetch_error = None
     fake_dspace.dry_run = _COMPLETED
     fetched_before = len(fake_dspace.fetched)
-    result = await export_flow(Command(resume={"option_id": "retry"}))
+    result = await export_flow(Command(resume={"option_id": "retry_later"}))
 
     assert len(fake_dspace.fetched) == fetched_before + 1  # pasó otra vez por ValidateDspaceTarget
     assert _interrupt(result)["kind"] == "approve_import"
-    assert "DryRunImport" not in result.get("node_errors", {})
+    assert False not in fake_dspace.runs
+
+
+@pytest.mark.asyncio
+async def test_approval_shows_the_columns_that_are_not_imported(export_flow, fake_dspace, base_state):
+    """D20 de H6: lo que no se mapeó no detiene el flujo, pero el operador lo ve antes de aprobar."""
+    payload = _interrupt(await export_flow({**base_state, "sedici_omitted_columns": ["notas", "interno"]}))
+
+    (block,) = [b for b in payload["evidence"] if "NO se importan" in b["title"]]
+    assert "notas, interno" in block["text"]
 
 
 # ---------------------------------------------------------------------------
 # Fatales directos (sin HITL)
 # ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("fetch_error", "dry_run"),
-    [
-        (_http_error(503), _COMPLETED),
-        (requests.ConnectionError("connection refused"), _COMPLETED),
-        (None, _http_error(500)),
-    ],
-    ids=["validation_503", "validation_connection_error", "dry_run_500"],
-)
-async def test_dspace_unavailable_is_fatal_without_hitl(export_flow, fake_dspace, base_state, fetch_error, dry_run):
-    """Decisión D6: un 50X o la falta de conexión terminan en fatal DSPACE_UNAVAILABLE, sin pausar."""
-    fake_dspace.fetch_error = fetch_error
-    fake_dspace.dry_run = dry_run
-
-    result = await export_flow(base_state)
-
-    assert _interrupt(result) is None
-    assert result["termination"]["code"] == "DSPACE_UNAVAILABLE"
-    assert False not in fake_dspace.runs
-
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["FAILED", "UNKNOWN"], ids=["process_failed", "poll_timeout"])

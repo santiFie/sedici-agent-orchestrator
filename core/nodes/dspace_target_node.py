@@ -7,8 +7,9 @@ error queda abierto en `node_errors` y el router lo lleva a su `ErrorReview`:
 
   ValidateDspaceTarget ──ok──────────────────────→ DryRunImport
         │  ▲
-        │  └── retry / change_collection ─────┐
-        └── DSPACE_AUTH_REJECTED / COLLECTION_* → ErrorReview[ValidateDspaceTarget] ── abort → human_abort
+        │  └── retry_later / change_collection ───┐
+        ├── DSPACE_UNAVAILABLE / COLLECTION_* → ErrorReview[ValidateDspaceTarget] ── abort → human_abort
+        └── DSPACE_AUTH_REJECTED → fatal (D7 de H6)
 
 DryRunImport tiene su propio `ErrorReview[DryRunImport]`; las dos revisiones
 vuelven siempre a ValidateDspaceTarget (punto de reanudación "dspace_target", D21).
@@ -45,7 +46,8 @@ logger = logging.getLogger(__name__)
 
 _VALIDATE_NODE = "ValidateDspaceTarget"
 
-# Code del catálogo para cada resultado de `classify_dspace_error` que el operador puede resolver
+# Code del catálogo para cada resultado de `classify_dspace_error` que reporta el nodo. "unavailable"
+# no está: esa excepción escapa, la reintenta la `RetryPolicy` y la clasifica `dspace_classifier`
 _TARGET_CODES: dict[str, str] = {
     "auth": "DSPACE_AUTH_REJECTED",
     "not_found": "DSPACE_COLLECTION_NOT_FOUND",
@@ -62,18 +64,13 @@ def is_valid_collection_uuid(value: str) -> bool:
 
 
 def target_error(kind: str, node: str, message: str, collection: str, exc: Optional[BaseException] = None) -> dict[str, Any]:
-    """Error del destino que el operador puede resolver (`human_recoverable`, D5): queda abierto en `node_errors`."""
+    """
+    Error del destino. La categoría sale del catálogo: las credenciales son fatales y una
+    colección inválida queda abierta en `node_errors` para que el operador la cambie.
+    """
     return report(build_error(
         _TARGET_CODES[kind], node, message,
         collection=collection, http_status=_http_status(exc) if exc else None, detail=str(exc) if exc else None,
-    ))
-
-
-def dspace_unavailable(node: str, exc: BaseException, collection: str) -> dict[str, Any]:
-    """Error fatal por DSpace no disponible (decisión D6): termina la fase con el error como `cause`."""
-    return report(build_error(
-        "DSPACE_UNAVAILABLE", node, f"DSpace no está disponible: {exc}",
-        collection=collection, http_status=_http_status(exc), detail=str(exc),
     ))
 
 
@@ -99,9 +96,11 @@ async def validate_dspace_target(state: dict) -> dict[str, Any]:
 
     Salida:
       - Validación correcta → borra su error (`clear_error`).
-      - Credenciales o colección inválidas → `DSPACE_AUTH_REJECTED`, `DSPACE_COLLECTION_NOT_FOUND`
-        o `DSPACE_COLLECTION_INVALID` abierto (va a su `ErrorReview`).
-      - DSpace no disponible (50X, sin conexión) → `DSPACE_UNAVAILABLE` (fatal).
+      - Colección inexistente o inválida → `DSPACE_COLLECTION_NOT_FOUND` o
+        `DSPACE_COLLECTION_INVALID` abierto (va a su `ErrorReview`).
+      - Credenciales rechazadas → `DSPACE_AUTH_REJECTED` (fatal, D7 de H6).
+      - DSpace no disponible (50X, sin conexión) → la excepción escapa: la `RetryPolicy` reintenta
+        lo transitorio y, si se agota, queda `DSPACE_UNAVAILABLE` abierto (D12 de H6).
 
     El cliente de DSpace es síncrono: se corre con `asyncio.to_thread` para no
     bloquear el event loop. El `TimeoutPolicy` del perfil corta la espera; si
@@ -117,13 +116,10 @@ async def validate_dspace_target(state: dict) -> dict[str, Any]:
         await asyncio.to_thread(_check_target, collection)
     except (PermissionError, requests.RequestException) as exc:
         kind = classify_dspace_error(exc)
-        if kind == "unavailable":
-            logger.error("[ValidateDspaceTarget] DSpace no disponible: %s", exc)
-            return dspace_unavailable(_VALIDATE_NODE, exc, collection)
-        if kind is None:
+        if kind is None or kind == "unavailable":
             raise
         message = {
-            "auth": f"DSpace rechazó las credenciales: {exc}",
+            "auth": f"Problema de credenciales en DSpace: {exc}",
             "not_found": f"La colección '{collection}' no existe en DSpace.",
             "rejected": f"DSpace rechazó la colección '{collection}': {exc}",
         }[kind]
@@ -155,4 +151,4 @@ CHANGE_COLLECTION = FunctionOption(
     HitlOption(id="change_collection", label="Usar otra colección", fields=ChangeCollectionFields),
     _change_collection,
 )
-"""Opción `change_collection` de los `ErrorReview` de ValidateDspaceTarget y DryRunImport."""
+"""Opción `change_collection` de `ErrorReview[ValidateDspaceTarget]`."""

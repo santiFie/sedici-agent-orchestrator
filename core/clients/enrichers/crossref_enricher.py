@@ -17,7 +17,7 @@ import logging
 from typing import Any, Optional
 
 import httpx
-from core.clients.enrichers.base_enricher import BaseEnricher, BaseEnricherError, retry_transient
+from core.clients.enrichers.base_enricher import BaseEnricher, BaseEnricherError, EnricherServiceError, retry_transient
 from core.utils.config import config
 
 logger = logging.getLogger(__name__)
@@ -73,6 +73,9 @@ class CrossrefEnricher(BaseEnricher):
         Returns:
             Diccionario con los metadatos enriquecidos, o vacío si no se
             encontró el DOI.
+
+        Raises:
+            EnricherServiceError: si no se pudo consultar a Crossref.
         """
         if not doi or not str(doi).strip():
             return {}
@@ -81,9 +84,9 @@ class CrossrefEnricher(BaseEnricher):
 
         try:
             data = await self._get(f"/works/{doi_clean}")
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, ValueError) as exc:  # ValueError: la respuesta no es JSON
             logger.warning("[CrossrefEnricher] Error al consultar DOI '%s': %s", doi_clean, exc)
-            return {}
+            raise EnricherServiceError(self.provider_name, exc) from exc
 
         if not data or data.get("status") != "ok":
             return {}

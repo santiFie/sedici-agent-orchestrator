@@ -53,6 +53,13 @@ class JwtRestClientError(Exception):
     `timed_out` marca el timeout de negocio: el servicio responde, pero el job
     no terminó dentro de `poll_timeout`. No es un error de datos ni de red, y
     los clasificadores lo llevan a su code `*_JOB_TIMEOUT` (H5).
+
+    Dos flags más para causas que no tienen `http_status` (H6, D6), así los
+    clasificadores no leen el texto del mensaje:
+      - `missing_credentials`: faltan las credenciales en la configuración; no se
+        llegó a llamar al servicio.
+      - `invalid_response`: el servicio respondió 2XX, pero sin un campo que el
+        cliente necesita (`access` del login, `id` del job).
     """
 
     def __init__(
@@ -63,12 +70,16 @@ class JwtRestClientError(Exception):
         job_id: Optional[int] = None,
         detail: Optional[str] = None,
         timed_out: bool = False,
+        missing_credentials: bool = False,
+        invalid_response: bool = False,
     ) -> None:
         super().__init__(message)
         self.http_status = http_status
         self.job_id = job_id
         self.detail = detail
         self.timed_out = timed_out
+        self.missing_credentials = missing_credentials
+        self.invalid_response = invalid_response
 
 
 class JwtRestClient(ABC):
@@ -154,7 +165,8 @@ class JwtRestClient(ABC):
         if not username or not password:
             raise self.error_class(
                 "Credenciales no configuradas. Definí CROSSWALK_API_USERNAME y "
-                "CROSSWALK_API_PASSWORD en el archivo .env o en la configuración."
+                "CROSSWALK_API_PASSWORD en el archivo .env o en la configuración.",
+                missing_credentials=True,
             )
 
         url = self._url(self.login_endpoint)
@@ -171,7 +183,9 @@ class JwtRestClient(ABC):
         access_token = response.json().get("access")
         if not access_token:
             raise self.error_class(
-                f"La respuesta de login no contiene 'access': {response.json()}"
+                "La respuesta de login no contiene 'access'.",
+                invalid_response=True,
+                detail=response.text,
             )
 
         self._session.headers.update({"Authorization": f"Bearer {access_token}"})

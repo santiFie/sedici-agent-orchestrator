@@ -66,10 +66,14 @@ class TestCatalog:
         "code", sorted(c for c, s in ERROR_CODES.items() if s.category is ErrorCategory.TRANSIENT)
     )
     def test_transient_codes_offer_retry_later(self, code: str):
-        """D30: un transitorio agotado pasa al humano con "reintentar más tarde"."""
+        """
+        D30: un transitorio agotado pasa al humano con "reintentar más tarde". DSpace revalida
+        primero el destino (D21).
+        """
         review = ERROR_CODES[code].review
         assert review is not None
-        assert review.options["retry_later"] == RETRY
+        expected = resume_at("dspace_target") if code == "DSPACE_UNAVAILABLE" else RETRY
+        assert review.options["retry_later"] == expected
 
     @pytest.mark.parametrize(
         "code", sorted(c for c, s in ERROR_CODES.items() if s.review is not None)
@@ -87,16 +91,26 @@ class TestCatalog:
 
     def test_dspace_target_options_resume_at_validation(self):
         """D21: corregir el destino revalida desde ValidateDspaceTarget, falle quien falle."""
-        for code in ("DSPACE_AUTH_REJECTED", "DSPACE_COLLECTION_NOT_FOUND", "DSPACE_COLLECTION_INVALID"):
+        for code in ("DSPACE_UNAVAILABLE", "DSPACE_COLLECTION_NOT_FOUND", "DSPACE_COLLECTION_INVALID"):
             options = ERROR_CODES[code].review.options
             assert all(
                 intent == resume_at("dspace_target")
                 for option_id, intent in options.items() if option_id != "abort"
             )
 
-    def test_auth_error_does_not_offer_change_collection(self):
-        """D14: cada code ofrece solo las opciones que tienen sentido para él."""
-        assert "change_collection" not in ERROR_CODES["DSPACE_AUTH_REJECTED"].review.options
+    @pytest.mark.parametrize("code", sorted(c for c in ERROR_CODES if c.endswith("_AUTH_REJECTED")))
+    def test_rejected_credentials_are_fatal(self, code: str):
+        """D7 de H6: el operador no puede corregir credenciales desde una revisión, en ningún servicio."""
+        assert ERROR_CODES[code].category is ErrorCategory.FATAL
+
+    @pytest.mark.parametrize("code", ["LLM_UNAVAILABLE", "LLM_OUTPUT_INVALID"])
+    def test_llm_failures_are_fatal(self, code: str):
+        """D15 de H6: el fallback entre proveedores ya reintentó."""
+        assert ERROR_CODES[code].category is ErrorCategory.FATAL
+
+    def test_invalid_crosswalk_config_restarts_from_generate(self):
+        options = ERROR_CODES["CROSSWALK_CONFIG_INVALID"].review.options
+        assert options["retry"] == resume_at("source_config")
 
 
 class TestIntent:
@@ -222,7 +236,7 @@ class TestEscalation:
 class TestReport:
 
     def test_open_error_goes_to_node_errors(self):
-        err = build_error("DSPACE_AUTH_REJECTED", "ValidateDspaceTarget", "401", collection="c", http_status=401)
+        err = build_error("DSPACE_COLLECTION_NOT_FOUND", "ValidateDspaceTarget", "404", collection="c", http_status=404)
         assert report(err) == {"node_errors": {"ValidateDspaceTarget": err}}
 
     def test_fatal_error_goes_to_termination_with_cause(self):
@@ -249,7 +263,7 @@ class TestReport:
 
     def test_merge_node_errors(self):
         a = build_error("DEDUP_DATA_REJECTED", "Deduplicate", "a")
-        b = build_error("DSPACE_AUTH_REJECTED", "DryRunImport", "b", collection="c")
+        b = build_error("DSPACE_COLLECTION_NOT_FOUND", "DryRunImport", "b", collection="c")
         merged = merge_node_errors({"Deduplicate": a}, {"DryRunImport": b})
         assert merged == {"Deduplicate": a, "DryRunImport": b}
         assert merge_node_errors(merged, {"Deduplicate": None}) == {"DryRunImport": b}
@@ -264,7 +278,7 @@ class _ReducerState(TypedDict, total=False):
 
 def test_error_contract_survives_checkpointer():
     """El contrato se guarda en el checkpoint y vuelve como ErrorContract, con el reducer aplicado."""
-    err = build_error("DSPACE_AUTH_REJECTED", "ValidateDspaceTarget", "401", collection="c", http_status=401)
+    err = build_error("DSPACE_COLLECTION_NOT_FOUND", "ValidateDspaceTarget", "404", collection="c", http_status=404)
     other = build_error("DEDUP_DATA_REJECTED", "Deduplicate", "x")
 
     builder = StateGraph(_ReducerState)

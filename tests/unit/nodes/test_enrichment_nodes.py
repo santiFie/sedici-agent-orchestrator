@@ -4,12 +4,17 @@ Tests unitarios para los nodos de Enriquecimiento (core/nodes/enrichment_nodes.p
 
 import os
 import pandas as pd
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
-from core.nodes.enrichment_nodes import enrich_metadata_node, route_enrichment
+from core.nodes.enrichment_nodes import (
+    EnrichmentChain,
+    EnrichmentStrategy,
+    enrich_metadata_node,
+    route_enrichment,
+)
 from core.clients.enrichers.crossref_enricher import CrossrefEnricherError
-from core.clients.enrichers.base_enricher import BaseEnricher
+from core.clients.enrichers.base_enricher import BaseEnricher, EnricherServiceError
 
 
 class TestRouteEnrichment:
@@ -140,7 +145,11 @@ class TestEnrichMetadataNode:
              patch("core.nodes.enrichment_nodes._check_provider_health") as mock_health:
 
             mock_health.return_value = {"crossref": True, "openalex": True, "doi_negotiation": True, "openlibrary": True}
-            mock_factory.side_effect = lambda name: mock_crossref if name == "crossref" else MagicMock(spec=BaseEnricher)
+            # Los demás proveedores no encuentran el ítem: la fila queda sin enriquecer por el error de Crossref
+            not_found = MagicMock(spec=BaseEnricher)
+            for method in ("enrich_by_doi", "enrich_by_title", "enrich_by_issn", "enrich_by_isbn"):
+                getattr(not_found, method).return_value = {}
+            mock_factory.side_effect = lambda name: mock_crossref if name == "crossref" else not_found
 
             res = await enrich_metadata_node(state)
 
@@ -156,6 +165,33 @@ class TestEnrichMetadataNode:
         res = await enrich_metadata_node(state)
         assert res["termination"]["code"] == "GENERIC_CSV_MISSING"
         assert res["termination"]["phase"] == "CrosswalkDedup"
+
+
+class TestEnrichmentChainFallback:
+    """Un proveedor caído no corta la cadena (D21 de H6)."""
+
+    @staticmethod
+    def _chain(crossref: AsyncMock, openalex: AsyncMock) -> EnrichmentChain:
+        strategies = [
+            EnrichmentStrategy("crossref", ["doi"], "enrich_by_doi", "enriched_crossref"),
+            EnrichmentStrategy("openalex", ["title"], "enrich_by_title", "enriched_openalex"),
+        ]
+        providers = {"crossref": MagicMock(enrich_by_doi=crossref), "openalex": MagicMock(enrich_by_title=openalex)}
+        return EnrichmentChain(strategies, providers, {})
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("found", "expected"), [
+        ({"title": "T"}, ({"title": "T"}, "enriched_openalex")),  # el siguiente proveedor la resuelve: no es un error
+        ({}, ({}, "errors")),                                     # nadie la resolvió y uno falló
+    ])
+    async def test_next_strategy_runs_after_a_service_error(self, found, expected):
+        chain = self._chain(AsyncMock(side_effect=EnricherServiceError("Crossref", "503")), AsyncMock(return_value=found))
+        assert await chain.enrich(pd.Series({"doi": "10.1/x", "title": "T"})) == expected
+
+    @pytest.mark.asyncio
+    async def test_not_found_is_skipped_not_an_error(self):
+        chain = self._chain(AsyncMock(return_value={}), AsyncMock(return_value={}))
+        assert await chain.enrich(pd.Series({"doi": "10.1/x", "title": "T"})) == ({}, "skipped")
 
 
 class TestEnrichMetadataConcurrency:

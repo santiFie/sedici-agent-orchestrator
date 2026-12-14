@@ -24,6 +24,7 @@ import pytest
 
 from core.nodes.dedup_input_rules import validate_file
 from core.nodes.sanitizer_node import (
+    SourceMisalignedError,
     assign_row_keys,
     clean_date_value,
     infer_missing_date,
@@ -249,7 +250,7 @@ def test_invalid_rows_go_to_quarantine(tmp_path: Path, bad, reason):
 
 
 @pytest.mark.parametrize("cell", [
-    "Perez Juan",           # separador de línea Unicode
+    "Perez\u2028Juan",           # separador de línea Unicode
     "Perez\x0cJuan",              # salto de página (texto extraído de PDF)
     "x" * 140_000,                # celda más larga que el límite de `csv`
 ])
@@ -342,11 +343,11 @@ def test_pending_rows_from_curation_are_kept(tmp_path: Path):
     assert list(pending["curation_reason"]) == ["sin_datos", ""]
 
 
-def test_misaligned_source_is_an_error(tmp_path: Path):
+def test_misaligned_source_breaks_the_run(tmp_path: Path):
+    """D17 de H6: es un bug de un nodo anterior, no un error que el operador pueda corregir (nivel 3)."""
     generic = [_row(id="1"), _row(id="2")]
-    error = _error(_run(_setup(tmp_path, generic, source=[_row(id="1")])))
-    assert error["code"] == "SANITIZER_SOURCE_MISALIGNED"
-    assert (error["generic_rows"], error["source_rows"]) == (2, 1)
+    with pytest.raises(SourceMisalignedError, match="2.*1|1.*2"):
+        _run(_setup(tmp_path, generic, source=[_row(id="1")]))
 
 
 def test_unreadable_source_is_an_error(tmp_path: Path):
@@ -405,7 +406,7 @@ def test_running_twice_from_the_same_state_gives_the_same_result(tmp_path: Path)
     """
     Qué verifica: repetir el nodo con el mismo estado produce los mismos archivos y no duplica la cuarentena.
     Por qué importa: LangGraph repite el nodo si el proceso muere antes del checkpoint (H7). Antes se recortaba
-    `generic_source.csv` en el lugar y la segunda corrida fallaba con `SANITIZER_SOURCE_MISALIGNED`.
+    `generic_source.csv` en el lugar y la segunda corrida fallaba por la cantidad de filas.
     """
     generic = [_row(id="1", date="2021-May"), _row(id="2", title=""), _row(id="", date="s/f"), _row(id="4")]
     state = _setup(tmp_path, generic, pending=[{"id": "previa", "title": "De la curación"}])

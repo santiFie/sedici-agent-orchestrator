@@ -6,8 +6,9 @@ Por eso todo lo que se puede reintentar va antes que ella:
 
   ValidateDspaceTarget → DryRunImport ──ok──→ ApproveImport ──aprueba──→ ImportToDspace
                               │   │                 └── rechaza → human_abort
-                              │   └── 401/403 → ErrorReview[DryRunImport] → ValidateDspaceTarget
-                              └── 50X → fatal DSPACE_UNAVAILABLE · FAILED/timeout → fatal DRY_RUN_FAILED
+                              │   └── 50X/sin conexión (agotados los reintentos)
+                              │         → ErrorReview[DryRunImport] → ValidateDspaceTarget
+                              └── 401/403 → fatal DSPACE_AUTH_REJECTED · FAILED/timeout → fatal DRY_RUN_FAILED
 
 Ningún nodo falla en silencio: cada resultado distinto de "completado" deja un
 `ErrorContract`, abierto en `node_errors` (para su `ErrorReview`) o como causa
@@ -52,10 +53,10 @@ from core.errors.intent import CONTINUE, TERMINATE, Intent
 from core.errors.profiles import get_profile, resolve_intent
 from core.errors.report import build_error, clear_error, report
 from core.errors.review import FunctionOption, HumanReview, OptionHandler
-from core.nodes.dspace_target_node import dspace_unavailable, target_error
+from core.nodes.dspace_target_node import target_error
 from core.nodes.termination_node import build_termination
 from core.state import ImportApproval
-from core.utils.hitl import CodeBlock, HitlOption, HitlRequest, KeyValueBlock
+from core.utils.hitl import CodeBlock, HitlOption, HitlRequest, KeyValueBlock, TextBlock
 
 logger = logging.getLogger(__name__)
 
@@ -106,8 +107,10 @@ async def dry_run_import(state: dict) -> dict[str, Any]:
 
     Salida:
       - Proceso COMPLETED → borra su error y guarda el `ImportApproval` que verá ApproveImport.
-      - 401/403 → `DSPACE_AUTH_REJECTED` abierto (va a `ErrorReview[DryRunImport]`).
-      - 50X o sin conexión → fatal `DSPACE_UNAVAILABLE` (decisión D6).
+      - 401/403 → fatal `DSPACE_AUTH_REJECTED` (D7 de H6).
+      - 50X o sin conexión → la excepción escapa: la `RetryPolicy` reintenta lo transitorio (el
+        dry-run no cambia nada en DSpace) y, si se agota, queda `DSPACE_UNAVAILABLE` abierto
+        (va a `ErrorReview[DryRunImport]`, D12 de H6).
       - Proceso FAILED, timeout u otro rechazo → fatal `DRY_RUN_FAILED`.
     """
     cfg = await asyncio.to_thread(_build_import_config, state, validate_only=True)
@@ -120,10 +123,7 @@ async def dry_run_import(state: dict) -> dict[str, Any]:
             message = f"DSpace rechazó el dry-run por autenticación o permisos: {exc}"
             logger.warning("[DryRunImport] %s", message)
             return target_error("auth", _DRY_RUN_NODE, message, cfg.collection, exc)
-        if kind == "unavailable":
-            logger.error("[DryRunImport] DSpace no disponible: %s", exc)
-            return dspace_unavailable(_DRY_RUN_NODE, exc, cfg.collection)
-        if kind is None:
+        if kind is None or kind == "unavailable":
             raise
         return _fatal(
             "DRY_RUN_FAILED", _DRY_RUN_NODE, f"DSpace rechazó el dry-run: {exc}",
@@ -144,6 +144,7 @@ async def dry_run_import(state: dict) -> dict[str, Any]:
         item_count=await asyncio.to_thread(_count_saf_items, cfg.saf_dir),
         saf_path=cfg.saf_dir,
         log_summary=sanitize_detail(run.detail or ""),
+        omitted_columns=state.get("sedici_omitted_columns") or [],
     )
     return {**clear_error(_DRY_RUN_NODE), "import_approval": approval}
 
@@ -210,6 +211,14 @@ class ApproveImportReview(HumanReview[ImportApproval]):
                 },
             ),
         ]
+        if subject.omitted_columns:
+            evidence.append(TextBlock(
+                title="Columnas de la fuente que NO se importan",
+                text=(
+                    "No se encontró un metadato de SEDICI para estas columnas, así que sus datos no van a "
+                    f"estar en los ítems: {', '.join(subject.omitted_columns)}."
+                ),
+            ))
         if subject.log_summary:
             evidence.append(CodeBlock(title="Log del dry-run", code=subject.log_summary))
         return HitlRequest(

@@ -130,7 +130,8 @@ async def test_node_timeout_policy_on_hung_crosswalk(hung_server, monkeypatch):
     profile = profiles_module.get_profile("MapSourceToGeneric")
     monkeypatch.setitem(
         profiles_module._PROFILES, "MapSourceToGeneric",
-        dataclasses.replace(profile, timeout=TimeoutPolicy(run_timeout=0.5)),
+        # Sin revisión: el error queda abierto en el estado y el grafo de prueba no necesita el nodo ErrorReview
+        dataclasses.replace(profile, timeout=TimeoutPolicy(run_timeout=0.5), review=False),
     )
     graph = StateGraph(State)
     add_node(graph, "MapSourceToGeneric", map_source_to_generic)
@@ -172,8 +173,8 @@ async def test_dspace_client_times_out_on_hung_server(hung_server, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_validate_dspace_target_on_hung_dspace_is_unavailable(hung_server, monkeypatch):
-    """`ValidateDspaceTarget` con DSpace colgado devuelve `DSPACE_UNAVAILABLE` (fatal) y libera el hilo."""
+async def test_validate_dspace_target_on_hung_dspace_raises(hung_server, monkeypatch):
+    """`ValidateDspaceTarget` con DSpace colgado libera el hilo y deja escapar el timeout, para su RetryPolicy (H6)."""
     monkeypatch.setattr(dspace_client_module, "DEFAULT_TIMEOUT", (0.5, 0.5))
     monkeypatch.setattr(
         "core.nodes.dspace_target_node.read_dspace_credentials",
@@ -181,9 +182,9 @@ async def test_validate_dspace_target_on_hung_dspace_is_unavailable(hung_server,
     )
 
     started = time.monotonic()
-    result = await validate_dspace_target({"dspace_collection": VALID_COLLECTION})
+    with pytest.raises(requests.exceptions.Timeout):
+        await validate_dspace_target({"dspace_collection": VALID_COLLECTION})
 
-    assert result["termination"]["code"] == "DSPACE_UNAVAILABLE"
     assert time.monotonic() - started < 3
 
 
@@ -191,7 +192,7 @@ async def test_validate_dspace_target_on_hung_dspace_is_unavailable(hung_server,
 async def test_export_subgraph_node_timeout_on_hung_dspace(hung_server, monkeypatch):
     """
     El `TimeoutPolicy` de `ValidateDspaceTarget` en el `ExportSubgraph` real: vence antes que el
-    request del cliente (que sigue en su hilo) y el resultado es `DSPACE_UNAVAILABLE`.
+    request del cliente (que sigue en su hilo) y pausa en la revisión con `DSPACE_UNAVAILABLE`.
     """
     profile = profiles_module.get_profile("ValidateDspaceTarget")
     monkeypatch.setitem(
@@ -218,8 +219,9 @@ async def test_export_subgraph_node_timeout_on_hung_dspace(hung_server, monkeypa
         {"configurable": {"thread_id": "h5-hung-dspace"}},
     )
 
-    assert result["termination"]["code"] == "DSPACE_UNAVAILABLE"
-    assert result["termination"]["node"] == "ValidateDspaceTarget"
+    payload = result["__interrupt__"][0].value
+    assert payload["node"] == "ErrorReview[ValidateDspaceTarget]"
+    assert payload["evidence"][0]["items"]["Code"] == "DSPACE_UNAVAILABLE"
     assert time.monotonic() - started < 1.8  # cortó el deadline del nodo, no el timeout del request
 
 
@@ -290,7 +292,8 @@ async def test_enricher_waits_for_retry_after_then_succeeds():
 
 @pytest.mark.asyncio
 async def test_enricher_does_not_retry_permanent_errors():
-    """Un 401 no se repite: un solo pedido y la fila queda sin enriquecer."""
+    """Un 401 no se repite: un solo pedido y se informa como error del servicio."""
+    from core.clients.enrichers.base_enricher import EnricherServiceError
     from core.clients.enrichers.crossref_enricher import CrossrefEnricher
 
     server = _ScriptedServer([(401, {}, {})])
@@ -298,13 +301,13 @@ async def test_enricher_does_not_retry_permanent_errors():
     enricher.base_url = server.url
     try:
         started = time.monotonic()
-        result = await enricher.enrich_by_doi("10.1000/x", schema="generic")
+        with pytest.raises(EnricherServiceError):
+            await enricher.enrich_by_doi("10.1000/x", schema="generic")
         elapsed = time.monotonic() - started
     finally:
         await enricher.aclose()
         server.close()
 
-    assert result == {}
     assert server.requests == 1
     assert elapsed < 1.0
 

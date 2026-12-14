@@ -7,8 +7,11 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 import pandas as pd
 import pytest
+from minio.error import S3Error
+from urllib3.exceptions import ProtocolError
 
 from core.nodes.ingest_nodes import pdf_ingest_node, route_input_source
+from core.subgraphs.ingest import build_ingest_subgraph
 
 
 class TestRouteInputSource:
@@ -140,37 +143,44 @@ class TestPdfIngestNode:
             assert "title" in df.columns
 
     @pytest.mark.asyncio
-    async def test_list_objects_error_reports_open_error(self, tmp_path):
-        """Si list_objects falla, queda abierto `MINIO_LIST_FAILED` en node_errors["PDFIngest"]."""
-        state = {
-            "workspace_dir": str(tmp_path),
-            "minio_bucket": "importacion",
-        }
-
-        with patch("core.nodes.ingest_nodes.Minio") as mock_minio_cls:
-            mock_minio = MagicMock()
-            mock_minio.bucket_exists.return_value = True
-            mock_minio.list_objects.side_effect = RuntimeError("MinIO connection reset")
-            mock_minio_cls.return_value = mock_minio
-
-            result = await pdf_ingest_node(state)
-
-        err = result["node_errors"]["PDFIngest"]
-        assert err.code == "MINIO_LIST_FAILED"
-        assert "MinIO connection reset" in err.context["detail"]
-
-    @pytest.mark.asyncio
-    async def test_bucket_check_failure_is_a_transient_list_error(self, tmp_path):
-        """Un corte o timeout de MinIO al verificar el bucket no hace caer el run ni dice "bucket inexistente"."""
+    @pytest.mark.parametrize("method", ["bucket_exists", "list_objects"])
+    async def test_minio_failure_leaves_the_node(self, tmp_path, method):
+        """D13 de H6: el nodo no captura los errores de MinIO, para que corran su RetryPolicy y su clasificador."""
         state = {"workspace_dir": str(tmp_path), "minio_bucket": "importacion"}
 
         with patch("core.nodes.ingest_nodes.Minio") as mock_minio_cls:
-            mock_minio_cls.return_value.bucket_exists.side_effect = RuntimeError("Max retries exceeded")
-            result = await pdf_ingest_node(state)
+            mock_minio_cls.return_value.bucket_exists.return_value = True
+            getattr(mock_minio_cls.return_value, method).side_effect = ProtocolError("Connection reset")
+            with pytest.raises(ProtocolError):
+                await pdf_ingest_node(state)
 
-        err = result["node_errors"]["PDFIngest"]
-        assert err.code == "MINIO_LIST_FAILED"
-        assert "Max retries exceeded" in err.context["detail"]
+    @pytest.mark.asyncio
+    async def test_invalid_bucket_name_is_a_missing_bucket(self, tmp_path):
+        """El SDK lanza ValueError con un nombre inválido: se informa como bucket inexistente, sin consultar a MinIO."""
+        with patch("core.nodes.ingest_nodes.Minio") as mock_minio_cls:
+            result = await pdf_ingest_node({"workspace_dir": str(tmp_path), "minio_bucket": "Nombre Inválido"})
+
+        assert result["termination"]["code"] == "MINIO_BUCKET_NOT_FOUND"
+        mock_minio_cls.return_value.bucket_exists.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("s3_code", "code"), [
+        ("InvalidBucketName", "MINIO_BUCKET_NOT_FOUND"), ("AccessDenied", "MINIO_AUTH_REJECTED"),
+    ])
+    @pytest.mark.parametrize("method", ["bucket_exists", "list_objects"])
+    async def test_s3_errors_are_classified_in_the_real_graph(self, tmp_path, method, s3_code, code):
+        """
+        El SDK congela `S3Error` y LangGraph no podía anotarlo: el `error_handler` recibía un
+        `AttributeError` y la ejecución se rompía. Solo se ve con el nodo dentro de un grafo.
+        """
+        error = S3Error(response=None, code=s3_code, message="m", resource="/JAIO", request_id="1", host_id="h")
+        with patch("core.nodes.ingest_nodes.Minio") as mock_minio_cls:
+            getattr(mock_minio_cls.return_value, method).side_effect = error
+            graph = await build_ingest_subgraph()
+            state = await graph.ainvoke({
+                "workspace_dir": str(tmp_path), "input_source_type": "pdf_minio", "minio_bucket": "JAIO", "minio_prefix": "",
+            })
+        assert state["termination"]["code"] == code
 
     def test_minio_client_uses_bounded_timeouts_and_configured_endpoint(self):
         """H5/H9: el endpoint sale de `config` y el cliente no hereda los 300 s del SDK."""
