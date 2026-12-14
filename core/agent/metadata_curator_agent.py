@@ -44,7 +44,7 @@ def _construir_modelo_curador() -> FallbackLLM:
     """
     return FallbackLLM(
         groq_model=config.METADATA_CURATOR_MODEL,
-        nvidia_model=config.METADATA_CURATOR_MODEL,
+        nvidia_model="nvidia/nemotron-3.5-lightning-30b-a3b",  # gpt-oss-20b fue dado de baja en NVIDIA (410)
         openrouter_model=config.METADATA_CURATOR_MODEL,
     ).resolve()
 
