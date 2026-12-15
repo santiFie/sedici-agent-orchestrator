@@ -33,7 +33,6 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 from core.errors.artifacts import ArtifactReadError
 from core.utils.config import config
-from core.utils.get_local_model import FallbackLLM
 from core.utils.llm_content import message_text
 from core.utils.prompt_loader import load_agent_prompt
 from core.clients.crosswalk_client import CrosswalkClient
@@ -356,7 +355,7 @@ async def detect_separator(
         return {"type": "unknown", "value": ""}
 
     if not llm:
-        print("[detect_separator] Sin LLM proporcionado, tomando la primera opción válida.")
+        logger.info("[detect_separator] Sin LLM proporcionado, tomando la primera opción válida.")
         for kind, separator in candidates:
             if separators.evaluate_separator(values, kind, separator, field_name).ok:
                 return {"type": kind, "value": separator}
@@ -374,22 +373,22 @@ async def detect_separator(
     )
     from langchain_core.messages import SystemMessage
     response = message_text((await llm.ainvoke([SystemMessage(content=prompt)])).content).strip()
-    print(f"[detect_separator] LLM response:\n{response}")
+    logger.debug(f"[detect_separator] LLM response:\n{response}")
 
     match = re.search(r"<answer>\s*(NINGUNA|\d+)\s*</answer>", response, re.IGNORECASE)
     answer = match.group(1).upper() if match else None
     if answer is None or not answer.isdigit() or not 1 <= int(answer) <= len(candidates):
         # La Fase 2b sigue buscando; si tampoco lo encuentra, decide el operador
-        print(f"[detect_separator] El LLM no eligió una opción válida (respuesta: {answer}).")
+        logger.warning(f"[detect_separator] El LLM no eligió una opción válida (respuesta: {answer}).")
         return {"type": "unknown", "value": ""}
 
     kind, separator = candidates[int(answer) - 1]
     evaluation = separators.evaluate_separator(values, kind, separator, field_name)
     if not evaluation.ok:
         diagnosis = separators.format_diagnosis(evaluation, kind, separator)
-        print(f"[detect_separator] La opción {answer} no pasa la heurística:\n{diagnosis}")
+        logger.warning(f"[detect_separator] La opción {answer} no pasa la heurística:\n{diagnosis}")
         return {"type": "unknown", "value": "", "diagnosis": diagnosis}
-    print(f"[detect_separator] LLM eligió OPCION {answer}: {separator!r}")
+    logger.info(f"[detect_separator] LLM eligió OPCION {answer}: {separator!r}")
     return {"type": kind, "value": separator}
 
 
@@ -531,107 +530,6 @@ async def _validate_config_deterministic(
         "separator_ok": separator_ok,
         "message": "\n".join(parts),
     }
-
-
-# ---------------------------------------------------------------------------
-# [Legado] Validación del separador multivalor con un LLM secundario
-# ---------------------------------------------------------------------------
-
-async def _validate_separator_with_llm(csv_path: str, config_path: str) -> str:
-    """
-    Valida la configuración del separador multivalor del crosswalk generado
-    comparándola contra valores reales de las columnas author/subject del CSV
-    fuente mediante un LLM especializado.
-
-    Soporta tanto separadores literales (`original_separator`) como expresiones
-    regulares (`separator_regex`, compatible con re.sub()).
-
-    Args:
-        csv_path: Path al CSV fuente.
-        config_path: Path al JSON de crosswalk config generado.
-
-    Returns:
-        Análisis textual indicando si el separador es válido o proponiendo corrección.
-    """
-    try:
-        with open(config_path, "r", encoding="utf-8") as f:
-            cfg = json.load(f)
-
-        if not isinstance(cfg, list) or len(cfg) < 2:
-            return "Error: The configuration JSON does not match the expected structure [mappings, settings]."
-
-        mappings, settings = cfg[0], cfg[1]
-        original_separator = settings.get("original_separator", "")
-        separator_regex = settings.get("separator_regex", None)
-
-        # Descripción legible del separador configurado
-        if separator_regex:
-            separator_config_description = (
-                f"Configured separator type: REGEX (re.sub pattern)\n"
-                f"Pattern: \"{separator_regex}\"\n"
-                f"Fallback literal separator: \"{original_separator}\""
-            )
-        else:
-            separator_config_description = (
-                f"Configured separator type: LITERAL\n"
-                f"Value: \"{original_separator}\""
-            )
-
-        # Identificar columnas mapeadas a 'author' o 'subject'
-        target_fields = {"author", "subject"}
-        multi_value_cols: list[str] = []
-        for mapping in mappings:
-            left = mapping.get("left", "")
-            replace = mapping.get("replace", "")
-            if replace in target_fields and left:
-                multi_value_cols.extend([c.strip() for c in left.split("+")])
-
-        if not multi_value_cols:
-            return "No multi-value fields ('author' or 'subject') found in the mappings to validate."
-
-        # Leer filas de muestra del CSV fuente
-        head_rows = _read_csv_head(csv_path, n=5)
-        if not head_rows:
-            return "Error: Could not read sample rows from the source CSV file."
-
-        # Recolectar valores de muestra para las columnas mapeadas
-        samples_by_col: list[str] = []
-        for col in set(multi_value_cols):
-            matched_col = col if col in head_rows[0] else None
-            if not matched_col:
-                for actual_col in head_rows[0].keys():
-                    if actual_col.lower() == col.lower():
-                        matched_col = actual_col
-                        break
-            if matched_col:
-                vals = []
-                for row in head_rows:
-                    val = row.get(matched_col, "").strip()
-                    if val:
-                        truncated = val[:80] + "..." if len(val) > 80 else val
-                        vals.append(truncated)
-                if vals:
-                    samples_by_col.append(f"- Column '{matched_col}': {vals}")
-
-        if not samples_by_col:
-            return "No sample data found in the source CSV for mapped multi-value columns."
-
-        # Invocar el LLM validador
-        samples_text = "\n".join(samples_by_col)
-        prompt = load_agent_prompt(
-            "separator_validator",
-            separator_config_description=separator_config_description,
-            samples_text=samples_text,
-        )
-        validator_llm = FallbackLLM(
-            groq_model=getattr(config, "SEARCHER_MODEL", "openai/gpt-oss-120b"),
-            openrouter_model=getattr(config, "SEARCHER_MODEL", "openai/gpt-oss-120b"),
-        ).resolve()
-        response = await validator_llm.ainvoke(prompt)
-        return message_text(response.content)
-
-    except Exception as exc:
-        return f"Error running separator validation: {repr(exc)}"
 
 
 # ---------------------------------------------------------------------------

@@ -88,7 +88,7 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
         # El usuario proveyó explícitamente una ruta de configuración existente.
         reconciled_csv_path = state.get("reconciled_csv_path")
         if not reconciled_csv_path or not os.path.isfile(reconciled_csv_path):
-            print(
+            logger.warning(
                 f"[GenerateSediciTargetConfig] No hay reconciled_csv_path accesible para validar. "
                 f"Utilizando config existente provista: '{existing_target_config}'"
             )
@@ -110,14 +110,14 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
         )
 
         if compat_result.get("is_valid"):
-            print(f"[GenerateSediciTargetConfig] Configuración del usuario 100% compatible: '{existing_target_config}'")
+            logger.info(f"[GenerateSediciTargetConfig] Configuración del usuario 100% compatible: '{existing_target_config}'")
             return {
                 "sedici_target_crosswalk_config": existing_target_config,
                 "sedici_omitted_columns": find_omitted_columns(reconciled_columns, compat_result["valid_mappings"]),
             }
 
         # Incompatibilidad detectada: resiliencia con LLM
-        print(
+        logger.warning(
             f"[GenerateSediciTargetConfig] Incompatibilidad en config del usuario: {compat_result.get('message')}. "
             "Activando agente LLM para autorreparación..."
         )
@@ -177,7 +177,7 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
             for item in compat_result.get(key, [])
         ]
         repaired_mappings = await self.map_with_llm(repair_context, remaining_cols_to_repair)
-        print(f"[GenerateSediciTargetConfig] Guardrail validó {len(repaired_mappings)} mapeos reparados por el LLM")
+        logger.info(f"[GenerateSediciTargetConfig] Guardrail validó {len(repaired_mappings)} mapeos reparados por el LLM")
 
         # Detectar y loguear columnas conflictivas descartadas por omisión
         repaired_lefts = set()
@@ -188,7 +188,7 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
         omitted_columns = [col for col in remaining_cols_to_repair if col not in repaired_lefts]
         if omitted_columns:
             logger.info("[GenerateSediciTargetConfig] Columnas descartadas por omisión del LLM: %s", omitted_columns)
-            print(f"[GenerateSediciTargetConfig] Columnas descartadas por omisión: {omitted_columns}")
+            logger.info(f"[GenerateSediciTargetConfig] Columnas descartadas por omisión: {omitted_columns}")
         self.last_omitted_columns = omitted_columns
 
         # Fusionar mappings válidos originales + reparados
@@ -203,7 +203,7 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
 
         output_path = os.path.join(workspace_dir, f"config_{source_name}_to_sedici.json")
         saved_config = await asyncio.to_thread(self.save_config_file, all_mappings, settings, output_path)
-        print(f"[GenerateSediciTargetConfig] Configuración reparada guardada exitosamente en '{saved_config}'")
+        logger.info(f"[GenerateSediciTargetConfig] Configuración reparada guardada exitosamente en '{saved_config}'")
 
         return {
             "sedici_target_crosswalk_config": saved_config,
@@ -227,7 +227,7 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
             except StopIteration:
                 raise ValueError(f"[GenerateSediciTargetConfig] CSV reconciliado vacío en '{reconciled_csv_path}'")
 
-        print(f"[GenerateSediciTargetConfig] Analizando {len(reconciled_columns)} columnas de '{reconciled_csv_path}'")
+        logger.info(f"[GenerateSediciTargetConfig] Analizando {len(reconciled_columns)} columnas de '{reconciled_csv_path}'")
         catalog = load_sedici_catalog()
         output_path = os.path.join(workspace_dir, f"config_{source_name}_to_sedici.json")
 
@@ -251,15 +251,15 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
             reconciled_columns=reconciled_columns,
             source_crosswalk_cfg=source_cfg,
         )
-        print(
+        logger.info(
             f"[GenerateSediciTargetConfig] Nivel 1 cubrió {len(level1_mappings)} mapeos "
             f"({len(covered_cols)} columnas cubiertas)"
         )
         remnant_cols = identify_remnant_columns(reconciled_columns, covered_cols)
         if remnant_cols:
-            print(f"[GenerateSediciTargetConfig] Nivel 2: columnas remanentes a evaluar: {remnant_cols}")
+            logger.info(f"[GenerateSediciTargetConfig] Nivel 2: columnas remanentes a evaluar: {remnant_cols}")
         else:
-            print("[GenerateSediciTargetConfig] Todas las columnas fueron cubiertas en Nivel 1. Se omite LLM.")
+            logger.info("[GenerateSediciTargetConfig] Todas las columnas fueron cubiertas en Nivel 1. Se omite LLM.")
         return level1_mappings, remnant_cols
 
     def build_prompt(
@@ -293,7 +293,7 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
             reconciled_columns=context["columns"],
             discarded=context.setdefault("discarded_mappings", []),
         )
-        print(f"[GenerateSediciTargetConfig] Nivel 3 guardrail validó {len(level2_mappings)} mapeos del LLM")
+        logger.info(f"[GenerateSediciTargetConfig] Nivel 3 guardrail validó {len(level2_mappings)} mapeos del LLM")
         return level2_mappings
 
     async def resolve_separator_settings(
@@ -308,7 +308,7 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
     def build_result(self, config_path: str, context: dict[str, Any]) -> dict[str, Any]:
         mappings, _ = read_crosswalk_config(config_path)
         omitted = find_omitted_columns(context["columns"], mappings)
-        print(
+        logger.info(
             f"[GenerateSediciTargetConfig] Configuración generada exitosamente en '{config_path}'. "
             f"Columnas sin mapear: {omitted or '(ninguna)'}"
         )

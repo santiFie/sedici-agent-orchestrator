@@ -109,7 +109,8 @@ operador (D19 de H6).
 
 ### ¿Por qué validación determinista?
 
-El validador LLM secundario (`_validate_separator_with_llm`) fallaba porque:
+Hubo un validador LLM secundario (`_validate_separator_with_llm`, con el prompt
+`separator_validator.md`). Se eliminó del código porque:
 1. No entendía la mecánica de `re.sub()` sobre zero-width assertions.
 2. Producía falsos negativos que el agente principal no sabía cómo corregir.
 

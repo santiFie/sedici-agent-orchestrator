@@ -223,10 +223,10 @@ async def _phase2b_react_regex(
         if not response.tool_calls:
             candidate = _clean_final_pattern(message_text(response.content))
             if not candidate or candidate == _NO_PATTERN:
-                print("[Fase 2b] El agente no encontró un patrón.")
+                logger.info("[Fase 2b] El agente no encontró un patrón.")
                 return None
             ok, observation = await asyncio.to_thread(check_pattern, candidate)
-            print(f"[Fase 2b] LLM propuso regex final {candidate!r}: {'aceptado' if ok else 'rechazado'}")
+            logger.info(f"[Fase 2b] LLM propuso regex final {candidate!r}: {'aceptado' if ok else 'rechazado'}")
             if ok:
                 return candidate
             sub_messages.append(HumanMessage(content=f"El patrón final no es válido:\n{observation}"))
@@ -241,9 +241,9 @@ async def _phase2b_react_regex(
             sub_messages.append(ToolMessage(content=str(res), tool_call_id=tc["id"]))
 
     if last_correct:
-        print(f"[Fase 2b] El agente agotó sus iteraciones: se usa el último patrón correcto, {last_correct!r}.")
+        logger.warning(f"[Fase 2b] El agente agotó sus iteraciones: se usa el último patrón correcto, {last_correct!r}.")
         return last_correct
-    print("[Fase 2b] El agente agotó sus iteraciones sin un patrón válido.")
+    logger.warning("[Fase 2b] El agente agotó sus iteraciones sin un patrón válido.")
     return None
 
 
@@ -351,7 +351,7 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
                 context["head_rows"] = await asyncio.to_thread(_read_csv_head, aug_path, n=5)
                 context["columns"] = list(context["head_rows"][0].keys()) if context["head_rows"] else []
                 context["csv_head_text"] = _format_csv_head_for_prompt(context["head_rows"])
-                print(f"[Fase 1] Pre-enriquecimiento exitoso con Crossref. Columnas añadidas: {added_cols}")
+                logger.info(f"[Fase 1] Pre-enriquecimiento exitoso con Crossref. Columnas añadidas: {added_cols}")
                 mapping_tips = [
                     f"left='{col}', replace='{f}'"
                     for col, f in zip(added_cols, fields_list)
@@ -362,7 +362,7 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
                     f"Ahora DEBES incluir en save_column_mappings los mapeos: {'; '.join(mapping_tips)}."
                 )
             except Exception as exc:
-                print(f"[Fase 1] Error en enrich_source_columns_from_doi: {exc}")
+                logger.warning(f"[Fase 1] Error en enrich_source_columns_from_doi: {exc}")
                 return f"Error consultando Crossref: {exc}"
 
         return [enrich_source_columns_from_doi]
@@ -409,7 +409,7 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
                 )
 
         if not validated:
-            print("[Fase 1] Fallback: usando mapeo 1:1")
+            logger.warning("[Fase 1] Fallback: usando mapeo 1:1")
             return _build_fallback_mappings(context["head_rows"])
         return validated
 
@@ -423,7 +423,7 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
         """Si el reintento cambió la columna de autores o de temas, el separador se vuelve a resolver (Fase 2)."""
         retried = await super().retry_draft(draft, val_result, context)
         if _multi_value_lefts(retried["mappings"]) != _multi_value_lefts(draft["mappings"]):
-            print("[Fase 4] Cambió la columna de autores o de temas: se recalcula el separador")
+            logger.info("[Fase 4] Cambió la columna de autores o de temas: se recalcula el separador")
             context["separator_review"] = None
             retried["settings"] = await self.resolve_separator_settings(retried["mappings"], context)
             retried["regex_to_save"] = None
@@ -457,18 +457,18 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
         columns = await asyncio.to_thread(multi_value_columns, context["csv_path"], mappings)
         target = _column_to_separate(columns)
         if target is None:
-            print("[Fase 2] Ninguna celda de author/subject parece tener más de un valor: no hace falta separador")
+            logger.info("[Fase 2] Ninguna celda de author/subject parece tener más de un valor: no hace falta separador")
             return build_separator_settings({"type": "literal", "value": separators.NO_SEPARATOR}, file_delimiter)
 
         field_name, left, values = target
-        print(f"[Fase 2a] Analizando {len(values)} valores de '{left}' ({field_name})")
+        logger.info(f"[Fase 2a] Analizando {len(values)} valores de '{left}' ({field_name})")
         llm = FallbackLLM(groq_model=config.CROSSWALK_MODEL, openrouter_model=config.CROSSWALK_MODEL).resolve()
         separator_info = await detect_separator(values, llm, field_name)
-        print(f"[Fase 2a] Resultado: type={separator_info['type']!r}, value={separator_info['value']!r}")
+        logger.info(f"[Fase 2a] Resultado: type={separator_info['type']!r}, value={separator_info['value']!r}")
 
         # Fase 2b: ReAct focalizado si ningún candidato sirve
         if separator_info["type"] == "unknown":
-            print("[Fase 2b] Lanzando agente ReAct para inferencia de regex")
+            logger.info("[Fase 2b] Lanzando agente ReAct para inferencia de regex")
             detected_regex = await _phase2b_react_regex(
                 llm=llm,
                 csv_path=context["csv_path"],
@@ -481,9 +481,9 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
                 "type": "literal", "value": separators.NO_SEPARATOR,
             }
             if detected_regex and await asyncio.to_thread(is_known_regex, detected_regex):
-                print(f"[Fase 2b] Regex aprobado (ya conocido): {detected_regex!r}")
+                logger.info(f"[Fase 2b] Regex aprobado (ya conocido): {detected_regex!r}")
             else:
-                print("[HITL] El separador queda pendiente de validación humana.")
+                logger.info("[HITL] El separador queda pendiente de validación humana.")
                 context["separator_review"] = _build_separator_review(
                     detected_regex, left, values,
                     reason="" if detected_regex else "El agente no encontró un separador que divida bien los valores.",
@@ -504,10 +504,10 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
     async def post_validate(self, config_path: str, context: dict[str, Any]) -> Optional[dict[str, Any]]:
         """Fase 4: Validación funcional determinista (sin LLM) con CrosswalkClient."""
         csv_path = context["csv_path"]
-        print("[generate_source_crosswalk_config] Fase 4: validación determinista")
+        logger.info("[generate_source_crosswalk_config] Fase 4: validación determinista")
         # Si falla el servicio de crosswalk la excepción se propaga: el LLM no puede arreglarlo (D18)
         validation = await _validate_config_deterministic(csv_path, config_path)
-        print(f"[Fase 4] {validation['message']}")
+        logger.info(f"[Fase 4] {validation['message']}")
 
         if not validation["ok"]:
             if validation.get("missing"):
@@ -516,7 +516,7 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
                     f"{', '.join(validation['missing'])}.\n"
                     f"Mensaje detallado del sistema:\n{validation['message']}"
                 )
-                print("[Fase 4] Validación determinista solicitando reintento con feedback")
+                logger.info("[Fase 4] Validación determinista solicitando reintento con feedback")
                 return {"ok": False, "retry_feedback": feedback, "missing": list(validation["missing"])}
             else:
                 # La Fase 2 ya evaluó el separador con la misma heurística: si llega acá es porque lo
@@ -524,7 +524,7 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
                 logger.warning("[Fase 4] %s", validation["message"])
                 return {"ok": False}
 
-        print("[generate_source_crosswalk_config] Fase 4: validación determinista completada exitosamente")
+        logger.info("[generate_source_crosswalk_config] Fase 4: validación determinista completada exitosamente")
         return {"ok": True}
 
     def build_result(self, config_path: str, context: dict[str, Any]) -> dict[str, Any]:
@@ -694,7 +694,7 @@ def _choose_separator(option_id: str):
         separator_info = {"type": "regex", "value": regex} if regex else {
             "type": "literal", "value": values.get("separator") or separators.NO_SEPARATOR,
         }
-        print(f"[Fase 2b] Separador final tras HITL: {separator_info}")
+        logger.info(f"[Fase 2b] Separador final tras HITL: {separator_info}")
         settings = build_separator_settings(separator_info, draft["settings"]["file_delimiter"])
         return {"source_crosswalk_draft": {
             # Solo los regex van a la base global, y recién cuando el config pasa la validación

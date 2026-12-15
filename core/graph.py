@@ -33,6 +33,7 @@ Enriquecimiento opcional (via state["enrichment_enabled"]):
 """
 
 import asyncio
+import logging
 import inspect
 from typing import Any
 
@@ -44,6 +45,8 @@ from core.subgraphs.enrichment import build_enrichment_subgraph
 from core.subgraphs.export import build_export_subgraph
 from core.subgraphs.gates import make_phase_gate
 from core.subgraphs.ingest import build_ingest_subgraph
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Re-exportaciones: mantienen compatibilidad con tests e importaciones existentes
@@ -217,20 +220,18 @@ async def arun_pipeline_until_step(state: dict, stop_after: str) -> dict[str, di
 
             node_err = state.get("node_errors", {}).get(node_name)
             if node_err:
-                print(f"\n❌ [run_pipeline_until_step] El nodo '{node_name}' reportó un error funcional: {node_err}")
+                logger.error("[run_pipeline_until_step] El nodo '%s' reportó un error funcional: %s", node_name, node_err)
                 results[node_name]["__error__"] = node_err
                 break
 
             # Una finalización también corta: el paso a paso no puede resolver el HITL que la atendería (D23)
             stop_reason = state.get("termination")
             if stop_reason:
-                print(f"\n⛔ [run_pipeline_until_step] El nodo '{node_name}' detuvo el pipeline: {stop_reason}")
+                logger.warning("[run_pipeline_until_step] El nodo '%s' detuvo el pipeline: %s", node_name, stop_reason)
                 results[node_name]["__error__"] = str(stop_reason)
                 break
         except Exception as exc:
-            import traceback
-            print(f"\n❌ [run_pipeline_until_step] Error ejecutando nodo '{node_name}': {repr(exc)}")
-            traceback.print_exc()
+            logger.exception("[run_pipeline_until_step] Error ejecutando el nodo '%s': %r", node_name, exc)
             results[node_name] = {"__error__": repr(exc)}
             break
 

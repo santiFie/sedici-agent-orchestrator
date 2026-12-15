@@ -107,7 +107,8 @@ _DEDUP_TIMEOUT = TimeoutPolicy(idle_timeout=1800, refresh_on="heartbeat")
 
 # DSpace (F4, opción A): el cliente es síncrono y corre en un hilo con
 # `asyncio.to_thread`. Al vencer el deadline el nodo termina, pero el hilo sigue
-# hasta que vuelva su request: el cliente todavía no tiene timeout por request (H5).
+# hasta que vuelva su request; cada request tiene su propio timeout
+# (`DEFAULT_TIMEOUT` de `mcps/dspace_mcp/src/dspace_client.py`, H5), así que el hilo no queda colgado.
 _DSPACE_VALIDATE_TIMEOUT = TimeoutPolicy(run_timeout=60)   # login + GET de la colección
 _DSPACE_PROCESS_TIMEOUT = TimeoutPolicy(run_timeout=420)   # zip + lanzamiento + polling (300 s) + archivos
 _DSPACE_TARGET = MappingProxyType({"dspace_target": "ValidateDspaceTarget"})

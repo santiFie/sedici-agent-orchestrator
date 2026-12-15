@@ -169,7 +169,7 @@ class BaseCrosswalkGenerator(ABC):
         val_result = await self.post_validate(config_path, context)
         attempts = draft.get("attempts", 0) + 1
         if _needs_retry(val_result) and draft["remaining_cols"] and attempts < _MAX_VALIDATIONS:
-            print(f"[{self.__class__.__name__}] Reintentando mapeo con feedback de validación...")
+            logger.info(f"[{self.__class__.__name__}] Reintentando mapeo con feedback de validación...")
             draft = {**await self.retry_draft(draft, val_result, context), "attempts": attempts}
             if pending := self.pending_draft(draft, context):
                 return pending
@@ -291,7 +291,7 @@ class BaseCrosswalkGenerator(ABC):
             """
             nonlocal mappings_draft, tool_called
             tool_called = True
-            print(f"[{self.__class__.__name__} - LLM thought]: {thought}")
+            logger.debug(f"[{self.__class__.__name__} - LLM thought]: {thought}")
             mappings_draft = [m.model_dump() for m in mappings]
             return f"OK: {len(mappings)} mapeos guardados."
 
