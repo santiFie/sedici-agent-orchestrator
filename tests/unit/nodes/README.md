@@ -23,12 +23,12 @@ Se prueban de forma exhaustiva los nodos de los 4 subgrafos del pipeline a trav�
 | Archivo de Test | Módulo Evaluado | Responsabilidad del Nodo | Invariantes Clave Verificadas |
 |:---|:---|:---|:---|
 | `test_setup_node.py` | `setup_nodes.py` | Inicialización del espacio de trabajo y directorios temporales | Creación de paths en `workspace_dir`, validación de parámetros iniciales |
-| `test_ingest_nodes.py` | `ingest_nodes.py` | Bifurcación entre entrada directa por CSV o ingesta de PDFs desde MinIO | Enrutamiento condicional según `input_source_type` |
+| `test_ingest_nodes.py` | `ingest_nodes.py` | Bifurcación entre entrada directa por CSV o ingesta de PDFs desde MinIO; fallas por PDF y lote sin PDFs (H9, D7) | Enrutamiento condicional según `input_source_type`; reintento por PDF de lo transitorio, cuarentena con su code (`PDF_EXTRACTION_FAILED`, `PDF_EXTRACTION_TIMEOUT`, `PDF_OBJECT_MISSING`, `PDF_SERVICE_UNAVAILABLE`), credenciales del extractor como fatal, bugs que no van a la cuarentena y cancelación de los PDFs en vuelo; `ErrorReview[PDFIngest]` con `change_location`, `confirm_empty` y `abort` en un grafo con checkpointer |
 | `test_curation_nodes.py` | `curation_nodes.py` | Curación de metadatos extraídos de PDFs con anomalías | Aplicación de correctores programáticos y triaje de anomalías |
 | `test_crosswalk_nodes.py` | `pipeline_nodes.py` | Mapeo conceptual de fuente a esquema genérico | Validación de configs JSON e invocación de `CrosswalkClient` mockeado |
 | `test_dedup_node.py` | `pipeline_nodes.py` | Invocación del servicio de deduplicación de registros | Manejo de IDs duplicados, umbrales de similitud y registro de métricas |
 | `test_reconciliation_node.py` | `pipeline_nodes.py` | Reconciliación de ítems duplicados y merge de campos | Priorización de metadatos locales de SEDICI sobre la fuente externa |
-| `test_enrichment_nodes.py` | `enrichment_nodes.py` | Enriquecimiento con APIs bibliográficas (Crossref, OpenAlex) | Enrutamiento condicional y actualización in-place del CSV genérico |
+| `test_enrichment_nodes.py` | `enrichment_nodes.py` | Enriquecimiento con APIs bibliográficas (Crossref, OpenAlex) | Enrutamiento condicional y actualización in-place del CSV genérico; un error no previsto en una fila corta el nodo y cancela las demás |
 | `test_map_to_sedici_format_node.py` | `export_nodes.py` | Transformación del esquema genérico al esquema SEDICI | Validación de columnas destino y dialectos de salida |
 | `test_correction_node.py` | `export_nodes.py` | Correcciones finales de metadatos institucionales | Normalización de fechas, mapeo de tipologías y licencias Creative Commons |
 | `test_saf_node.py` | `export_nodes.py` | Empaquetado en estructura Simple Archive Format (SAF) | Generación de `dublin_core.xml`, `metadata_sedici.xml` y `contents` |
