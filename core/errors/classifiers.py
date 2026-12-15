@@ -19,6 +19,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional
 
+import httpx
 import urllib3.exceptions
 from langchain_core.exceptions import OutputParserException
 from langgraph.errors import NodeTimeoutError
@@ -28,6 +29,7 @@ from core.clients.base_client import JwtRestClientError
 from core.clients.crosswalk_client import CrosswalkApiError
 from core.clients.deduplicator_client import DeduplicatorApiError
 from core.clients.dspace_import_client import classify_dspace_error
+from core.clients.metadata_extractor_client import MetadataExtractorError
 from core.errors.artifacts import ArtifactReadError
 from core.errors.transient import MINIO_NETWORK_ERRORS, is_transient
 from core.utils.llm_errors import LLM_ERRORS
@@ -213,16 +215,24 @@ def _is_minio_timeout(exc: BaseException) -> bool:
 
 def classify_pdf_ingest(exc: BaseException, state: Mapping[str, Any]) -> Optional[Classification]:
     """
-    `PDFIngest`, cuando falla el acceso al bucket de MinIO (D13):
+    `PDFIngest`, cuando falla el acceso al bucket de MinIO (D13) o las credenciales del extractor:
       - timeout de conexión o de lectura → `MINIO_TIMEOUT`;
       - error de red o `50X` → `MINIO_SERVICE_UNAVAILABLE`;
       - credenciales o permisos → `MINIO_AUTH_REJECTED` (fatal);
-      - el bucket no existe, o MinIO no admite su nombre (p. ej. con mayúsculas) → `MINIO_BUCKET_NOT_FOUND` (fatal).
+      - el bucket no existe, o MinIO no admite su nombre (p. ej. con mayúsculas) → `MINIO_BUCKET_NOT_FOUND` (fatal);
+      - `401`/`403` del extractor de metadatos → `PDF_EXTRACTOR_AUTH_REJECTED` (fatal, D7 de H6).
 
-    Cualquier otro error no se reconoce: rompe la ejecución para que se corrija (nivel 3).
+    Las fallas de un PDF puntual no llegan acá: las clasifica `classify_pdf_item` y van a la
+    cuarentena. Cualquier otro error no se reconoce: rompe la ejecución para que se corrija (nivel 3).
     """
     bucket = state.get("minio_bucket") or ""
     context = {"bucket": bucket, "prefix": state.get("minio_prefix") or "", "detail": str(exc)}
+    if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403):
+        return Classification(
+            "PDF_EXTRACTOR_AUTH_REJECTED",
+            f"El extractor de metadatos rechazó las credenciales (METADATA_EXTRACTOR_API_KEY): {exc}",
+            context,
+        )
     if _is_minio_timeout(exc):
         return Classification("MINIO_TIMEOUT", f"MinIO no respondió a tiempo: {exc}", context)
     if isinstance(exc, MINIO_NETWORK_ERRORS):
@@ -236,6 +246,49 @@ def classify_pdf_ingest(exc: BaseException, state: Mapping[str, Any]) -> Optiona
             return Classification("MINIO_AUTH_REJECTED", f"Problema de credenciales en MinIO: {exc}", context)
         if exc.code in _MINIO_NO_BUCKET_CODES:
             return Classification("MINIO_BUCKET_NOT_FOUND", f"El bucket '{bucket}' no existe en MinIO.", context)
+    return None
+
+
+@dataclass(frozen=True)
+class ItemFailure:
+    """
+    Por qué un PDF puntual fue a la cuarentena de `PDFIngest`.
+
+    No es un `ErrorContract`: el lote sigue, y el code es una etiqueta de la cuarentena
+    (`pdf_quarantine.csv`), no una entrada del catálogo.
+    """
+
+    code: str
+    message: str
+    detail: str
+    http_status: Optional[int] = None
+
+
+def classify_pdf_item(exc: BaseException) -> Optional[ItemFailure]:
+    """
+    Falla de un PDF que no detiene el lote (H9). Se llama después de agotar los reintentos del PDF.
+      - venció el timeout de lectura del extractor → `PDF_EXTRACTION_TIMEOUT` (D-A2: es ese PDF);
+      - el extractor no pudo procesarlo (4xx, 500, sin `data`) → `PDF_EXTRACTION_FAILED`;
+      - el objeto ya no está en MinIO (`NoSuchKey`) → `PDF_OBJECT_MISSING`;
+      - un error transitorio que siguió después de los reintentos → `PDF_SERVICE_UNAVAILABLE`.
+
+    Devuelve None para lo que no es una falla del ítem: credenciales (fatal) y errores no
+    previstos (nivel 3) tienen que escapar del nodo.
+    """
+    detail = str(exc)
+    if isinstance(exc, (httpx.ReadTimeout, httpx.WriteTimeout)):
+        return ItemFailure("PDF_EXTRACTION_TIMEOUT", "El extractor no respondió a tiempo para este PDF.", detail)
+    if isinstance(exc, MetadataExtractorError):
+        return ItemFailure(
+            "PDF_EXTRACTION_FAILED", f"El extractor no pudo procesar el PDF: {exc.message}", detail, exc.http_status,
+        )
+    if isinstance(exc, S3Error) and exc.code == "NoSuchKey":
+        return ItemFailure("PDF_OBJECT_MISSING", "El PDF ya no está en MinIO.", detail)
+    if is_transient(exc):
+        status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
+        return ItemFailure(
+            "PDF_SERVICE_UNAVAILABLE", "MinIO o el extractor no respondieron después de los reintentos.", detail, status,
+        )
     return None
 
 

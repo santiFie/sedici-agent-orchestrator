@@ -139,6 +139,21 @@ _CODES: dict[str, ErrorCodeSpec] = {
         context_model=MinioContext,
         review=_RETRY_LATER_REVIEW,
     ),
+    "PDF_EXTRACTOR_AUTH_REJECTED": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description="El extractor de metadatos rechazó la API key o los permisos (METADATA_EXTRACTOR_API_KEY en .env).",
+        context_model=MinioContext,
+    ),
+    "PDF_NONE_FOUND": ErrorCodeSpec(
+        category=ErrorCategory.HUMAN_RECOVERABLE,
+        description="No hay PDFs en el bucket y prefijo indicados: puede ser un prefijo equivocado (D3).",
+        context_model=MinioContext,
+        review=ReviewSpec(
+            title="No se encontraron PDFs",
+            severity="warning",
+            options={"change_location": RETRY, "confirm_empty": TERMINATE, "abort": TERMINATE},
+        ),
+    ),
     "PDF_ALL_FAILED": ErrorCodeSpec(
         category=ErrorCategory.FATAL,
         description="No se pudo extraer ningún PDF del lote; todos quedaron en cuarentena.",

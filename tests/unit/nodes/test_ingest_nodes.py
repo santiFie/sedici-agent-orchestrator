@@ -6,12 +6,31 @@ import os
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 import pandas as pd
+import httpx
 import pytest
+import pytest_asyncio
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command
 from minio.error import S3Error
+from tenacity import wait_none
 from urllib3.exceptions import ProtocolError
 
+from core.clients.metadata_extractor_client import MetadataExtractorError
 from core.nodes.ingest_nodes import pdf_ingest_node, route_input_source
+from core.state import State
 from core.subgraphs.ingest import build_ingest_subgraph
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_wait(monkeypatch):
+    """El reintento por PDF (D-A1) no espera de verdad en los tests."""
+    monkeypatch.setattr("core.nodes.ingest_nodes._PDF_RETRY_WAIT", wait_none())
+
+
+def _http_error(status: int) -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "http://extractor/upload")
+    return httpx.HTTPStatusError("error", request=request, response=httpx.Response(status, request=request))
 
 
 class TestRouteInputSource:
@@ -29,11 +48,15 @@ class TestPdfIngestNode:
     """Verifica el nodo pdf_ingest_node de forma aislada."""
 
     @pytest.mark.asyncio
-    async def test_missing_bucket_raises_value_error(self, tmp_path):
-        """Si minio_bucket no está en el state, debe lanzar ValueError."""
-        state = {"workspace_dir": str(tmp_path)}
-        with pytest.raises(ValueError, match="'minio_bucket' no está definido"):
-            await pdf_ingest_node(state)
+    async def test_missing_bucket_reports_bucket_not_found(self, tmp_path):
+        """Sin `minio_bucket` no hay dónde buscar: `MINIO_BUCKET_NOT_FOUND` (fatal), sin consultar a MinIO."""
+        with patch("core.nodes.ingest_nodes.Minio") as mock_minio_cls:
+            result = await pdf_ingest_node({"workspace_dir": str(tmp_path)})
+
+        termination = result["termination"]
+        assert (termination["kind"], termination["code"]) == ("fatal", "MINIO_BUCKET_NOT_FOUND")
+        assert "bucket" in termination["message"]
+        mock_minio_cls.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_bucket_not_found_reports_fatal_error(self, tmp_path):
@@ -119,28 +142,18 @@ class TestPdfIngestNode:
             assert df.iloc[0]["doi"] == "10.1000/182"
 
     @pytest.mark.asyncio
-    async def test_empty_bucket_writes_empty_csv(self, tmp_path):
-        """Si no hay archivos PDF en el bucket, genera un CSV vacío sin fallar."""
-        state = {
-            "workspace_dir": str(tmp_path),
-            "minio_bucket": "importacion",
-        }
+    async def test_empty_bucket_asks_the_operator(self, tmp_path):
+        """D3: sin PDFs puede ser un prefijo equivocado → `PDF_NONE_FOUND` para el operador, sin CSV."""
+        state = {"workspace_dir": str(tmp_path), "minio_bucket": "importacion", "minio_prefix": "lote9/"}
 
-        with patch("core.nodes.ingest_nodes.Minio") as mock_minio_cls:
-            mock_minio = MagicMock()
-            mock_minio.bucket_exists.return_value = True
-            mock_minio.list_objects.return_value = []
-            mock_minio_cls.return_value = mock_minio
-
+        with patch("core.nodes.ingest_nodes.Minio", return_value=self._minio_with([])):
             result = await pdf_ingest_node(state)
 
-            expected_csv = os.path.join(str(tmp_path), "source_from_pdfs.csv")
-            assert result["source_csv_path"] == expected_csv
-            assert os.path.isfile(expected_csv)
-
-            df = pd.read_csv(expected_csv)
-            assert len(df) == 0
-            assert "title" in df.columns
+        err = result["node_errors"]["PDFIngest"]
+        assert (err.code, err.category) == ("PDF_NONE_FOUND", "human_recoverable")
+        assert err.context == {"bucket": "importacion", "prefix": "lote9/"}
+        assert "source_csv_path" not in result
+        assert not (tmp_path / "source_from_pdfs.csv").exists()
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("method", ["bucket_exists", "list_objects"])
@@ -212,7 +225,7 @@ class TestPdfIngestNode:
         state = {"workspace_dir": str(tmp_path), "minio_bucket": "importacion"}
         async def extract(_http, filename, _bytes):
             if filename == "b.pdf":
-                raise RuntimeError("PDF corrupto")
+                raise MetadataExtractorError("PDF corrupto", 422)
             return {"title": "Ok"}
 
         with patch("core.nodes.ingest_nodes.Minio", return_value=self._minio_with(["a.pdf", "b.pdf"])), \
@@ -221,8 +234,10 @@ class TestPdfIngestNode:
 
         assert "node_errors" not in result and "termination" not in result
         quarantine = pd.read_csv(result["pdf_quarantine_path"])
-        assert list(quarantine["object"]) == ["b.pdf"]
-        assert "PDF corrupto" in quarantine.iloc[0]["error"]
+        assert list(quarantine.columns) == ["object", "code", "message", "detail", "http_status", "attempts"]
+        row = quarantine.iloc[0]
+        assert (row["object"], row["code"], row["http_status"], row["attempts"]) == ("b.pdf", "PDF_EXTRACTION_FAILED", 422, 1)
+        assert "PDF corrupto" in row["message"]
         assert len(pd.read_csv(result["source_csv_path"])) == 1
 
     @pytest.mark.asyncio
@@ -232,7 +247,7 @@ class TestPdfIngestNode:
         names = [f"f{i}.pdf" for i in range(7)]
 
         with patch("core.nodes.ingest_nodes.Minio", return_value=self._minio_with(names)), \
-             patch("core.nodes.ingest_nodes._extract_metadata", new_callable=AsyncMock, side_effect=RuntimeError("caído")):
+             patch("core.nodes.ingest_nodes._extract_metadata", new_callable=AsyncMock, side_effect=MetadataExtractorError("caído", 500)):
             result = await pdf_ingest_node(state)
 
         termination = result["termination"]
@@ -240,6 +255,8 @@ class TestPdfIngestNode:
         context = termination["cause"].context
         assert (context["total"], context["failed"]) == (7, 7)
         assert len(context["sample"]) == 5
+        assert set(context["sample"][0]) == {"object", "code", "message"}
+        assert context["sample"][0]["code"] == "PDF_EXTRACTION_FAILED"
         assert os.path.isfile(context["quarantine_path"])
 
     @pytest.mark.asyncio
@@ -332,3 +349,226 @@ class TestPdfIngestNode:
             result = await pdf_ingest_node(state)
 
         assert list(pd.read_csv(result["source_csv_path"])["id"]) == names
+
+
+# ---------------------------------------------------------------------------
+# Falla por PDF: reintento de lo transitorio (D-A1) y cuarentena con su code (H9)
+# ---------------------------------------------------------------------------
+
+def _minio_with(objects: list[str]) -> MagicMock:
+    return TestPdfIngestNode._minio_with(objects)
+
+
+class TestPdfItemFailures:
+    """Cada PDF reintenta lo transitorio; lo que sigue fallando va a la cuarentena y el lote sigue."""
+
+    @staticmethod
+    async def _run(tmp_path, extract, names=("a.pdf", "b.pdf")):
+        state = {"workspace_dir": str(tmp_path), "minio_bucket": "importacion"}
+        with patch("core.nodes.ingest_nodes.Minio", return_value=_minio_with(list(names))), \
+             patch("core.nodes.ingest_nodes._extract_metadata", side_effect=extract):
+            return await pdf_ingest_node(state)
+
+    @pytest.mark.asyncio
+    async def test_transient_failure_is_retried_and_recovers(self, tmp_path):
+        """Un 503 en el primer intento de `b.pdf` se absorbe: el PDF se extrae en el segundo."""
+        calls: dict[str, int] = {}
+
+        async def extract(_http, filename, _bytes):
+            calls[filename] = calls.get(filename, 0) + 1
+            if filename == "b.pdf" and calls[filename] == 1:
+                raise _http_error(503)
+            return {"title": filename}
+
+        result = await self._run(tmp_path, extract)
+
+        assert calls == {"a.pdf": 1, "b.pdf": 2}
+        assert result["pdf_quarantine_path"] is None
+        assert len(pd.read_csv(result["source_csv_path"])) == 2
+
+    @pytest.mark.asyncio
+    async def test_persistent_transient_failure_goes_to_quarantine(self, tmp_path):
+        """Un 503 que no cede agota los 3 intentos y el PDF queda como `PDF_SERVICE_UNAVAILABLE`."""
+        calls: dict[str, int] = {}
+
+        async def extract(_http, filename, _bytes):
+            calls[filename] = calls.get(filename, 0) + 1
+            if filename == "b.pdf":
+                raise _http_error(503)
+            return {"title": filename}
+
+        result = await self._run(tmp_path, extract)
+
+        assert calls["b.pdf"] == 3
+        row = pd.read_csv(result["pdf_quarantine_path"]).iloc[0]
+        assert (row["object"], row["code"], row["http_status"], row["attempts"]) == (
+            "b.pdf", "PDF_SERVICE_UNAVAILABLE", 503, 3,
+        )
+        assert "termination" not in result and "node_errors" not in result
+
+    @pytest.mark.asyncio
+    async def test_extractor_read_timeout_is_an_item_failure_without_retry(self, tmp_path):
+        """D-A2: vencer los 120 s es un problema de ese PDF; reintentarlo triplicaría la espera."""
+        calls: dict[str, int] = {}
+
+        async def extract(_http, filename, _bytes):
+            calls[filename] = calls.get(filename, 0) + 1
+            if filename == "b.pdf":
+                raise httpx.ReadTimeout("timed out")
+            return {"title": filename}
+
+        result = await self._run(tmp_path, extract)
+
+        assert calls["b.pdf"] == 1
+        row = pd.read_csv(result["pdf_quarantine_path"]).iloc[0]
+        assert (row["code"], row["attempts"]) == ("PDF_EXTRACTION_TIMEOUT", 1)
+
+    @pytest.mark.asyncio
+    async def test_object_removed_from_minio_goes_to_quarantine(self, tmp_path):
+        """El PDF se borró entre el listado y la descarga: `PDF_OBJECT_MISSING`."""
+        minio = _minio_with(["a.pdf", "b.pdf"])
+        missing = S3Error(response=None, code="NoSuchKey", message="m", resource="/b.pdf", request_id="1", host_id="h")
+        ok = MagicMock(read=MagicMock(return_value=b"%PDF"))
+        minio.get_object.side_effect = lambda _bucket, name: (_ for _ in ()).throw(missing) if name == "b.pdf" else ok
+
+        with patch("core.nodes.ingest_nodes.Minio", return_value=minio), \
+             patch("core.nodes.ingest_nodes._extract_metadata", new_callable=AsyncMock, return_value={"title": "Ok"}):
+            result = await pdf_ingest_node({"workspace_dir": str(tmp_path), "minio_bucket": "importacion"})
+
+        row = pd.read_csv(result["pdf_quarantine_path"]).iloc[0]
+        assert (row["object"], row["code"]) == ("b.pdf", "PDF_OBJECT_MISSING")
+
+    @pytest.mark.asyncio
+    async def test_extractor_credentials_rejected_escape_the_node(self, tmp_path):
+        """Ítem 8: un 401 no es un problema del PDF; escapa sin reintentos y sin cuarentena."""
+        calls = 0
+
+        async def extract(_http, filename, _bytes):
+            nonlocal calls
+            calls += 1
+            raise _http_error(401)
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await self._run(tmp_path, extract, names=("a.pdf",))
+        assert calls == 1
+        assert not (tmp_path / "pdf_quarantine.csv").exists()
+
+    @pytest.mark.asyncio
+    async def test_extractor_credentials_rejected_are_fatal_in_the_graph(self, tmp_path):
+        """En el grafo real, el `error_handler` lo traduce a `PDF_EXTRACTOR_AUTH_REJECTED` (fatal)."""
+        async def extract(_http, filename, _bytes):
+            raise _http_error(403)
+
+        with patch("core.nodes.ingest_nodes.Minio", return_value=_minio_with(["a.pdf"])), \
+             patch("core.nodes.ingest_nodes._extract_metadata", side_effect=extract):
+            graph = await build_ingest_subgraph()
+            state = await graph.ainvoke({
+                "workspace_dir": str(tmp_path), "input_source_type": "pdf_minio", "minio_bucket": "importacion",
+            })
+
+        assert (state["termination"]["kind"], state["termination"]["code"]) == ("fatal", "PDF_EXTRACTOR_AUTH_REJECTED")
+
+    @pytest.mark.asyncio
+    async def test_unexpected_error_is_not_quarantined(self, tmp_path):
+        """Un bug al mapear la respuesta no es una falla del PDF: se propaga (nivel 3)."""
+        async def extract(_http, filename, _bytes):
+            return {"title": filename}
+
+        with patch("core.nodes.ingest_nodes._map_metadata", side_effect=KeyError("title")), \
+             pytest.raises(KeyError):
+            await self._run(tmp_path, extract, names=("a.pdf",))
+        assert not (tmp_path / "pdf_quarantine.csv").exists()
+
+    @pytest.mark.asyncio
+    async def test_escaping_error_cancels_pdfs_in_flight(self, tmp_path):
+        """Si un PDF escapa, los que siguen en curso se cancelan en vez de seguir llamando al extractor."""
+        finished: list[str] = []
+
+        async def extract(_http, filename, _bytes):
+            if filename == "a.pdf":
+                raise _http_error(401)
+            await asyncio.sleep(0.5)
+            finished.append(filename)
+            return {"title": filename}
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await self._run(tmp_path, extract)
+        await asyncio.sleep(0.6)
+        assert finished == []
+
+
+# ---------------------------------------------------------------------------
+# ErrorReview[PDFIngest] con PDF_NONE_FOUND (D3), en un grafo con checkpointer
+# ---------------------------------------------------------------------------
+
+@pytest_asyncio.fixture
+async def empty_location_flow(tmp_path):
+    """
+    Subgrafo de ingesta real dentro de un padre con `InMemorySaver`. MinIO solo tiene PDFs en
+    `lote1/`; la curación y la validación son stubs (no hay LLM).
+    """
+    minio = _minio_with([])
+    minio.list_objects.side_effect = lambda _bucket, prefix, recursive: (
+        [MagicMock(object_name="lote1/a.pdf")] if prefix == "lote1/" else []
+    )
+
+    async def passthrough(_state):
+        return {}
+
+    with patch("core.nodes.ingest_nodes.Minio", return_value=minio), \
+         patch("core.nodes.ingest_nodes._extract_metadata", new_callable=AsyncMock, return_value={"title": "Ok"}), \
+         patch("core.subgraphs.ingest.curate_metadata_node", passthrough), \
+         patch("core.subgraphs.ingest.validate_input_csvs_node", passthrough):
+        parent = StateGraph(State)
+        parent.add_node("Ingest", await build_ingest_subgraph())
+        parent.add_edge(START, "Ingest")
+        parent.add_edge("Ingest", END)
+        graph = parent.compile(checkpointer=InMemorySaver())
+        config = {"configurable": {"thread_id": "pdf-none-found"}}
+
+        async def run(value):
+            return await graph.ainvoke(value, config)
+
+        first = await run({
+            "workspace_dir": str(tmp_path), "input_source_type": "pdf_minio",
+            "minio_bucket": "importacion", "minio_prefix": "lote9/",
+        })
+        run.first = first
+        yield run
+
+
+@pytest.mark.asyncio
+async def test_no_pdfs_asks_the_operator(empty_location_flow):
+    payload = empty_location_flow.first["__interrupt__"][0].value
+    assert payload["kind"] == "error_review"
+    assert {"change_location", "confirm_empty", "abort"} <= {o["id"] for o in payload["options"]}
+    change = next(o for o in payload["options"] if o["id"] == "change_location")
+    assert "minio_prefix" in change["fields_schema"]["properties"]
+
+
+@pytest.mark.asyncio
+async def test_change_location_retries_with_the_new_prefix(empty_location_flow):
+    result = await empty_location_flow(Command(resume={"option_id": "change_location", "values": {"minio_prefix": "lote1/"}}))
+
+
+    assert "__interrupt__" not in result
+    assert result["minio_prefix"] == "lote1/" and result["minio_bucket"] == "importacion"
+    assert "PDFIngest" not in (result.get("node_errors") or {})
+    assert result.get("termination") is None
+    assert list(pd.read_csv(result["source_csv_path"])["id"]) == ["lote1/a.pdf"]
+
+
+@pytest.mark.asyncio
+async def test_confirm_empty_ends_as_an_empty_batch(empty_location_flow):
+    result = await empty_location_flow(Command(resume={"option_id": "confirm_empty"}))
+
+    termination = result["termination"]
+    assert (termination["kind"], termination["code"], termination["phase"]) == ("empty_batch", "EMPTY_BATCH", "Ingest")
+    assert "PDFIngest" not in (result.get("node_errors") or {})
+
+
+@pytest.mark.asyncio
+async def test_abort_ends_as_a_human_abort(empty_location_flow):
+    result = await empty_location_flow(Command(resume={"option_id": "abort"}))
+
+    assert (result["termination"]["kind"], result["termination"]["code"]) == ("human_abort", "OPERATOR_ABORTED")

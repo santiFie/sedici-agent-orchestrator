@@ -61,3 +61,16 @@ def is_transient(exc: BaseException) -> bool:
     if isinstance(exc, ServerError):
         return exc.status_code in TRANSIENT_HTTP_STATUSES
     return False
+
+
+def is_pdf_transient(exc: BaseException) -> bool:
+    """
+    `retry_on` del reintento por PDF de `PDFIngest` (D-A1).
+
+    Igual que `is_transient`, salvo el timeout de lectura o de escritura del extractor (D-A2): el
+    extractor procesa un PDF por vez, y si uno agota los 120 s el problema suele ser ese PDF.
+    Reintentarlo trabaría el lote; va a la cuarentena como `PDF_EXTRACTION_TIMEOUT`.
+    """
+    if isinstance(exc, (httpx.ReadTimeout, httpx.WriteTimeout)):
+        return False
+    return is_transient(exc)

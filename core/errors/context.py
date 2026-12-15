@@ -74,12 +74,15 @@ class MinioContext(ErrorContext):
 
 
 class PdfFailureSample(BaseModel):
+    """Un PDF de la cuarentena: el objeto, el code de su falla y el mensaje (H9)."""
+
     model_config = ConfigDict(extra="forbid")
 
     object: str
-    error: str
+    code: str
+    message: str
 
-    @field_validator("error")
+    @field_validator("message")
     @classmethod
     def _sanitize(cls, value: str) -> str:
         return sanitize_detail(value)
