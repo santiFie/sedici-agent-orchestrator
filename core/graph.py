@@ -253,8 +253,22 @@ async def create_graph(persistence_saver):
     pre-deduplicación, y Exportación final a DSpace. Entre fases, un gate
     corta hacia FinalizePipeline si la fase anterior no terminó bien.
 
+    Es el punto de entrada para correr el pipeline fuera de LangGraph Server (H10, D-F):
+
+      - Desarrollo (LangGraph Studio, `langgraph dev`): `langgraph.json` carga `graph`, que
+        `load_graph()` compila sin checkpointer; el servidor inyecta su propia persistencia.
+      - Producción (worker de la plataforma, sin servidor de LangGraph): el worker llama a
+        `create_graph(checkpointer)` con un `AsyncPostgresSaver` e invoca y reanuda cada lote
+        con el mismo `thread_id` (`Command(resume=...)` para responder un HITL).
+
+    Sin checkpointer, el grafo se pausa en el primer `interrupt()` (cualquier HITL:
+    `ErrorReview`, `ApproveImport`, `SeparatorRegexReview`) pero no se puede reanudar:
+    `Command(resume=...)` lanza `RuntimeError`, porque el estado pausado no se guardó en
+    ningún lado. Los subgrafos se compilan sin checkpointer propio y heredan el del grafo padre.
+
     Args:
-        persistence_saver: Checkpointer de LangGraph para persistencia de estado.
+        persistence_saver: Checkpointer de LangGraph para persistencia de estado
+            (None solo cuando lo inyecta LangGraph Server).
 
     Returns:
         Grafo compilado listo para ser invocado o expuesto en LangGraph Studio.
@@ -313,11 +327,15 @@ def _get_graph(persistence_saver=None):
 
 
 def load_graph():
-    """Punto de entrada público para cargar el grafo principal."""
+    """
+    Grafo principal sin checkpointer, para LangGraph Server/Studio, que inyecta la persistencia.
+
+    Fuera del servidor no sirve para correr un lote con HITL: usar `create_graph(checkpointer)`.
+    """
     try:
         return _get_graph(None)
     except Exception as exc:
-        raise RuntimeError("No se pudo crear el grafo del pipeline.", exc)
+        raise RuntimeError(f"No se pudo crear el grafo del pipeline: {exc}") from exc
 
 
 graph = load_graph()
