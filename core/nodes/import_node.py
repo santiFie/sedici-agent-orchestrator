@@ -29,6 +29,7 @@ clasificador del perfil reporta `DRY_RUN_FAILED` o `IMPORT_OUTCOME_UNKNOWN`.
 from __future__ import annotations
 
 import asyncio
+import csv
 import hashlib
 import json
 import logging
@@ -55,7 +56,7 @@ from core.errors.report import build_error, clear_error, report
 from core.errors.review import FunctionOption, HumanReview, OptionHandler
 from core.nodes.dspace_target_node import target_error
 from core.nodes.termination_node import build_termination
-from core.state import ImportApproval
+from core.state import BatchSummary, ImportApproval
 from core.utils.hitl import CodeBlock, HitlOption, HitlRequest, KeyValueBlock, TextBlock
 
 logger = logging.getLogger(__name__)
@@ -145,6 +146,7 @@ async def dry_run_import(state: dict) -> dict[str, Any]:
         saf_path=cfg.saf_dir,
         log_summary=sanitize_detail(run.detail or ""),
         omitted_columns=state.get("sedici_omitted_columns") or [],
+        batch_summary=await asyncio.to_thread(build_batch_summary, state),
     )
     return {**clear_error(_DRY_RUN_NODE), "import_approval": approval}
 
@@ -152,6 +154,64 @@ async def dry_run_import(state: dict) -> dict[str, Any]:
 def _count_saf_items(saf_dir: str) -> int:
     """Cantidad de ítems del paquete SAF (un subdirectorio por ítem)."""
     return sum(1 for entry in os.scandir(saf_dir) if entry.is_dir())
+
+
+def _count_csv_rows(path: Optional[str]) -> Optional[int]:
+    """
+    Filas de datos de un CSV (sin el header), o None si la etapa que lo escribe no corrió.
+
+    Usa el módulo `csv` para contar bien los campos con saltos de línea. El CSV de origen
+    puede venir de afuera en otra codificación: para contar filas alcanza con reemplazar
+    los bytes inválidos.
+    """
+    if not path or not os.path.isfile(path):
+        return None
+    with open(path, newline="", encoding="utf-8", errors="replace") as fh:
+        return max(sum(1 for _ in csv.reader(fh)) - 1, 0)
+
+
+def build_batch_summary(state: Mapping[str, Any]) -> BatchSummary:
+    """
+    Recorrido del lote para que el operador lo vea antes de la importación (ítem 16 del plan de cierre).
+
+    Lee los artefactos que dejaron las fases anteriores en el workspace; síncrono, se corre en un hilo.
+    """
+    from_pdfs = state.get("input_source_type") == "pdf_minio"
+    sent = _count_csv_rows(state.get("dedup_source_csv_path"))
+    reconciled = _count_csv_rows(state.get("reconciled_csv_path"))
+    return BatchSummary(
+        source_rows=_count_csv_rows(state.get("source_csv_path")),
+        pdf_quarantined=(_count_csv_rows(state.get("pdf_quarantine_path")) or 0) if from_pdfs else None,
+        pending_review=_count_csv_rows(state.get("pending_to_review_csv_path")) or 0,
+        sent_to_dedup=sent,
+        reconciled=reconciled,
+        duplicates_discarded=sent - reconciled if sent is not None and reconciled is not None else None,
+        enrichment=dict(state.get("enrichment_stats") or {}) if state.get("enrichment_enabled") else {},
+    )
+
+
+# Etiquetas del bloque "Resumen del lote", en el orden del recorrido
+_SUMMARY_LABELS = {
+    "source_rows": "Filas de la fuente",
+    "pdf_quarantined": "PDFs que no se pudieron extraer",
+    "pending_review": "Filas apartadas para revisión manual",
+    "sent_to_dedup": "Filas enviadas al Deduplicador",
+    "duplicates_discarded": "Descartadas como duplicadas",
+    "reconciled": "Filas que quedan para importar",
+}
+
+
+def _batch_summary_blocks(summary: BatchSummary) -> list[KeyValueBlock]:
+    """Bloques de evidencia del resumen; se omiten las etapas que no corrieron."""
+    items = {
+        label: getattr(summary, field)
+        for field, label in _SUMMARY_LABELS.items()
+        if getattr(summary, field) is not None
+    }
+    blocks = [KeyValueBlock(title="Resumen del lote", items=items)]
+    if summary.enrichment:
+        blocks.append(KeyValueBlock(title="Enriquecimiento", items=dict(summary.enrichment)))
+    return blocks
 
 
 # ---------------------------------------------------------------------------
@@ -210,6 +270,7 @@ class ApproveImportReview(HumanReview[ImportApproval]):
                     "Proceso del dry-run": subject.process_id,
                 },
             ),
+            *_batch_summary_blocks(subject.batch_summary),
         ]
         if subject.omitted_columns:
             evidence.append(TextBlock(

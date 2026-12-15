@@ -356,6 +356,58 @@ async def test_approval_shows_the_columns_that_are_not_imported(export_flow, fak
     assert "notas, interno" in block["text"]
 
 
+def _write_rows(path, count: int, header: str = "id,title") -> str:
+    """CSV con `count` filas de datos; una de ellas con un salto de línea dentro de un campo."""
+    rows = [f'{i},"Título {i}"' for i in range(count)]
+    if rows:
+        rows[0] = '0,"Título con\nsalto de línea"'
+    path.write_text("\n".join([header, *rows]) + "\n", encoding="utf-8")
+    return str(path)
+
+
+@pytest.mark.asyncio
+async def test_approval_shows_the_batch_summary(export_flow, fake_dspace, base_state, tmp_path):
+    """Ítem 16: antes de la acción pivot, el operador ve por dónde pasó cada fila del lote."""
+    state = {
+        **base_state,
+        "input_source_type": "pdf_minio",
+        "source_csv_path": _write_rows(tmp_path / "source_from_pdfs.csv", 10),
+        "pdf_quarantine_path": _write_rows(tmp_path / "pdf_quarantine.csv", 2),
+        "pending_to_review_csv_path": _write_rows(tmp_path / "pending_to_review.csv", 1),
+        "dedup_source_csv_path": _write_rows(tmp_path / "dedup_source.csv", 9),
+        "reconciled_csv_path": _write_rows(tmp_path / "reconciled.csv", 6),
+        "enrichment_enabled": True,
+        "enrichment_stats": {"enriched_crossref": 4, "errors": 1},
+    }
+
+    payload = _interrupt(await export_flow(state))
+
+    blocks = {block["title"]: block for block in payload["evidence"]}
+    assert blocks["Resumen del lote"]["items"] == {
+        "Filas de la fuente": 10,
+        "PDFs que no se pudieron extraer": 2,
+        "Filas apartadas para revisión manual": 1,
+        "Filas enviadas al Deduplicador": 9,
+        "Descartadas como duplicadas": 3,
+        "Filas que quedan para importar": 6,
+    }
+    assert blocks["Enriquecimiento"]["items"] == {"enriched_crossref": 4, "errors": 1}
+
+
+def test_batch_summary_omits_the_stages_that_did_not_run(tmp_path):
+    """Un lote CSV sin enriquecimiento ni cuarentena: no aparecen PDFs ni enriquecimiento."""
+    summary = import_node_module.build_batch_summary({
+        "input_source_type": "csv",
+        "source_csv_path": _write_rows(tmp_path / "source.csv", 3),
+        "enrichment_stats": {"errors": 0},
+    })
+
+    assert (summary.source_rows, summary.pdf_quarantined, summary.pending_review) == (3, None, 0)
+    assert (summary.sent_to_dedup, summary.duplicates_discarded, summary.enrichment) == (None, None, {})
+    (block,) = import_node_module._batch_summary_blocks(summary)
+    assert block.items == {"Filas de la fuente": 3, "Filas apartadas para revisión manual": 0}
+
+
 # ---------------------------------------------------------------------------
 # Fatales directos (sin HITL)
 # ---------------------------------------------------------------------------

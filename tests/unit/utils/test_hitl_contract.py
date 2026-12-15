@@ -206,9 +206,11 @@ def test_error_review_options_come_from_the_catalog():
 def test_approve_import_shows_the_dry_run_evidence():
     """D26: el operador ve la evidencia del dry-run antes de la acción pivot."""
     request_ = approve_import.build_request(_APPROVAL_STATE)
-    items = request_.evidence[0].items
+    blocks = {block.title: block for block in request_.evidence}
+    items = blocks["Importación"].items
     assert (items["Ítems a importar"], items["Proceso del dry-run"]) == (3, "7")
-    assert request_.evidence[1].code == "OK"
+    assert "Resumen del lote" in blocks
+    assert blocks["Log del dry-run"].code == "OK"
 
 
 def test_change_collection_normalizes_the_uuid():

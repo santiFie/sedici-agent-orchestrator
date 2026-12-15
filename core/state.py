@@ -44,6 +44,25 @@ class PipelineTermination(TypedDict):
     cause: NotRequired[ErrorContract]  # Error que causó una finalización "fatal" (D4)
 
 
+class BatchSummary(BaseModel):
+    """
+    Recorrido del lote desde la fuente hasta el paquete SAF (evidencia de ApproveImport).
+
+    Cada contador es None cuando esa etapa no corrió en el lote (por ejemplo, la
+    cuarentena de PDFs en un lote que entró como CSV).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    source_rows: Optional[int] = None           # filas del CSV de origen (o PDFs extraídos)
+    pdf_quarantined: Optional[int] = None       # PDFs que no se pudieron extraer
+    pending_review: int = 0                     # filas en pending_to_review.csv (curación y saneamiento)
+    sent_to_dedup: Optional[int] = None         # filas enviadas al Deduplicador
+    reconciled: Optional[int] = None            # filas que quedaron después de la deduplicación
+    duplicates_discarded: Optional[int] = None  # sent_to_dedup - reconciled
+    enrichment: dict[str, int] = Field(default_factory=dict)  # enrichment_stats, si el enriquecimiento corrió
+
+
 class ImportApproval(BaseModel):
     """
     Evidencia del dry-run que ve el operador en ApproveImport (D26 de H4).
@@ -60,6 +79,7 @@ class ImportApproval(BaseModel):
     saf_path: str                # paquete SAF que se va a importar
     log_summary: str = ""        # resumen del log del dry-run (saneado y truncado)
     omitted_columns: list[str] = Field(default_factory=list)  # columnas de la fuente que no se mapearon a SEDICI
+    batch_summary: BatchSummary = Field(default_factory=BatchSummary)  # contadores del lote, de la fuente al SAF
 
 
 class State(TypedDict):
