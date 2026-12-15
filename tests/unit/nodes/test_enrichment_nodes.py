@@ -2,6 +2,7 @@
 Tests unitarios para los nodos de Enriquecimiento (core/nodes/enrichment_nodes.py).
 """
 
+import asyncio
 import os
 import pandas as pd
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -240,14 +241,21 @@ class TestEnrichMetadataConcurrency:
         assert list(df_out["title"]) == [f"Titulo 10.1000/{i}" for i in range(8)]
 
     @pytest.mark.asyncio
-    async def test_unexpected_error_in_one_row_does_not_cancel_others(self, tmp_path):
-        """Una excepción no prevista cuenta como error de su fila; las demás se enriquecen igual."""
+    async def test_unexpected_error_in_one_row_stops_the_node(self, tmp_path):
+        """
+        Un bug (excepción no prevista) ya no se esconde en `errors`: escapa (nivel 3), las demás
+        filas se cancelan, los clientes se cierran y el CSV no se toca.
+        """
         generic_csv = tmp_path / "generic_source.csv"
         self._write_rows(generic_csv, 3)
+        original = generic_csv.read_bytes()
+        finished: list[str] = []
 
         async def by_doi(doi, schema="generic"):
             if doi == "10.1000/1":
                 raise KeyError("respuesta inesperada")
+            await asyncio.sleep(0.2)
+            finished.append(doi)
             return {"title": "Ok"}
 
         mock_crossref = MagicMock(spec=BaseEnricher)
@@ -258,10 +266,13 @@ class TestEnrichMetadataConcurrency:
             mock_health.return_value = {"crossref": True, "openalex": True, "doi_negotiation": True, "openlibrary": True}
             mock_factory.side_effect = lambda name: mock_crossref if name == "crossref" else MagicMock(spec=BaseEnricher)
 
-            res = await enrich_metadata_node({"generic_source_csv_path": str(generic_csv)})
+            with pytest.raises(KeyError):
+                await enrich_metadata_node({"generic_source_csv_path": str(generic_csv)})
 
-        stats = res["enrichment_stats"]
-        assert (stats["enriched_crossref"], stats["errors"]) == (2, 1)
+        await asyncio.sleep(0.3)
+        assert finished == []
+        assert mock_crossref.aclose.await_count == 1
+        assert generic_csv.read_bytes() == original
 
     @pytest.mark.asyncio
     async def test_provider_clients_are_closed(self, tmp_path):

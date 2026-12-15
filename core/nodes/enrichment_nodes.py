@@ -326,9 +326,9 @@ async def enrich_metadata_node(state: State) -> dict[str, Any]:
 
     semaphore = asyncio.Semaphore(max_concurrency)
     try:
-        results = await asyncio.gather(*(
+        results = await _gather_rows([
             _enrich_row(chain, semaphore, idx, row) for idx, row in df.iterrows()
-        ))
+        ])
     finally:
         await asyncio.gather(*(provider.aclose() for provider in providers.values()))
 
@@ -364,15 +364,28 @@ async def _enrich_row(
     """
     Enriquece una fila con un permiso del semáforo.
 
-    Nunca lanza: una excepción inesperada cuenta como error de esa fila y no
-    cancela a las demás del `gather`. El permiso se mantiene durante los
-    reintentos con backoff de la fila; si un proveedor está saturado, el lote
-    baja el ritmo solo.
+    Las fallas de los proveedores ya las atiende `EnrichmentChain.enrich` (cuentan como
+    `errors` de la fila, D21). Cualquier otra excepción es un bug: escapa y corta el nodo
+    (nivel 3) en lugar de esconderse en el contador. El permiso se mantiene durante los
+    reintentos con backoff de la fila; si un proveedor está saturado, el lote baja el ritmo solo.
     """
     async with semaphore:
-        try:    
-            enriched_fields, stat_key = await chain.enrich(row, schema="generic")
-        except Exception as exc:
-            logger.warning("[EnrichMetadata] Error inesperado en la fila %s: %s", idx, exc)
-            return idx, {}, "errors"
+        enriched_fields, stat_key = await chain.enrich(row, schema="generic")
     return idx, enriched_fields, stat_key
+
+
+async def _gather_rows(coros: list[Any]) -> list[tuple[Any, dict, str]]:
+    """
+    `asyncio.gather` que cancela las filas en vuelo si una lanza.
+
+    `gather` no cancela a las demás: seguirían consultando a los proveedores con sus
+    clientes ya cerrados por el `finally` del nodo.
+    """
+    tasks = [asyncio.ensure_future(coro) for coro in coros]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
