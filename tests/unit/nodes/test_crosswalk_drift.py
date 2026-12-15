@@ -212,13 +212,26 @@ class TestValidateConfigAgainstCsv:
         assert "dc.title+Title" in report3.missing_columns
         assert "nombre" in report3.unmapped_columns
 
-    def test_file_not_found_handling(self, tmp_path):
-        """Manejo defensivo ante archivos inexistentes."""
-        report = validate_config_against_csv(
-            str(tmp_path / "nonexistent.csv"), str(tmp_path / "nonexistent.json")
-        )
-        assert report.is_valid is False
-        assert "no existe" in report.message.lower()
+    def test_missing_files_raise_artifact_error(self, setup_test_files, tmp_path):
+        """El drift es un resultado; un config o un CSV que no existen son una invariante rota (fatal)."""
+        from core.errors.artifacts import ArtifactReadError
+
+        with pytest.raises(ArtifactReadError) as missing_config:
+            validate_config_against_csv(setup_test_files["csv_path"], str(tmp_path / "nonexistent.json"))
+        assert missing_config.value.kind == "config"
+
+        with pytest.raises(ArtifactReadError) as missing_csv:
+            validate_config_against_csv(str(tmp_path / "nonexistent.csv"), setup_test_files["config_path"])
+        assert missing_csv.value.kind == "csv"
+
+    def test_corrupt_config_raises_artifact_error(self, setup_test_files, tmp_path):
+        """Un config cacheado que no es JSON válido no se regenera en silencio: es fatal."""
+        from core.errors.artifacts import ArtifactReadError
+
+        corrupt = tmp_path / "corrupt.json"
+        corrupt.write_text("{no es json", encoding="utf-8")
+        with pytest.raises(ArtifactReadError, match="JSON"):
+            validate_config_against_csv(setup_test_files["csv_path"], str(corrupt))
 
 
 # ---------------------------------------------------------------------------

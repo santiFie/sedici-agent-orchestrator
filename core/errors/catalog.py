@@ -96,6 +96,25 @@ _CODES: dict[str, ErrorCodeSpec] = {
         description="El LLM respondió, pero su salida no respeta el formato pedido y no se puede interpretar.",
     ),
     # ------------------------------------------------------------------
+    # Artefactos internos (todas las fases)
+    # ------------------------------------------------------------------
+    "CONFIG_UNREADABLE": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description=(
+            "Un config interno (crosswalk o catálogo de regex) falta, no es JSON válido o no tiene la estructura "
+            "esperada. Los configs se validan antes de guardarse, así que indica una invariante rota."
+        ),
+        context_model=PathContext,
+    ),
+    "CSV_UNREADABLE": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description=(
+            "Un CSV intermedio del workspace falta o no se puede leer. Los CSV se validan al entrar, así que "
+            "indica una invariante rota."
+        ),
+        context_model=PathContext,
+    ),
+    # ------------------------------------------------------------------
     # Ingest
     # ------------------------------------------------------------------
     "MINIO_BUCKET_NOT_FOUND": ErrorCodeSpec(

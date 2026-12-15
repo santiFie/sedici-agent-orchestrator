@@ -29,6 +29,7 @@ from langgraph.types import RetryPolicy, TimeoutPolicy
 
 from core.errors.classifiers import (
     Classifier,
+    classify_artifact,
     classify_deduplicate,
     classify_llm,
     classify_pdf_ingest,
@@ -115,8 +116,17 @@ _DSPACE_TARGET = MappingProxyType({"dspace_target": "ValidateDspaceTarget"})
 # crosswalk. No se reintentan solos: repetirlos volvería a gastar tokens. Un servicio caído va a su
 # `ErrorReview` (D18) y un LLM que falla es fatal (D15).
 _SOURCE_CONFIG_CLASSIFIER = first_match(
-    classify_llm, crosswalk_classifier("source_csv_path", "source_crosswalk_config"),
+    classify_artifact, classify_llm, crosswalk_classifier("source_csv_path", "source_crosswalk_config"),
 )
+
+# Nodos que leen configs o CSV intermedios del workspace: uno ilegible es fatal (CONFIG_UNREADABLE,
+# CSV_UNREADABLE). `classify_artifact` va primero en cada clasificador: solo reconoce `ArtifactReadError`.
+_LLM_WITH_ARTIFACTS = first_match(classify_artifact, classify_llm)
+
+
+def _crosswalk_with_artifacts(input_key: str, config_key: str) -> Classifier:
+    """Clasificador de un nodo `Map*`: artefactos ilegibles y errores del servicio de crosswalk."""
+    return first_match(classify_artifact, crosswalk_classifier(input_key, config_key))
 
 # Un config que sigue inválido se vuelve a generar desde el principio, no desde el borrador que ya falló
 _SOURCE_CONFIG = MappingProxyType({"source_config": "GenerateSourceCrosswalkConfig"})
@@ -126,7 +136,7 @@ _PROFILES: dict[str, NodeProfile] = {
     "PDFIngest":                     NodeProfile(
         _INGEST, NodeKind.EXTERNAL, classifier=classify_pdf_ingest, review=True,
     ),
-    "CurateMetadata":                NodeProfile(_INGEST, NodeKind.LLM, classifier=classify_llm),
+    "CurateMetadata":                NodeProfile(_INGEST, NodeKind.LLM, classifier=_LLM_WITH_ARTIFACTS),
     "ValidateInputCSVs":             NodeProfile(_INGEST, NodeKind.LOCAL),
     # CrosswalkDedupSubgraph
     "GenerateSourceCrosswalkConfig": NodeProfile(
@@ -140,7 +150,7 @@ _PROFILES: dict[str, NodeProfile] = {
     ),
     "MapSourceToGeneric":            NodeProfile(
         _CROSSWALK_DEDUP, NodeKind.EXTERNAL,
-        classifier=crosswalk_classifier("source_csv_path", "source_crosswalk_config"), review=True,
+        classifier=_crosswalk_with_artifacts("source_csv_path", "source_crosswalk_config"), review=True,
         timeout=_CROSSWALK_TIMEOUT,
     ),
     "BypassSourceCrosswalk":         NodeProfile(_CROSSWALK_DEDUP, NodeKind.LOCAL),
@@ -148,7 +158,7 @@ _PROFILES: dict[str, NodeProfile] = {
     "EnrichMetadata":                NodeProfile(_CROSSWALK_DEDUP, NodeKind.EXTERNAL),
     "MapSediciToGeneric":            NodeProfile(
         _CROSSWALK_DEDUP, NodeKind.EXTERNAL,
-        classifier=crosswalk_classifier("repository_csv_path", "sedici_crosswalk_config"), review=True,
+        classifier=_crosswalk_with_artifacts("repository_csv_path", "sedici_crosswalk_config"), review=True,
         timeout=_CROSSWALK_TIMEOUT,
     ),
     "PreDedupSanitizer":             NodeProfile(_CROSSWALK_DEDUP, NodeKind.LOCAL),
@@ -157,12 +167,12 @@ _PROFILES: dict[str, NodeProfile] = {
         classifier=classify_deduplicate, review=True,
         timeout=_DEDUP_TIMEOUT,
     ),
-    "MetadataReconciliation":        NodeProfile(_CROSSWALK_DEDUP, NodeKind.LOCAL),
+    "MetadataReconciliation":        NodeProfile(_CROSSWALK_DEDUP, NodeKind.LOCAL, classifier=classify_artifact),
     # ExportSubgraph
-    "GenerateSediciTargetConfig":    NodeProfile(_EXPORT, NodeKind.LLM, classifier=classify_llm),
+    "GenerateSediciTargetConfig":    NodeProfile(_EXPORT, NodeKind.LLM, classifier=_LLM_WITH_ARTIFACTS),
     "MapToSediciFormat":             NodeProfile(
         _EXPORT, NodeKind.EXTERNAL,
-        classifier=crosswalk_classifier("reconciled_csv_path", "sedici_target_crosswalk_config"), review=True,
+        classifier=_crosswalk_with_artifacts("reconciled_csv_path", "sedici_target_crosswalk_config"), review=True,
         timeout=_CROSSWALK_TIMEOUT,
     ),
     "MetadataCorrections":           NodeProfile(_EXPORT, NodeKind.LOCAL),

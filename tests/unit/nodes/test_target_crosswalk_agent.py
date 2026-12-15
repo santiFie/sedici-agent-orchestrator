@@ -568,17 +568,22 @@ class TestUserConfigCompatibilityAndResilience:
         assert len(res_fail["incompatible_mappings"]) == 1
         assert res_fail["incompatible_mappings"][0]["missing_parts"] == ["Given_Names"]
 
-    def test_validate_compatibility_empty_or_missing_file(self, sample_catalog, tmp_path):
-        """Verifica el manejo de error cuando el archivo de configuración no existe o está vacío."""
-        # Archivo inexistente
-        res_missing = validate_target_config_compatibility(
-            str(tmp_path / "non_existent.json"), ["Title"], sample_catalog
-        )
-        assert res_missing["is_valid"] is False
+    @pytest.mark.parametrize("content", [None, "[]", "{no es json"])
+    def test_unreadable_config_raises_artifact_error(self, sample_catalog, tmp_path, content):
+        """Un config inexistente, sin la forma [mappings, options] o con JSON inválido no se repara con el LLM: es fatal."""
+        from core.errors.artifacts import ArtifactReadError
 
-        # Archivo con mappings vacíos
+        cfg = tmp_path / "cfg.json"
+        if content is not None:
+            cfg.write_text(content)
+        with pytest.raises(ArtifactReadError) as exc_info:
+            validate_target_config_compatibility(str(cfg), ["Title"], sample_catalog)
+        assert (exc_info.value.path, exc_info.value.kind) == (str(cfg), "config")
+
+    def test_config_without_mappings_is_invalid(self, sample_catalog, tmp_path):
+        """Un config legible pero sin mapeos es un resultado de la validación, no un error de lectura."""
         empty_cfg = tmp_path / "empty_cfg.json"
-        empty_cfg.write_text("[]")
+        empty_cfg.write_text("[[], {}]")
         res_empty = validate_target_config_compatibility(str(empty_cfg), ["Title"], sample_catalog)
         assert res_empty["is_valid"] is False
 

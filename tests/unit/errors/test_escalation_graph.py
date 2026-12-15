@@ -87,7 +87,8 @@ def pipeline(monkeypatch, tmp_path):
     retorna `run(value)` para invocar o reanudar el mismo thread.
     `run.calls` registra los stubs ejecutados y `run.service` el deduplicador.
     Los CSV genéricos existen (dos ítems válidos): la opción `provide_manual_csv`
-    valida contra ellos.
+    valida contra ellos. El config de la fuente también existe: uno indicado que no
+    se puede leer es fatal (`CONFIG_UNREADABLE`).
     """
     monkeypatch.setattr(profiles_module, "RETRY_POLICIES", MappingProxyType({
         kind: (_FAST_RETRY if policy is not None else None)
@@ -95,6 +96,9 @@ def pipeline(monkeypatch, tmp_path):
     }))
     (tmp_path / "generic_source.csv").write_text(_GENERIC_CSV, encoding="utf-8")
     (tmp_path / "generic_sedici.csv").write_text(_GENERIC_CSV, encoding="utf-8")
+    (tmp_path / "cfg.json").write_text(
+        '[[{"left": "title", "replace": "title"}], {"original_separator": "||"}]', encoding="utf-8",
+    )
 
     async def build(
         service_outcomes: list[Any],

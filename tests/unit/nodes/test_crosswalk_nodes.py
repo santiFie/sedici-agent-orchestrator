@@ -86,6 +86,10 @@ class TestCrosswalkNodes:
             "source_crosswalk_config": str(tmp_path / "src_cfg.json"),
             "generic_source_csv_path": str(tmp_path / "gen_src.csv"),
         }
+        # Sin separador multivaluado: el CSV y el config se envían tal cual
+        (tmp_path / "src_cfg.json").write_text(
+            json.dumps([[{"left": "title", "replace": "title"}], {"original_separator": "||"}]), encoding="utf-8",
+        )
 
         with patch("core.nodes.crosswalk_nodes._runner.run") as mock_run:
             mock_run.return_value = "OK"

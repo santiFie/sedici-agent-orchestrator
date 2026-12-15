@@ -11,6 +11,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
+from core.errors.artifacts import ArtifactReadError
+
 logger = logging.getLogger(__name__)
 
 
@@ -101,40 +103,48 @@ def read_crosswalk_config(config_path_or_dict: Any) -> tuple[list[dict[str, Any]
     """
     Carga una configuración de crosswalk desde un path, dict o lista devolviendo (mappings, options).
 
+    Sin config (`None` o vacío, p. ej. con el crosswalk de la fuente salteado) devuelve `([], {})`.
+    Un config que se indicó pero no se puede usar es una invariante rota: los configs se validan
+    antes de guardarse, así que no se sigue con un mapeo vacío.
+
     Args:
         config_path_or_dict: Ruta al archivo JSON, o estructura ya cargada.
 
     Returns:
         Tupla (mappings, options).
+
+    Raises:
+        ArtifactReadError: si el archivo no existe, no es JSON válido o no tiene la forma
+            `[mappings, options]` (o solo la lista de mappings).
     """
     if not config_path_or_dict:
         return [], {}
 
-    data = None
+    label = config_path_or_dict if isinstance(config_path_or_dict, str) else "<config en memoria>"
     if isinstance(config_path_or_dict, dict):
         return config_path_or_dict.get("mappings", []), config_path_or_dict.get("options", {})
-    elif isinstance(config_path_or_dict, list):
+    if isinstance(config_path_or_dict, list):
         data = config_path_or_dict
     elif isinstance(config_path_or_dict, str):
         if not os.path.isfile(config_path_or_dict):
-            logger.warning("[CrosswalkBase] Config no encontrado en '%s'", config_path_or_dict)
-            return [], {}
+            raise ArtifactReadError(config_path_or_dict, "config", "el archivo no existe")
         try:
             with open(config_path_or_dict, "r", encoding="utf-8") as f:
                 data = json.load(f)
-        except Exception as exc:
-            logger.error("[CrosswalkBase] Error al leer config '%s': %s", config_path_or_dict, exc)
-            return [], {}
+        except (OSError, ValueError) as exc:
+            raise ArtifactReadError(config_path_or_dict, "config", f"no se pudo leer el JSON: {exc}") from exc
+    else:
+        raise ArtifactReadError(label, "config", f"tipo de config no soportado: {type(config_path_or_dict).__name__}")
 
     if isinstance(data, list):
         if len(data) >= 2 and isinstance(data[0], list) and isinstance(data[1], dict):
             return data[0], data[1]
-        elif len(data) >= 1 and isinstance(data[0], list):
+        if len(data) >= 1 and isinstance(data[0], list):
             return data[0], {}
-        elif len(data) >= 1 and isinstance(data[0], dict):
+        if len(data) >= 1 and isinstance(data[0], dict):
             return data, {}
 
-    return [], {}
+    raise ArtifactReadError(label, "config", "la estructura no es [mappings, options]")
 
 
 @dataclass(frozen=True)

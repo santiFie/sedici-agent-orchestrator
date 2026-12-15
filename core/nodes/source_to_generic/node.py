@@ -42,6 +42,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from core.utils.config import config
 from core.utils.get_local_model import FallbackLLM
+from core.errors.artifacts import ArtifactReadError
 from core.errors.intent import CONTINUE, Intent
 from core.errors.profiles import get_profile, resolve_intent
 from core.errors.review import FunctionOption, HumanReview, OptionHandler
@@ -79,12 +80,17 @@ ColumnMapping = CrosswalkColumnMapping
 # ---------------------------------------------------------------------------
 
 def _detect_file_delimiter(csv_path: str) -> str:
-    """Detecta el delimitador de columnas del CSV (ver `detect_delimiter`)."""
+    """
+    Detecta el delimitador de columnas del CSV (ver `detect_delimiter`).
+
+    Raises:
+        ArtifactReadError: si el CSV no se puede leer. No se asume "," en silencio.
+    """
     try:
         with open(csv_path, "r", encoding="utf-8") as f:
             return detect_delimiter(f.read(4096))
-    except Exception:
-        return ","
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ArtifactReadError(csv_path, "csv", str(exc)) from exc
 
 
 def _find_column(name: str, row: dict) -> Optional[str]:

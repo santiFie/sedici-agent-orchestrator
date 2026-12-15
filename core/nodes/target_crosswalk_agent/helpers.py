@@ -16,6 +16,7 @@ import os
 import re
 from typing import Any, Optional
 
+from core.errors.artifacts import ArtifactReadError
 from core.nodes.crosswalk_base.helpers import (
     DiscardedMapping,
     build_mapping_entry,
@@ -152,9 +153,17 @@ def find_omitted_columns(columns: list[str], mappings: list[dict[str, Any]]) -> 
 
 
 def read_remnant_samples(csv_path: str, remnant_cols: list[str], max_rows: int = 3) -> str:
-    """Lee las primeras filas de las columnas remanentes y las formatea para el prompt."""
-    if not os.path.isfile(csv_path) or not remnant_cols:
-        return "No hay columnas remanentes o archivo no encontrado."
+    """
+    Lee las primeras filas de las columnas remanentes y las formatea para el prompt.
+
+    Raises:
+        ArtifactReadError: si el CSV reconciliado no existe o no se puede leer. El texto del error
+            nunca llega al prompt como si fueran muestras.
+    """
+    if not remnant_cols:
+        return "No hay columnas remanentes."
+    if not os.path.isfile(csv_path):
+        raise ArtifactReadError(csv_path, "csv", "el archivo no existe")
 
     samples: dict[str, list[str]] = {col: [] for col in remnant_cols}
     try:
@@ -167,8 +176,8 @@ def read_remnant_samples(csv_path: str, remnant_cols: list[str], max_rows: int =
                     val = row.get(col, "")
                     if val is not None and str(val).strip():
                         samples[col].append(str(val).strip())
-    except Exception as exc:
-        return f"Error al leer muestras del CSV: {exc}"
+    except (OSError, csv.Error) as exc:
+        raise ArtifactReadError(csv_path, "csv", str(exc)) from exc
 
     lines = []
     for col in remnant_cols:
@@ -345,17 +354,8 @@ def validate_target_config_compatibility(
           - settings (dict): Opciones de separador y delimitador leídas.
           - message (str): Resumen diagnóstico del análisis.
     """
-    try:
-        mappings, settings = read_crosswalk_config(config_source)
-    except Exception as exc:
-        return {
-            "is_valid": False,
-            "incompatible_mappings": [],
-            "invalid_target_fields": [],
-            "valid_mappings": [],
-            "settings": {},
-            "message": f"Error al leer la configuración de crosswalk: {exc}",
-        }
+    # Un config que no se puede leer no se repara con el LLM: `ArtifactReadError` → fatal
+    mappings, settings = read_crosswalk_config(config_source)
 
     if not mappings:
         return {

@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 from langchain_core.language_models.chat_models import BaseChatModel
 
+from core.errors.artifacts import ArtifactReadError
 from core.utils.config import config
 from core.utils.get_local_model import FallbackLLM
 from core.utils.llm_content import message_text
@@ -99,9 +100,9 @@ def _read_csv_head(csv_path: str, n: int = 5) -> list[dict[str, str]]:
                         rows.append(row)
                         
         return rows
-    except Exception as exc:
-        print(f"[_read_csv_head] Error: {repr(exc)}")
-        return []
+    except (OSError, UnicodeDecodeError, _csv.Error) as exc:
+        # El CSV de la fuente ya pasó por ValidateInputCSVs: si no se puede leer, es una invariante rota
+        raise ArtifactReadError(csv_path, "csv", str(exc)) from exc
 
 
 def _format_csv_head_for_prompt(head_rows: list[dict]) -> str:
@@ -249,43 +250,73 @@ _REGEX_STRATEGIES: list[tuple] = [
 ]
 CUSTOM_REGEX_FILE = Path(__file__).parent / "custom_regexes.json"
 
+def _load_custom_regexes() -> list[dict[str, str]]:
+    """
+    Lee el catálogo global de regex aprobados (`custom_regexes.json`).
+
+    Si no existe, el catálogo está vacío. Si existe pero está corrupto, nunca se ignora: se
+    perdería el catálogo al guardar el próximo regex.
+
+    Raises:
+        ArtifactReadError: si el archivo no es JSON válido, no es una lista de `{"pattern": ...}`
+            o algún patrón no compila. Hay que repararlo a mano.
+    """
+    if not CUSTOM_REGEX_FILE.exists():
+        return []
+    path = str(CUSTOM_REGEX_FILE)
+    try:
+        with open(CUSTOM_REGEX_FILE, "r", encoding="utf-8") as f:
+            customs = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise ArtifactReadError(path, "config", f"el catálogo de regex no es JSON válido: {exc}") from exc
+    if not isinstance(customs, list) or not all(
+        isinstance(c, dict) and isinstance(c.get("pattern"), str) for c in customs
+    ):
+        raise ArtifactReadError(path, "config", 'el catálogo de regex no es una lista de {"pattern": "..."}')
+    for c in customs:
+        try:
+            re.compile(c["pattern"])
+        except re.error as exc:
+            raise ArtifactReadError(path, "config", f"el patrón {c['pattern']!r} no compila: {exc}") from exc
+    return customs
+
+
 def get_all_regex_strategies() -> list[tuple]:
     """Combina los regex hardcodeados con los aprobados dinámicamente por humanos."""
     strategies = list(_REGEX_STRATEGIES)
-    
-    if CUSTOM_REGEX_FILE.exists():
-        try:
-            with open(CUSTOM_REGEX_FILE, "r", encoding="utf-8") as f:
-                customs = json.load(f)
-                for c in customs:
-                    strategies.append((re.compile(c["pattern"]), "regex", c["pattern"]))
-        except Exception as e:
-            print(f"Error cargando custom regexes: {e}")
-            
+    for c in _load_custom_regexes():
+        strategies.append((re.compile(c["pattern"]), "regex", c["pattern"]))
     return strategies
+
 
 def is_known_regex(pattern: str) -> bool:
     """Verifica si un patrón ya está en nuestra base de conocimientos."""
     strategies = get_all_regex_strategies()
     return any(pattern == s[2] for s in strategies)
 
+
 def save_custom_regex(pattern: str) -> None:
-    """Guarda un regex aprobado por el humano para aprendizaje global."""
+    """
+    Guarda un regex aprobado por el humano para aprendizaje global.
+
+    Si el catálogo no se puede leer, no se escribe nada (`ArtifactReadError`). La escritura es
+    atómica: se escribe un archivo temporal y se reemplaza el catálogo de una vez.
+    """
     if is_known_regex(pattern):
         return
-        
-    customs = []
-    if CUSTOM_REGEX_FILE.exists():
-        try:
-            with open(CUSTOM_REGEX_FILE, "r", encoding="utf-8") as f:
-                customs = json.load(f)
-        except Exception:
-            pass
-            
+
+    customs = _load_custom_regexes()
     customs.append({"pattern": pattern})
-    
-    with open(CUSTOM_REGEX_FILE, "w", encoding="utf-8") as f:
-        json.dump(customs, f, indent=2, ensure_ascii=False)
+
+    fd, tmp_path = tempfile.mkstemp(dir=CUSTOM_REGEX_FILE.parent, prefix=".custom_regexes.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(customs, f, indent=2, ensure_ascii=False)
+        os.replace(tmp_path, CUSTOM_REGEX_FILE)
+    except BaseException:
+        if os.path.exists(tmp_path):
+            os.remove(tmp_path)
+        raise
 
 
 async def detect_separator(
@@ -779,64 +810,32 @@ def validate_config_against_csv(csv_path: str, config_path: str) -> DriftReport:
 
     Returns:
         DriftReport con el estado de validación, columnas faltantes, columnas no mapeadas y mensaje.
+
+    Raises:
+        ArtifactReadError: si el config o el CSV no existen o no se pueden leer. El drift (columnas
+            que faltan) es un resultado de la validación; un archivo ilegible no: el config se validó
+            antes de guardarse y el CSV, al entrar (`ValidateInputCSVs`).
     """
     if not os.path.isfile(config_path):
-        return DriftReport(
-            is_valid=False,
-            missing_columns=[],
-            unmapped_columns=[],
-            message=f"El archivo de configuración no existe: {config_path}",
-        )
+        raise ArtifactReadError(config_path, "config", "el archivo no existe")
     if not os.path.isfile(csv_path):
-        return DriftReport(
-            is_valid=False,
-            missing_columns=[],
-            unmapped_columns=[],
-            message=f"El archivo CSV no existe: {csv_path}",
-        )
+        raise ArtifactReadError(csv_path, "csv", "el archivo no existe")
 
     try:
         with open(config_path, "r", encoding="utf-8") as f:
             cfg = json.load(f)
-        if not isinstance(cfg, list) or len(cfg) == 0:
-            return DriftReport(
-                is_valid=False,
-                missing_columns=[],
-                unmapped_columns=[],
-                message="Estructura de configuración inválida: se esperaba una lista [mappings, settings].",
-            )
-        mappings = cfg[0]
-        if not isinstance(mappings, list):
-            return DriftReport(
-                is_valid=False,
-                missing_columns=[],
-                unmapped_columns=[],
-                message="Estructura de configuración inválida: el elemento 0 debe ser una lista de mappings.",
-            )
-    except Exception as exc:
-        return DriftReport(
-            is_valid=False,
-            missing_columns=[],
-            unmapped_columns=[],
-            message=f"Error leyendo la configuración JSON: {exc}",
-        )
+    except (OSError, ValueError) as exc:
+        raise ArtifactReadError(config_path, "config", f"no se pudo leer el JSON: {exc}") from exc
+    if not isinstance(cfg, list) or not cfg or not isinstance(cfg[0], list):
+        raise ArtifactReadError(config_path, "config", "la estructura no es [mappings, settings]")
+    mappings = cfg[0]
 
     try:
         csv_columns = _read_csv_headers(csv_path)
-        if not csv_columns:
-            return DriftReport(
-                is_valid=False,
-                missing_columns=[],
-                unmapped_columns=[],
-                message=f"El archivo CSV '{csv_path}' está vacío o no contiene cabeceras válidas.",
-            )
-    except Exception as exc:
-        return DriftReport(
-            is_valid=False,
-            missing_columns=[],
-            unmapped_columns=[],
-            message=f"Error leyendo cabeceras del CSV '{csv_path}': {exc}",
-        )
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ArtifactReadError(csv_path, "csv", str(exc)) from exc
+    if not csv_columns:
+        raise ArtifactReadError(csv_path, "csv", "el archivo está vacío o no tiene cabeceras")
 
     def _matches_candidate(candidate: str, available_cols: list[str]) -> bool:
         for c in available_cols:

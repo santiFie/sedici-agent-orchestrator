@@ -28,6 +28,7 @@ from core.clients.base_client import JwtRestClientError
 from core.clients.crosswalk_client import CrosswalkApiError
 from core.clients.deduplicator_client import DeduplicatorApiError
 from core.clients.dspace_import_client import classify_dspace_error
+from core.errors.artifacts import ArtifactReadError
 from core.errors.transient import MINIO_NETWORK_ERRORS, is_transient
 from core.utils.llm_errors import LLM_ERRORS
 
@@ -250,6 +251,20 @@ def classify_llm(exc: BaseException, state: Mapping[str, Any]) -> Optional[Class
     if isinstance(exc, OutputParserException):
         return Classification("LLM_OUTPUT_INVALID", f"La respuesta del LLM no tiene el formato pedido: {exc}", context)
     return None
+
+
+def classify_artifact(exc: BaseException, state: Mapping[str, Any]) -> Optional[Classification]:
+    """
+    Un artefacto interno (config o CSV del workspace) que no se pudo leer: siempre es fatal.
+      - config → `CONFIG_UNREADABLE`;
+      - CSV    → `CSV_UNREADABLE`.
+    """
+    if not isinstance(exc, ArtifactReadError):
+        return None
+    context = {"path": exc.path, "detail": exc.detail}
+    if exc.kind == "config":
+        return Classification("CONFIG_UNREADABLE", str(exc), context)
+    return Classification("CSV_UNREADABLE", str(exc), context)
 
 
 def first_match(*classifiers: Classifier) -> Classifier:

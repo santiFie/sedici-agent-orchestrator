@@ -28,6 +28,7 @@ from core.agent.metadata_curator_agent import (
     build_metadata_curator_agent,
     construir_mensaje_curacion,
 )
+from core.errors.artifacts import ArtifactReadError
 from core.errors.report import build_error, report
 from core.state import State
 from core.utils.config import config
@@ -110,16 +111,17 @@ class CsvHandler:
         Lee un CSV y devuelve la lista de registros como dicts.
 
         Returns:
-            Lista de registros. Lista vacía si el archivo no puede leerse.
+            Lista de registros (vacía solo si el CSV no tiene filas).
+
+        Raises:
+            ArtifactReadError: si el CSV no se puede leer. No se devuelve una lista vacía: el nodo
+                seguiría sin curar nada y sin avisar.
         """
-        registros: list[dict] = []
         try:
             with open(csv_path, newline="", encoding="utf-8") as fh:
-                for row in csv.DictReader(fh):
-                    registros.append(dict(row))
-        except Exception as exc:
-            logger.error("[CsvHandler] Error leyendo CSV '%s': %s", csv_path, exc)
-        return registros
+                return [dict(row) for row in csv.DictReader(fh)]
+        except (OSError, UnicodeDecodeError, csv.Error) as exc:
+            raise ArtifactReadError(csv_path, "csv", str(exc)) from exc
 
     @staticmethod
     def write(registros: list[dict], output_path: str) -> None:

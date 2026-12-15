@@ -275,20 +275,12 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
         samples_text = read_remnant_samples(context["csv_path"], remaining_columns, max_rows=3)
         catalog_text = format_sedici_catalog_for_prompt(context["catalog"])
 
-        try:
-            return load_agent_prompt(
-                "target_sedici_agent",
-                sedici_catalog=catalog_text,
-                remnant_columns_with_samples=samples_text,
-            ) + feedback_section
-        except Exception as exc:
-            logger.warning("[GenerateSediciTargetConfig] Error al cargar prompt target_sedici_agent: %s", exc)
-            return (
-                "Sos un experto en catalogación bibliográfica para SEDICI/DSpace.\n"
-                f"Catálogo de metadatos:\n{catalog_text}\n\n"
-                f"Columnas remanentes:\n{samples_text}\n"
-                f"{feedback_section}"
-            )
+        # Sin prompt no hay agente: si no carga, la excepción se propaga (nivel 3) para que sea evidente
+        return load_agent_prompt(
+            "target_sedici_agent",
+            sedici_catalog=catalog_text,
+            remnant_columns_with_samples=samples_text,
+        ) + feedback_section
 
     def validate_mappings(
         self,

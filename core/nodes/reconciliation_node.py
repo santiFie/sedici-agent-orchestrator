@@ -10,7 +10,6 @@ que puede testearse de forma independiente al grafo LangGraph.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 from typing import Any, Optional
@@ -18,6 +17,7 @@ from typing import Any, Optional
 import pandas as pd
 from langsmith import traceable
 
+from core.errors.artifacts import ArtifactReadError
 from core.nodes.crosswalk_base.helpers import (
     build_value_joiner,
     multi_value_source_columns,
@@ -110,10 +110,29 @@ class MetadataReconciler:
 
         Returns:
             df_reconciled con los campos vacíos completados donde sea posible.
+
+        Raises:
+            ValueError: si falta la columna de id en alguno de los dos CSV o si el CSV genérico
+                tiene `id` repetidos. Son invariantes rotas (el sanitizer asigna claves únicas):
+                no se sigue sin el enriquecimiento en silencio.
         """
         id_col_source = self._resolve_id_column(df_reconciled)
-        if not id_col_source or "id" not in df_generic.columns:
-            return df_reconciled
+        if not id_col_source:
+            raise ValueError(
+                "[MetadataReconciliation] No se encontró la columna de id en el CSV reconciliado: "
+                "no se puede propagar el enriquecimiento."
+            )
+        if "id" not in df_generic.columns:
+            raise ValueError(
+                "[MetadataReconciliation] El CSV genérico enriquecido no tiene la columna 'id': "
+                "no se puede propagar el enriquecimiento."
+            )
+        duplicated = df_generic["id"][df_generic["id"].duplicated()].unique().tolist()
+        if duplicated:
+            raise ValueError(
+                "[MetadataReconciliation] El CSV genérico enriquecido tiene ids repetidos "
+                f"({len(duplicated)}; por ejemplo: {duplicated[:5]}): no se puede propagar el enriquecimiento."
+            )
 
         df_out = df_reconciled.copy()
         df_generic_indexed = df_generic.set_index("id")
@@ -306,26 +325,16 @@ def load_crosswalk_mappings(config_path: Any) -> tuple[dict[str, str], dict[str,
     source_to_generic: dict[str, str] = {}
     generic_to_source: dict[str, str] = {}
 
-    if not config_path or not isinstance(config_path, str) or not os.path.isfile(config_path):
-        return source_to_generic, generic_to_source
-
-    try:
-        with open(config_path, "r", encoding="utf-8") as fh:
-            cfg = json.load(fh)
-
-        mappings = (
-            cfg[0] if isinstance(cfg, list) and len(cfg) > 0 and isinstance(cfg[0], list) else []
-        )
-        for m in mappings:
-            if isinstance(m, dict):
-                left = m.get("left", "").strip()
-                replace = m.get("replace", "").strip()
-                if left and replace:
-                    source_to_generic[left] = replace
-                    generic_to_source[replace] = left
-
-    except Exception as exc:
-        logger.warning("[load_crosswalk_mappings] Advertencia al leer config: %s", exc)
+    # Sin config (crosswalk de la fuente salteado) no hay mapeos. Un config indicado que no se puede
+    # leer es una invariante rota: `read_crosswalk_config` lanza `ArtifactReadError` (fatal)
+    mappings, _ = read_crosswalk_config(config_path)
+    for m in mappings:
+        if isinstance(m, dict):
+            left = m.get("left", "").strip()
+            replace = m.get("replace", "").strip()
+            if left and replace:
+                source_to_generic[left] = replace
+                generic_to_source[replace] = left
 
     return source_to_generic, generic_to_source
 
@@ -391,6 +400,24 @@ def _metadata_source_path(state: dict) -> str:
     return state.get("curated_csv_path") or state["source_csv_path"]
 
 
+def _read_generic_csv(path: Optional[str]) -> pd.DataFrame:
+    """
+    Lee el CSV genérico enriquecido para propagar sus valores.
+
+    Raises:
+        ArtifactReadError: si no hay ruta, el archivo no existe o no se puede leer. Con el
+            enriquecimiento habilitado, el genérico tiene que existir: lo escribe el sanitizer.
+    """
+    if not path:
+        raise ArtifactReadError("<generic_source_csv_path vacío>", "csv", "el estado no tiene la ruta del CSV genérico")
+    if not os.path.isfile(path):
+        raise ArtifactReadError(path, "csv", "el archivo no existe")
+    try:
+        return pd.read_csv(path, dtype=str)
+    except (OSError, UnicodeDecodeError, pd.errors.ParserError, pd.errors.EmptyDataError) as exc:
+        raise ArtifactReadError(path, "csv", str(exc)) from exc
+
+
 # ---------------------------------------------------------------------------
 # Nodo del grafo
 # ---------------------------------------------------------------------------
@@ -422,16 +449,11 @@ def metadata_reconciliation(state: dict) -> dict[str, Any]:
     # Antes de propagar: los valores enriquecidos o corregidos ya vienen separados
     df_reconciled = separate_multi_values(df_reconciled, state.get("source_crosswalk_config"))
 
-    # Propagación de enriquecimiento (si el subgrafo de enriquecimiento estuvo habilitado)
-    generic_csv_path = state.get("generic_source_csv_path")
-    if state.get("enrichment_enabled", False) and generic_csv_path and os.path.isfile(generic_csv_path):
-        try:
-            df_generic = pd.read_csv(generic_csv_path, dtype=str)
-            df_reconciled = reconciler.propagate_enrichment(df_reconciled, df_generic)
-        except Exception as exc:
-            logger.warning(
-                "[MetadataReconciliation] Advertencia al propagar metadatos enriquecidos: %s", exc
-            )
+    # Propagación de enriquecimiento (si el subgrafo de enriquecimiento estuvo habilitado). No se
+    # captura nada: un genérico ilegible es fatal (CSV_UNREADABLE) y una invariante rota, nivel 3
+    if state.get("enrichment_enabled", False):
+        df_generic = _read_generic_csv(state.get("generic_source_csv_path"))
+        df_reconciled = reconciler.propagate_enrichment(df_reconciled, df_generic)
 
     # Propagación de correcciones aplicadas (sanitizador y recuperación reactiva)
     applied_corrections = state.get("applied_corrections", [])
