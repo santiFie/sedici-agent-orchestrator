@@ -237,12 +237,19 @@ class TestReport:
 
     def test_open_error_goes_to_node_errors(self):
         err = build_error("DSPACE_COLLECTION_NOT_FOUND", "ValidateDspaceTarget", "404", collection="c", http_status=404)
-        assert report(err) == {"node_errors": {"ValidateDspaceTarget": err}}
+        update = report(err)
+        assert update["node_errors"] == {"ValidateDspaceTarget": err}
+        (event,) = update["recovery_events"]
+        assert (event.node, event.code, event.level, event.outcome) == (
+            "ValidateDspaceTarget", "DSPACE_COLLECTION_NOT_FOUND", 2, "reported",
+        )
 
     def test_fatal_error_goes_to_termination_with_cause(self):
         err = build_error("DRY_RUN_FAILED", "DryRunImport", "FAILED", collection="c", process_id="3")
         update = report(err)
-        assert set(update) == {"termination"}
+        assert set(update) == {"termination", "recovery_events"}
+        (event,) = update["recovery_events"]
+        assert (event.level, event.outcome, event.code) == (3, "fatal", "DRY_RUN_FAILED")
         termination = update["termination"]
         assert termination["kind"] == "fatal"
         assert termination["code"] == "DRY_RUN_FAILED"

@@ -384,6 +384,8 @@ class TestPdfItemFailures:
 
         assert calls == {"a.pdf": 1, "b.pdf": 2}
         assert result["pdf_quarantine_path"] is None
+        # D-E: un evento N0 `resolved` solo para el PDF que necesitó reintentos
+        assert [(e.level, e.outcome, e.attempts) for e in result["recovery_events"]] == [(0, "resolved", 2)]
         assert len(pd.read_csv(result["source_csv_path"])) == 2
 
     @pytest.mark.asyncio
@@ -405,6 +407,9 @@ class TestPdfItemFailures:
             "b.pdf", "PDF_SERVICE_UNAVAILABLE", 503, 3,
         )
         assert "termination" not in result and "node_errors" not in result
+        assert [(e.code, e.level, e.outcome, e.attempts) for e in result["recovery_events"]] == [
+            ("PDF_SERVICE_UNAVAILABLE", 0, "quarantined", 3),
+        ]
 
     @pytest.mark.asyncio
     async def test_extractor_read_timeout_is_an_item_failure_without_retry(self, tmp_path):
@@ -550,6 +555,10 @@ async def test_no_pdfs_asks_the_operator(empty_location_flow):
 async def test_change_location_retries_with_the_new_prefix(empty_location_flow):
     result = await empty_location_flow(Command(resume={"option_id": "change_location", "values": {"minio_prefix": "lote1/"}}))
 
+    # D-E: el error, la decisión del operador y el éxito posterior, una sola vez cada uno
+    assert [(e.code, e.level, e.outcome) for e in result["recovery_events"]] == [
+        ("PDF_NONE_FOUND", 2, "reported"), ("PDF_NONE_FOUND", 2, "retried"), ("PDF_NONE_FOUND", 2, "resolved"),
+    ]
 
     assert "__interrupt__" not in result
     assert result["minio_prefix"] == "lote1/" and result["minio_bucket"] == "importacion"
@@ -564,6 +573,7 @@ async def test_confirm_empty_ends_as_an_empty_batch(empty_location_flow):
 
     termination = result["termination"]
     assert (termination["kind"], termination["code"], termination["phase"]) == ("empty_batch", "EMPTY_BATCH", "Ingest")
+    assert [e.outcome for e in result["recovery_events"]] == ["reported", "empty_batch"]
     assert "PDFIngest" not in (result.get("node_errors") or {})
 
 
@@ -572,3 +582,4 @@ async def test_abort_ends_as_a_human_abort(empty_location_flow):
     result = await empty_location_flow(Command(resume={"option_id": "abort"}))
 
     assert (result["termination"]["kind"], result["termination"]["code"]) == ("human_abort", "OPERATOR_ABORTED")
+    assert [e.outcome for e in result["recovery_events"]] == ["reported", "aborted"]

@@ -19,6 +19,7 @@ from langgraph.graph.message import add_messages
 from pydantic import BaseModel, ConfigDict, Field
 
 from core.errors.contract import ErrorContract, merge_node_errors
+from core.errors.recovery import RecoveryEvent, merge_recovery_events
 
 
 # Ruta por defecto para configuraciones de crosswalk
@@ -115,6 +116,8 @@ class State(TypedDict):
     node_errors: NotRequired[Annotated[dict[str, ErrorContract], merge_node_errors]]
     recovery_attempts: NotRequired[dict[str, int]]  # Intentos del agente de N1 por nodo (D10)
     termination: NotRequired[PipelineTermination] # Finalización que detiene el pipeline en el borde de una fase
+    # Pasos de la recuperación de cada error (D-E): de acá salen las métricas de la §4.11 (core/errors/metrics.py)
+    recovery_events: NotRequired[Annotated[list[RecoveryEvent], merge_recovery_events]]
 
     # --- Directorio de Ejecución (Workspace) ---
     workspace_dir: NotRequired[str]   # Ruta de la carpeta del lote: runs/{source_name}_{fecha}_{cant}

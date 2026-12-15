@@ -28,6 +28,7 @@ from core.errors.contract import (  # noqa: F401 (merge_node_errors se reexporta
     merge_node_errors,
 )
 from core.errors.profiles import phase_of
+from core.errors.recovery import RecoveryEvent, recovery_event
 from core.state import PipelineTermination
 
 
@@ -144,12 +145,29 @@ def report(err: ErrorContract) -> dict[str, Any]:
     - Terminal (`fatal`/`unresolved`) → `termination`, que el gate de la fase lee.
     - Cualquier otro → `node_errors[err.node]`: queda abierto hasta que se resuelva.
 
-    También etiqueta la traza de LangSmith del nodo que reporta (D17).
+    También etiqueta la traza de LangSmith del nodo que reporta (D17) y registra el
+    `RecoveryEvent` del error (D-E).
     """
     trace_error(err)
+    events = [reported_event(err)]
     if err.is_terminal:
-        return {"termination": termination_from_error(err)}
-    return {"node_errors": {err.node: err}}
+        return {"termination": termination_from_error(err), "recovery_events": events}
+    return {"node_errors": {err.node: err}, "recovery_events": events}
+
+
+# Nivel que atiende un error abierto, según su categoría (§4.1)
+_HANDLING_LEVEL = {
+    ErrorCategory.TRANSIENT: 0,
+    ErrorCategory.AGENT_RECOVERABLE: 1,
+    ErrorCategory.HUMAN_RECOVERABLE: 2,
+}
+
+
+def reported_event(err: ErrorContract) -> RecoveryEvent:
+    """Evento de un error recién reportado: `fatal`/`unresolved` (nivel 3) o `reported` con su nivel."""
+    if err.is_terminal:
+        return recovery_event(err.node, 3, err.category.value, err.code)
+    return recovery_event(err.node, _HANDLING_LEVEL[err.category], "reported", err.code)
 
 
 def clear_error(node: str) -> dict[str, Any]:

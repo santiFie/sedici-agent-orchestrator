@@ -33,6 +33,7 @@ from core.errors.classifiers import classify_pdf_item
 from core.errors.context import MAX_SAMPLE_ROWS
 from core.errors.contract import ErrorContract
 from core.errors.profiles import phase_of, review_node_name
+from core.errors.recovery import RecoveryEvent, recovery_event, with_events
 from core.errors.report import build_error, clear_error, report
 from core.errors.review import FunctionOption
 from core.errors.transient import is_pdf_transient
@@ -234,16 +235,17 @@ async def pdf_ingest_node(state: State) -> dict[str, Any]:
     failures = [outcome.failure for outcome in outcomes if outcome.failure is not None]
 
     quarantine_path = await asyncio.to_thread(_write_quarantine_csv, failures, workspace_dir) if failures else None
+    events = _item_recovery_events(outcomes)
 
     if not all_metadata:
         message = f"No se pudo extraer ninguno de los {len(pdf_paths)} PDFs del lote."
         logger.error("[PDFIngest] %s Cuarentena: '%s'", message, quarantine_path)
-        return report(build_error(
+        return with_events(report(build_error(
             "PDF_ALL_FAILED", _NODE, message,
             bucket=minio_bucket, prefix=minio_prefix, total=len(pdf_paths), failed=len(failures),
             quarantine_path=quarantine_path,
             sample=[{key: f[key] for key in ("object", "code", "message")} for f in failures[:MAX_SAMPLE_ROWS]],
-        ))
+        )), events)
 
     await asyncio.to_thread(_write_metadata_csv, all_metadata, output_csv_path)
 
@@ -252,7 +254,7 @@ async def pdf_ingest_node(state: State) -> dict[str, Any]:
         len(all_metadata), len(failures), output_csv_path,
     )
 
-    return {"source_csv_path": output_csv_path, "pdf_quarantine_path": quarantine_path}
+    return with_events({"source_csv_path": output_csv_path, "pdf_quarantine_path": quarantine_path}, events)
 
 
 # ---------------------------------------------------------------------------
@@ -367,6 +369,22 @@ async def _ingest_pdf(
             )
         # Fuera del `try`: un bug al mapear la respuesta no es una falla del PDF (nivel 3)
         return _PdfOutcome(record=_map_metadata(pdf_path, metadata), attempts=attempts)
+
+
+def _item_recovery_events(outcomes: list[_PdfOutcome]) -> list[RecoveryEvent]:
+    """
+    Nivel 0 por PDF (D-E): `resolved` si se extrajo después de reintentar, `quarantined` si fue a la
+    cuarentena. Un PDF que salió en el primer intento no tuvo nada que recuperar.
+    """
+    events = []
+    for outcome in outcomes:
+        if outcome.failure is not None:
+            events.append(recovery_event(
+                _NODE, 0, "quarantined", outcome.failure["code"], attempts=outcome.attempts,
+            ))
+        elif outcome.attempts > 1:
+            events.append(recovery_event(_NODE, 0, "resolved", attempts=outcome.attempts))
+    return events
 
 
 async def _gather_all(coros: list[Any]) -> list[_PdfOutcome]:

@@ -29,8 +29,9 @@ from langgraph.types import Command
 
 from core.errors.catalog import ReviewSpec, get_spec
 from core.errors.contract import CATEGORY_LEVEL, ErrorCategory, ErrorContract
-from core.errors.intent import Intent
+from core.errors.intent import Intent, IntentKind
 from core.errors.profiles import get_profile, phase_of, resolve_intent, review_node_name
+from core.errors.recovery import RecoveryEvent, RecoveryOutcome, recovery_event, with_events
 from core.errors.report import clear_error, escalate, trace_error
 from core.state import PipelineTermination
 from core.utils.hitl import CodeBlock, EvidenceBlock, HitlOption, HitlRequest, KeyValueBlock, ask_human
@@ -147,9 +148,14 @@ class HumanReview(ABC, Generic[T]):
         logger.info("[%s] Pausando para revisión humana.", self.node_name)
         response = ask_human(self.request(subject, state, [h.option_for(subject, state) for h in handlers.values()]))
         update = handlers[response.option_id].apply(subject, response.values, state)
-        goto = self.resolve(self.intent(response.option_id, subject), state)
+        intent = self.intent(response.option_id, subject)
+        goto = self.resolve(intent, state)
         logger.info("[%s] Opción '%s' → %s", self.node_name, response.option_id, goto)
-        return Command(update=update, goto=goto)
+        return Command(update=with_events(update, self.recovery_events(subject, intent, update)), goto=goto)
+
+    def recovery_events(self, subject: T, intent: Intent, update: Mapping[str, Any]) -> list[RecoveryEvent]:
+        """Eventos de recuperación de la decisión (D-E). Solo los registran las revisiones de errores."""
+        return []
 
 
 # ---------------------------------------------------------------------------
@@ -236,6 +242,16 @@ _ESCALATION_REASON = {
 }
 
 
+def _decision_outcome(intent: Intent, update: Mapping[str, Any]) -> RecoveryOutcome:
+    """Resultado de una decisión del operador, según su intención y la finalización que dejó."""
+    if intent.kind in (IntentKind.RETRY, IntentKind.RESUME_AT):
+        return "retried"
+    if intent.kind is IntentKind.CONTINUE:
+        return "continued"
+    termination = update.get("termination")
+    return "empty_batch" if termination and termination["kind"] == "empty_batch" else "aborted"
+
+
 class ErrorReview(HumanReview[ErrorContract]):
     """
     Revisión humana del error abierto de un nodo (D13, D20).
@@ -294,6 +310,14 @@ class ErrorReview(HumanReview[ErrorContract]):
 
     def intent(self, option_id: str, subject: ErrorContract) -> Intent:
         return self._review(subject).options[option_id]
+
+    def recovery_events(
+        self, subject: ErrorContract, intent: Intent, update: Mapping[str, Any],
+    ) -> list[RecoveryEvent]:
+        """La decisión del operador sobre el error, en el nivel 2."""
+        return [recovery_event(
+            self.node, 2, _decision_outcome(intent, update), subject.code, error_at=subject.occurred_at,
+        )]
 
     def resolve(self, intent: Intent, state: Mapping[str, Any]) -> str:
         return resolve_intent(self.node, intent)

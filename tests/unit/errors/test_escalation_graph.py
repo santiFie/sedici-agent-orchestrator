@@ -15,6 +15,7 @@ destino en DSpace están en test_dspace_import_flow.py.
 from __future__ import annotations
 
 import asyncio
+import json
 import dataclasses
 
 from types import MappingProxyType
@@ -436,3 +437,53 @@ async def test_review_attends_only_its_own_error(pipeline):
     assert "MetadataReconciliation" in run.calls
     assert values["termination"]["code"] == "DSPACE_COLLECTION_NOT_FOUND"
     assert values["termination"]["cause"].category is ErrorCategory.UNRESOLVED
+
+
+# ---------------------------------------------------------------------------
+# Eventos de recuperación (D-E): el recorrido de cada error queda en el estado
+# ---------------------------------------------------------------------------
+
+def _trail(values: dict) -> list[tuple]:
+    return [(e.node, e.code, e.level, e.outcome) for e in values.get("recovery_events") or []]
+
+
+@pytest.mark.asyncio
+async def test_retry_policy_success_is_a_level_0_resolution(pipeline):
+    """El nodo sale bien en el intento 2: un solo evento N0 `resolved`, sin duplicarse al volver al padre."""
+    run = await pipeline([_DOWN])
+
+    values = await run({**run.state, "workspace_dir": str(run.tmp_path)})
+
+    assert _trail(values) == [("Deduplicate", None, 0, "resolved")]
+    assert values["recovery_events"][0].attempts == 2
+    metrics = json.loads((run.tmp_path / "error_metrics.json").read_text(encoding="utf-8"))
+    assert metrics["pipeline_status"] == "completed"
+    assert (metrics["summary"]["occurrences"], metrics["summary"]["transient_absorbed_rate"]) == (1, 1.0)
+
+
+@pytest.mark.asyncio
+async def test_exhausted_transient_records_the_whole_recovery(pipeline):
+    """N0 agotado → reportado al operador → reintenta → el nodo sale bien (N2 `resolved` con su duración)."""
+    run = await pipeline([_DOWN, _DOWN, _DOWN])
+    await run(run.state)
+
+    values = await run(Command(resume={"option_id": "retry_later"}))
+
+    code = values["recovery_events"][0].code
+    assert _trail(values) == [
+        ("Deduplicate", code, 0, "escalated"),
+        ("Deduplicate", code, 2, "reported"),
+        ("Deduplicate", code, 2, "retried"),
+        ("Deduplicate", code, 2, "resolved"),
+    ]
+    resolved = values["recovery_events"][-1]
+    assert resolved.duration_s is not None and resolved.duration_s >= 0
+
+
+@pytest.mark.asyncio
+async def test_fatal_error_is_a_level_3_event(pipeline):
+    run = await pipeline([DeduplicatorApiError("Error de autenticación: 401", http_status=401)])
+
+    values = await run(run.state)
+
+    assert _trail(values) == [("Deduplicate", "DEDUP_AUTH_REJECTED", 3, "fatal")]
