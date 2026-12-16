@@ -1,0 +1,52 @@
+[
+ [
+  {
+   "left": "Item Title",
+   "replace": "title",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "Authors",
+   "replace": "author",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "Publication Year",
+   "replace": "date",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "Content Type",
+   "replace": "type",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "Item DOI",
+   "replace": "doi",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "Publication Title",
+   "replace": "citation",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  }
+ ],
+ {
+  "original_separator": "||",
+  "replace_separator": "|",
+  "file_delimiter": ",",
+  "separator_regex": "(?<=[a-z])(?=[A-Z])"
+ }
+]

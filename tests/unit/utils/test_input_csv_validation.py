@@ -3,22 +3,33 @@ Tests unitarios para el nodo ValidateInputCSVs (core/nodes/validation_node.py).
 
 Cubre:
   - CSVs válidos de Source y SEDICI pasan sin error.
-  - Archivos inexistentes o vacíos (0 bytes / 0 filas de datos) lanzan ValueError temprano (Fail-Fast).
-  - Source CSV sin título y sin DOI lanza ValueError temprano.
+  - Archivos inexistentes o vacíos (0 bytes / 0 filas de datos) devuelven un `report` fatal
+    (`INPUT_CSV_*`) sin lanzar (D24 de H4).
+  - Source CSV sin título y sin DOI devuelve `INPUT_CSV_MISSING_COLUMNS`.
   - Source CSV sin título pero con DOI es aceptado sin error.
   - Source CSV sin ID genera automáticamente la columna 'id' autoincremental y actualiza 'source_csv_path'.
-  - SEDICI CSV sin columnas requeridas (título o identificador) lanza ValueError.
+  - SEDICI CSV sin columnas requeridas (título o identificador) devuelve `INPUT_CSV_MISSING_COLUMNS`.
   - Ausencia de columnas habituales emite advertencia en el log.
-  - Tolerancia cuando existen errores previos de ingestión (PDFIngest_errors).
+  - El nodo no modifica el estado de entrada: solo devuelve el update.
 """
 
 import os
 import logging
+import re
+
 import pandas as pd
 import pytest
 
 from core.nodes.validation_node import validate_input_csvs_node
 from core.state import State
+
+
+def _assert_reported(updates: dict, code: str, message_pattern: str, file: str) -> None:
+    """El nodo devolvió el `report` de un error fatal con ese code, sin lanzar (D24)."""
+    termination = updates["termination"]
+    assert (termination["kind"], termination["code"], termination["node"]) == ("fatal", code, "ValidateInputCSVs")
+    assert re.search(message_pattern, termination["message"])
+    assert termination["cause"].context["file"] == file
 
 
 @pytest.fixture
@@ -78,8 +89,6 @@ class TestValidateInputCSVsNode:
         updates = validate_input_csvs_node(state)
 
         assert updates == {}
-        assert state.get("source_csv_path") == valid_source_csv
-        assert "ValidateInputCSVs" not in state.get("node_errors", {})
 
     def test_valid_source_without_sedici_csv_passes(self, valid_source_csv):
         """Si repository_csv_path no está presente o es None, solo se valida source y pasa."""
@@ -91,49 +100,45 @@ class TestValidateInputCSVsNode:
         updates = validate_input_csvs_node(state)
         assert updates == {}
 
-    def test_source_csv_missing_in_state_raises_value_error(self):
-        """Si source_csv_path no está en el estado o está vacío, lanza ValueError."""
+    def test_source_csv_missing_in_state_reports_error(self):
+        """Si source_csv_path no está en el estado o está vacío, reporta un error fatal."""
         state: State = {}
 
-        with pytest.raises(ValueError, match="source_csv_path"):
-            validate_input_csvs_node(state)
+        updates = validate_input_csvs_node(state)
 
-        assert "ValidateInputCSVs" in state.get("node_errors", {})
+        _assert_reported(updates, "INPUT_CSV_MISSING", "source_csv_path", file="source")
 
-    def test_source_csv_nonexistent_file_raises_value_error(self, tmp_path):
-        """Si el archivo source_csv_path no existe físicamente, lanza ValueError."""
+    def test_source_csv_nonexistent_file_reports_error(self, tmp_path):
+        """Si el archivo source_csv_path no existe físicamente, reporta un error fatal."""
         nonexistent = str(tmp_path / "does_not_exist.csv")
         state: State = {"source_csv_path": nonexistent}
 
-        with pytest.raises(ValueError, match="no existe"):
-            validate_input_csvs_node(state)
+        updates = validate_input_csvs_node(state)
 
-        assert "ValidateInputCSVs" in state.get("node_errors", {})
+        _assert_reported(updates, "INPUT_CSV_MISSING", "no existe", file="source")
 
-    def test_source_csv_empty_zero_bytes_raises_value_error(self, tmp_path):
-        """Si source_csv_path tiene 0 bytes, lanza ValueError."""
+    def test_source_csv_empty_zero_bytes_reports_error(self, tmp_path):
+        """Si source_csv_path tiene 0 bytes, reporta un error fatal."""
         empty_file = tmp_path / "empty_0bytes.csv"
         empty_file.write_text("")
         state: State = {"source_csv_path": str(empty_file)}
 
-        with pytest.raises(ValueError, match="vacío \\(0 bytes\\)"):
-            validate_input_csvs_node(state)
+        updates = validate_input_csvs_node(state)
 
-        assert "ValidateInputCSVs" in state.get("node_errors", {})
+        _assert_reported(updates, "INPUT_CSV_EMPTY", "vacío \\(0 bytes\\)", file="source")
 
-    def test_source_csv_zero_rows_raises_value_error(self, tmp_path):
-        """Si source_csv_path contiene cabecera pero 0 filas de datos, lanza ValueError."""
+    def test_source_csv_zero_rows_reports_error(self, tmp_path):
+        """Si source_csv_path contiene cabecera pero 0 filas de datos, reporta un error fatal."""
         header_only = tmp_path / "header_only.csv"
         header_only.write_text("id,title,author\n")
         state: State = {"source_csv_path": str(header_only)}
 
-        with pytest.raises(ValueError, match="no contiene filas de datos"):
-            validate_input_csvs_node(state)
+        updates = validate_input_csvs_node(state)
 
-        assert "ValidateInputCSVs" in state.get("node_errors", {})
+        _assert_reported(updates, "INPUT_CSV_EMPTY", "no contiene filas de datos", file="source")
 
-    def test_source_without_title_and_without_doi_raises_value_error(self, tmp_path):
-        """Si source_csv_path no tiene columna de título ni columna de DOI, lanza ValueError temprano."""
+    def test_source_without_title_and_without_doi_reports_error(self, tmp_path):
+        """Si source_csv_path no tiene columna de título ni columna de DOI, reporta un error fatal temprano."""
         csv_file = tmp_path / "no_title_no_doi.csv"
         df = pd.DataFrame([
             {"id": "1", "author": "Smith, J.", "date": "2024", "type": "Article"}
@@ -142,10 +147,9 @@ class TestValidateInputCSVsNode:
 
         state: State = {"source_csv_path": str(csv_file)}
 
-        with pytest.raises(ValueError, match="no contiene columna de título ni de DOI"):
-            validate_input_csvs_node(state)
+        updates = validate_input_csvs_node(state)
 
-        assert "ValidateInputCSVs" in state.get("node_errors", {})
+        _assert_reported(updates, "INPUT_CSV_MISSING_COLUMNS", "no contiene columna de título ni de DOI", file="source")
 
     def test_source_without_title_but_with_doi_accepted(self, tmp_path):
         """Si no tiene columna título pero tiene DOI, se permite continuar para enriquecimiento."""
@@ -158,8 +162,7 @@ class TestValidateInputCSVsNode:
         state: State = {"source_csv_path": str(csv_file)}
 
         updates = validate_input_csvs_node(state)
-        # No debe lanzar error
-        assert "ValidateInputCSVs" not in state.get("node_errors", {})
+        assert "termination" not in updates
 
     def test_source_without_id_generates_autoincremental_id(self, tmp_path):
         """Si no hay columna identificadora candidata, genera 'id' autoincremental (1, 2, 3...)."""
@@ -183,7 +186,7 @@ class TestValidateInputCSVsNode:
 
         expected_new_path = str(workspace_dir / "source_with_id.csv")
         assert updates.get("source_csv_path") == expected_new_path
-        assert state.get("source_csv_path") == expected_new_path
+        assert state["source_csv_path"] == str(csv_file)  # el estado de entrada no se modifica
         assert os.path.isfile(expected_new_path)
 
         df_generated = pd.read_csv(expected_new_path)
@@ -192,20 +195,19 @@ class TestValidateInputCSVsNode:
         assert list(df_generated["id"]) == [1, 2, 3]
         assert list(df_generated["title"]) == ["Paper One", "Paper Two", "Paper Three"]
 
-    def test_sedici_csv_nonexistent_raises_value_error(self, valid_source_csv, tmp_path):
-        """Si repository_csv_path apunta a un archivo inexistente, lanza ValueError."""
+    def test_sedici_csv_nonexistent_reports_error(self, valid_source_csv, tmp_path):
+        """Si repository_csv_path apunta a un archivo inexistente, reporta un error fatal."""
         state: State = {
             "source_csv_path": valid_source_csv,
             "repository_csv_path": str(tmp_path / "no_sedici.csv"),
         }
 
-        with pytest.raises(ValueError, match="repository_csv_path no existe"):
-            validate_input_csvs_node(state)
+        updates = validate_input_csvs_node(state)
 
-        assert "ValidateInputCSVs" in state.get("node_errors", {})
+        _assert_reported(updates, "INPUT_CSV_MISSING", "repository_csv_path no existe", file="repository")
 
-    def test_sedici_csv_empty_zero_bytes_raises_value_error(self, valid_source_csv, tmp_path):
-        """Si repository_csv_path está vacío (0 bytes), lanza ValueError."""
+    def test_sedici_csv_empty_zero_bytes_reports_error(self, valid_source_csv, tmp_path):
+        """Si repository_csv_path está vacío (0 bytes), reporta un error fatal."""
         empty_repo = tmp_path / "empty_repo.csv"
         empty_repo.write_text("")
 
@@ -214,13 +216,12 @@ class TestValidateInputCSVsNode:
             "repository_csv_path": str(empty_repo),
         }
 
-        with pytest.raises(ValueError, match="repository_csv_path está vacío"):
-            validate_input_csvs_node(state)
+        updates = validate_input_csvs_node(state)
 
-        assert "ValidateInputCSVs" in state.get("node_errors", {})
+        _assert_reported(updates, "INPUT_CSV_EMPTY", "repository_csv_path está vacío", file="repository")
 
-    def test_sedici_csv_missing_title_raises_value_error(self, valid_source_csv, tmp_path):
-        """Si repository_csv_path no contiene dc.title ni title, lanza ValueError."""
+    def test_sedici_csv_missing_title_reports_error(self, valid_source_csv, tmp_path):
+        """Si repository_csv_path no contiene dc.title ni title, reporta un error fatal."""
         bad_sedici = tmp_path / "sedici_no_title.csv"
         df = pd.DataFrame([
             {"id": "1", "dc.identifier.uri": "http://sedici/handle/1", "date": "2024"}
@@ -232,13 +233,12 @@ class TestValidateInputCSVsNode:
             "repository_csv_path": str(bad_sedici),
         }
 
-        with pytest.raises(ValueError, match="columna de título SEDICI"):
-            validate_input_csvs_node(state)
+        updates = validate_input_csvs_node(state)
 
-        assert "ValidateInputCSVs" in state.get("node_errors", {})
+        _assert_reported(updates, "INPUT_CSV_MISSING_COLUMNS", "columna de título SEDICI", file="repository")
 
-    def test_sedici_csv_missing_identifier_raises_value_error(self, valid_source_csv, tmp_path):
-        """Si repository_csv_path no contiene identificador SEDICI (dc.identifier.uri, etc.), lanza ValueError."""
+    def test_sedici_csv_missing_identifier_reports_error(self, valid_source_csv, tmp_path):
+        """Si repository_csv_path no contiene identificador SEDICI (dc.identifier.uri, etc.), reporta un error fatal."""
         bad_sedici = tmp_path / "sedici_no_id.csv"
         df = pd.DataFrame([
             {"id": "1", "dc.title": "Sample Title", "date": "2024"}
@@ -250,10 +250,9 @@ class TestValidateInputCSVsNode:
             "repository_csv_path": str(bad_sedici),
         }
 
-        with pytest.raises(ValueError, match="columna de identificador SEDICI"):
-            validate_input_csvs_node(state)
+        updates = validate_input_csvs_node(state)
 
-        assert "ValidateInputCSVs" in state.get("node_errors", {})
+        _assert_reported(updates, "INPUT_CSV_MISSING_COLUMNS", "columna de identificador SEDICI", file="repository")
 
     def test_missing_habitual_columns_logs_warning(self, tmp_path, caplog):
         """Si faltan columnas habituales ('author', 'date', 'issn', 'type'), se emite logger.warning."""
@@ -270,18 +269,14 @@ class TestValidateInputCSVsNode:
 
         assert any("Columnas habituales ausentes" in record.message for record in caplog.records)
 
-    def test_skip_validation_on_pdf_ingest_errors(self, tmp_path):
-        """Si ya existen errores previos en PDFIngest, la validación se omite sin lanzar excepción."""
-        empty_file = tmp_path / "source_from_pdfs.csv"
-        empty_file.write_text("")
-
-        state: State = {
-            "source_csv_path": str(empty_file),
-            "node_errors": {"PDFIngest_errors": "Error de conexión MinIO"},
-        }
+    def test_invalid_input_does_not_modify_state(self, tmp_path):
+        """El error se devuelve en el update y no se escribe en el estado de entrada (efecto 3 de §1 en H4)."""
+        state: State = {"source_csv_path": str(tmp_path / "no_existe.csv")}
 
         updates = validate_input_csvs_node(state)
-        assert updates == {}
+
+        assert "termination" in updates
+        assert state == {"source_csv_path": str(tmp_path / "no_existe.csv")}
 
     def test_source_with_doi_only_generates_synthetic_id(self, tmp_path):
         """Un CSV con columna 'doi' pero sin ID genera 'id' sintético y marca synthetic_id_column."""
@@ -299,7 +294,7 @@ class TestValidateInputCSVsNode:
 
         updates = validate_input_csvs_node(state)
         assert updates.get("synthetic_id_column") == "id"
-        assert state.get("synthetic_id_column") == "id"
+        assert "synthetic_id_column" not in state
 
         df_res = pd.read_csv(updates["source_csv_path"])
         assert "id" in df_res.columns

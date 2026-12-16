@@ -60,10 +60,11 @@ class MockRun:
         self.outputs = outputs
 
 
+@pytest.mark.asyncio
 @pytest.mark.eval
 @pytest.mark.langsmith(test_suite_name="Source_To_Generic_Regex_React_Agent")
 @pytest.mark.parametrize("case", _load_cases(), ids=lambda c: c["id_caso"])
-def test_regex_react_agent(case: dict[str, Any], require_real_llm, tmp_path: Path):
+async def test_regex_react_agent(case: dict[str, Any], require_real_llm, tmp_path: Path):
     """
     Verifica que el agente ReAct infiera o descarte correctamente expresiones regulares.
     """
@@ -95,7 +96,7 @@ def test_regex_react_agent(case: dict[str, Any], require_real_llm, tmp_path: Pat
         openrouter_model=config.CROSSWALK_MODEL,
     ).resolve()
 
-    detected_regex = _phase2b_react_regex(
+    detected_regex = await _phase2b_react_regex(
         llm=llm,
         csv_path=str(csv_file),
         column=column_name,

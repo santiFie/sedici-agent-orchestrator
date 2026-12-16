@@ -258,7 +258,6 @@ class State(TypedDict):
     source_csv_path: str
     source_name: str
     dspace_collection: str
-    import_validate_only: bool
 
     # --- NUEVO: Tipo de fuente de entrada ---
     input_source_type: NotRequired[Literal["csv", "pdf_minio", "pdf_local"]]

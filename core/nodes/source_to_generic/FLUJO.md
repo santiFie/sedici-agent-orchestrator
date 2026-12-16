@@ -18,91 +18,44 @@ y validación (determinista, sin LLM secundario).
 CSV fuente
    │
    ▼
-┌─────────────────────────────────────────────────┐
-│ FASE 1 — Mapeo de columnas (LLM, 1 herramienta) │
-│                                                  │
-│ Prompt: crosswalk_agent.md                       │
-│ Tool:   save_column_mappings(mappings)            │
-│                                                  │
-│ El LLM analiza cabeceras + 3 filas de muestra   │
-│ y propone el array de mappings hacia el formato  │
-│ genérico. NO recibe información de separadores.  │
-│                                                  │
-│ Máx. 3 iteraciones. Si no produce resultado,     │
-│ fallback a mapeo 1:1 automático.                 │
-└───────────────────┬─────────────────────────────┘
-                    │ mappings[]
-                    ▼
-┌─────────────────────────────────────────────────┐
-│ FASE 2a — Detección Python del separador        │
-│                                                  │
-│ Función: detect_separator(values)  [helpers.py] │
-│                                                  │
-│ Lee los valores reales de las columnas mapeadas  │
-│ a 'author' / 'subject' y clasifica el separador │
-│ sin invocar ningún LLM:                          │
-│                                                  │
-│  1. Prueba literales: ||, |, ;;, ;, ,,           │
-│     → si >50% de filas contienen el literal:    │
-│       type="literal", value="<sep>"              │
-│                                                  │
-│  2. Prueba patrones del catálogo REGEX_STRATEGIES│
-│     - r"(?<=[a-z])(?=[A-Z])"  (autores concat.) │
-│     - r"\.\s+(?=[A-Z])"       (punto+esp+may.)  │
-│     → si >50% de filas producen >1 token:       │
-│       type="regex", value="<patrón>"             │
-│                                                  │
-│  3. Si ninguno matchea → type="unknown"          │
-└───────────────────┬─────────────────────────────┘
-                    │
-          ┌─────────┴──────────┐
-          │ ¿type == "unknown"?│
-          └─────────┬──────────┘
-                    │ Sí
-                    ▼
-┌─────────────────────────────────────────────────┐
-│ FASE 2b — ReAct focalizado (solo si "unknown")  │
-│                                                  │
-│ Agente mínimo: solo tiene test_regex_on_samples  │
-│ Máx. 5 iteraciones. Criterio de aceptación:     │
-│   >50% de filas con >1 token en el split        │
-│                                                  │
-│ Si no converge → fallback a literal="||"         │
-└───────────────────┬─────────────────────────────┘
-                    │ separator_info
-                    ▼
-┌─────────────────────────────────────────────────┐
-│ FASE 3 — Construcción del config JSON           │
-│                                                  │
-│ Combina mappings[] + separator_info + delimiter  │
-│ y escribe crosswalk_config_<source>.json         │
-│                                                  │
-│ Si type="literal" → original_separator=<value>  │
-│ Si type="regex"   → separator_regex=<pattern>   │
-│                      original_separator="||"     │
-└───────────────────┬─────────────────────────────┘
-                    │
-                    ▼
-┌─────────────────────────────────────────────────┐
-│ FASE 4 — Validación determinista (sin LLM)      │
-│                                                  │
-│ Función: _validate_config_deterministic()        │
-│                                                  │
-│ Ejecuta el crosswalk sobre 3 filas reales.       │
-│ Verifica:                                        │
-│   ✓ Columnas críticas presentes: id, title,      │
-│     author, date                                 │
-│   ✓ Si 'author' tiene valores largos, deben      │
-│     contener '|' (separador aplicado)            │
-│                                                  │
-│ Si faltan columnas críticas: reintenta Fase 1   │
-│ con feedback (1 sola vez).                       │
-└───────────────────┬─────────────────────────────┘
-                    │
-                    ▼
-           Config guardado ✓
-     state["source_crosswalk_config"]
+FASE 1 — Mapeo de columnas (LLM)
+   Prompt: crosswalk_agent.md · Tool: save_column_mappings(mappings)
+   El guardrail corrige mayúsculas en `left`, fuerza required=false y registra
+   qué mapeos descartó y por qué. Si el LLM falla, el error es fatal.
+   │
+   ▼
+FASE 2a — Separador entre candidatos deterministas (detect_separator)
+   Lee la columna completa de author/subject (sin valores múltiples → no hay separador).
+   Candidatos: literales conocidos, símbolos de los datos y regex aprobados.
+   El LLM elige viendo hasta 5 filas con varios valores, antes y después.
+   La elección se verifica con la heurística de 3 señales.
+   │ ninguno sirve
+   ▼
+FASE 2b — ReAct (_phase2b_react_regex, máx. 5 iteraciones)
+   Recibe por qué falló el anterior. Cada patrón se prueba sobre toda la columna;
+   el final también tiene que pasar la heurística.
+   │ regex desconocido, o ninguno
+   ▼
+SeparatorRegexReview (nodo HITL)
+   accept · edit (regex) · literal (texto) · reject (no separar)
+   │
+   ▼
+FASE 3 — Config JSON (crosswalk_config_<source>.json)
+   │
+   ▼
+FASE 4 — Validación determinista (_validate_config_deterministic)
+   Ejecuta el crosswalk sobre 3 filas y verifica las columnas críticas.
+   Si faltan: un reintento que conserva los mapeos válidos. Si el reintento cambió
+   la columna de autores o de temas, repite la Fase 2 (puede volver al HITL).
+   Si sigue inválido: CROSSWALK_CONFIG_INVALID → ErrorReview (regenerar o abortar).
+   Si falla el servicio: ErrorReview (reintentar más tarde), sin gastar LLM.
+   │
+   ▼
+state["source_crosswalk_config"]
 ```
+
+Un regex aprobado por el operador se guarda en la base de regex conocidos recién cuando el
+config que lo usa pasa la Fase 4.
 
 ---
 
@@ -110,27 +63,25 @@ CSV fuente
 
 | Archivo | Rol |
 |---|---|
-| `node.py` | Nodo principal; orquesta las cuatro fases |
-| `helpers.py` | Funciones de soporte: `detect_separator()`, `_validate_config_deterministic()`, `_read_csv_head()`, etc. |
-| `agent_prompts/crosswalk_agent.md` | Prompt de Fase 1: solo mapeo de columnas |
-| `agent_prompts/separator_validator.md` | [Legado] Ya no se usa en el flujo principal |
+| `node.py` | Nodos `GenerateSourceCrosswalkConfig`, `SeparatorRegexReview` y `FinalizeSourceCrosswalkConfig` |
+| `helpers.py` | `detect_separator()`, `_validate_config_deterministic()`, caché de configs y drift |
+| `separators.py` | Lógica determinista: muestras, candidatos y heurística de 3 señales |
+| `agent_prompts/crosswalk_agent.md` | Prompt de la Fase 1 |
+| `agent_prompts/separator_selector.md` | Prompt de la Fase 2a |
+| `agent_prompts/regex_react_agent.md` | Prompt de la Fase 2b |
 
 ---
 
-## Catálogo de separadores (`_REGEX_STRATEGIES`)
+## Heurística de 3 señales (`evaluate_separator`)
 
-Definido en `helpers.py`. Para agregar una nueva estrategia conocida, añadir una tupla
-`(re.compile(patrón), "regex", patrón_canónico)` a la lista `_REGEX_STRATEGIES`:
+Se aplica a las filas con evidencia clara de varios valores. El separador se rechaza si alguna
+señal aparece en más del 20 % de ellas:
 
-```python
-_REGEX_STRATEGIES: list[tuple] = [
-    # Autores concatenados: "G. AadE. AakvaagB. Abbott"
-    (re.compile(r"(?<=[a-z])(?=[A-Z])"), "regex", r"(?<=[a-z])(?=[A-Z])"),
-    # Autores con punto+espacio: "Doe J. Smith A."
-    (re.compile(r"\.\s+(?=[A-Z])"), "regex", r"\.\s+(?=[A-Z])"),
-    # Agregar nuevas estrategias aquí ↓
-]
-```
+| Señal | Ejemplo |
+|---|---|
+| Sub-segmentación | `"Pérez, J; Gómez, A"` queda entero |
+| Sobre-segmentación | `"Pérez, J., Gómez, A."` separado por `,` deja iniciales sueltas |
+| Pérdida de texto | `(\.)(?=[A-Z])` borra el punto de la inicial: el motor usa `re.sub`, no `re.split` |
 
 ---
 
@@ -145,15 +96,21 @@ El LLM tiene dificultades cuando se le pide resolver simultáneamente:
 Dividirlos en fases con responsabilidades únicas reduce la interferencia cognitiva y
 mejora la tasa de éxito de ambas tareas.
 
-### ¿Por qué Python-first para el separador?
+### ¿Por qué candidatos deterministas y supervisión del LLM?
 
-Los separadores más comunes (`||`, `;`, regex de autores concatenados) son detectables
-con reglas deterministas simples. Invocar un LLM para esto agrega latencia, costo y
-variabilidad innecesaria. El LLM (ReAct) entra solo cuando Python no alcanza.
+Python arma los candidatos y verifica el resultado; el LLM solo elige entre particiones que ya
+están calculadas. El LLM distingue un autor de dos donde una regla no puede, y la heurística evita
+que una elección equivocada llegue al config.
+
+### ¿Por qué nunca se asume un separador?
+
+Antes, si nada servía, se usaba `||` sin avisar y los autores quedaban pegados. Ahora decide el
+operador (D19 de H6).
 
 ### ¿Por qué validación determinista?
 
-El validador LLM secundario (`_validate_separator_with_llm`) fallaba porque:
+Hubo un validador LLM secundario (`_validate_separator_with_llm`, con el prompt
+`separator_validator.md`). Se eliminó del código porque:
 1. No entendía la mecánica de `re.sub()` sobre zero-width assertions.
 2. Producía falsos negativos que el agente principal no sabía cómo corregir.
 

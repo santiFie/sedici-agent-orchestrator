@@ -21,15 +21,19 @@ El directorio `tests/unit/` aloja las pruebas unitarias del pipeline de importac
 La suite unitaria abarca los siguientes dominios arquitectónicos:
 
 - **Estructura y Topología de Grafos (`test_graph_structure.py`):** Validación de la compilación de `StateGraph`, presencia de nodos obligatorios y consistencia de las aristas.
+- **Flujo de importación a DSpace (`test_dspace_import_flow.py`):** Validación de credenciales y colección con HITL, *dry-run* obligatorio y aprobación antes de la importación definitiva (hallazgo H2): las credenciales se releen del `.env` al reintentar, un 40X vuelve al HITL, un 50X es fatal y ningún fallo de la importación queda en silencio. La aprobación muestra el resumen del lote (filas de la fuente, PDFs en cuarentena, filas para revisión manual, duplicados descartados y enriquecimiento).
+- **Ejecución fuera de LangGraph Server (`test_graph_checkpointer.py`, H10):** el grafo padre real con `create_graph(InMemorySaver())` se pausa en el HITL de un subgrafo y se reanuda en el mismo thread hasta `FinalizePipeline`; sin checkpointer la pausa no se puede reanudar.
+- **HITL deterministas al reanudar (`test_hitl_resume_determinism.py`):** `ErrorReview[Deduplicate]` y `SeparatorRegexReview` en nodos propios (hallazgo H3): al reanudar no se vuelve a llamar al LLM, se aplica la propuesta que vio el operador, un *abort* nunca se descarta y las respuestas inválidas vuelven a preguntar.
+- **Gates entre fases (`test_pipeline_gates.py`):** Corte del pipeline cuando un subgrafo termina con un error sin resolver o con una finalización (hallazgo H1): la fase siguiente no se ejecuta, el cierre fija `pipeline_status` y los errores inesperados siguen propagándose.
 - **Transformaciones de Metadatos (`test_source_to_generic.py`, `test_target_crosswalk_agent.py`):** Mapeo de columnas fuente al esquema canónico y al formato SEDICI mediante funciones locales y heurísticas.
 - **Componentes Especializados (Subdirectorios):**
   - **[clients/](clients/README.md):** Manejo de resiliencia HTTP, parsing de respuestas, manejo de JWT y pruebas aisladas de clientes de deduplicación y crosswalk (`test_crosswalk_client.py`, `test_deduplicator_client.py`).
   - **[nodes/](nodes/README.md):** Aislamiento de cada uno de los 13+ nodos LangGraph mediante inyección de mocks, validación de invariantes del paquete SAF (`test_saf_invariants.py`) y comportamiento de `test_target_crosswalk_agent.py`.
   - **[tools/](tools/README.md):** Motores locales de crosswalk y transformaciones CSV (`CsvHandler`, `Crosswalk`, deduplicador).
-  - **[utils/](utils/README.md):** Text fixers deterministas, detectores heurísticos de anomalías OCR y validación temprana Fail-Fast de CSVs.
-  - **[agent/](agent/README.md):** Agente reactivo de recuperación de errores, transacciones atómicas `CsvTransaction`, arnés de pruebas del curador (`test_metadata_curator_harness.py`) y evaluación de estrategias de curación sin LLM real.
+  - **[utils/](utils/README.md):** Text fixers deterministas, detectores heurísticos de anomalías OCR, validación temprana Fail-Fast de CSVs y contrato único de HITL.
+  - **[agent/](agent/README.md):** Helpers y parsing del agente curador de metadatos y su arnés con tools simuladas (`test_metadata_curator_harness.py`).
   - **[enrichers/](enrichers/README.md):** Clientes de consulta a APIs bibliográficas con payloads emulados (Crossref, OpenAlex, OpenLibrary).
-  - **[memory/](memory/README.md):** Almacenamiento y recuperación jerárquica de episodios de error (CBR - Case-Based Reasoning).
+  - **[errors/](errors/README.md):** Contrato de error unificado (H4): catálogo de codes, escalamiento, `error_handler`, migración de los nodos y `ErrorReview`.
 
 ---
 

@@ -13,9 +13,8 @@ def base_state(tmp_path):
     """Estado sintético mínimo para tests de nodos."""
     return {
         "source_name": "test_source",
-        "dspace_collection": "123456789/1",
+        "dspace_collection": "556c4151-fbb8-4b3a-84b5-d2a8eb12a19f",
         "workspace_dir": str(tmp_path),
-        "import_validate_only": False,
         "input_source_type": "csv",
         "node_errors": {},
     }

@@ -16,7 +16,7 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 import pytest
-import requests
+import httpx
 
 from core.clients.base_client import JwtRestClient
 from core.clients.crosswalk_client import CrosswalkApiError, CrosswalkClient
@@ -41,7 +41,7 @@ class TestCrosswalkClientInitialization:
         assert client.poll_timeout == 300.0
         assert client.base_url.startswith("http")
         assert client._authenticated is False
-        assert isinstance(client._session, requests.Session)
+        assert isinstance(client._session, httpx.AsyncClient)
 
     def test_custom_configuration_values(self):
         client = CrosswalkClient(
@@ -57,13 +57,14 @@ class TestCrosswalkClientInitialization:
 class TestCrosswalkClientAuthentication:
     """Verifica autenticación lazy JWT y manejo de credenciales."""
 
-    def test_lazy_login_sets_jwt_bearer_header(self):
+    @pytest.mark.asyncio
+    async def test_lazy_login_sets_jwt_bearer_header(self):
         client = CrosswalkClient(base_url="http://localhost:8000")
         assert client._authenticated is False
         assert "Authorization" not in client._session.headers
 
-        mock_response = MagicMock(spec=requests.Response)
-        mock_response.ok = True
+        mock_response = MagicMock(spec=httpx.Response)
+        mock_response.is_success = True
         mock_response.status_code = 200
         mock_response.json.return_value = {"access": "jwt-access-token-123", "refresh": "ref-xyz"}
 
@@ -72,7 +73,7 @@ class TestCrosswalkClientAuthentication:
             mock_config.CROSSWALK_API_USERNAME = "test_user"
             mock_config.CROSSWALK_API_PASSWORD = "test_password"
 
-            client._ensure_authenticated()
+            await client._ensure_authenticated()
 
             assert client._authenticated is True
             assert client._session.headers.get("Authorization") == "Bearer jwt-access-token-123"
@@ -82,22 +83,24 @@ class TestCrosswalkClientAuthentication:
             )
 
             # Una segunda invocación no debe repetir la petición de login (lazy auth)
-            client._ensure_authenticated()
+            await client._ensure_authenticated()
             assert mock_post.call_count == 1
 
-    def test_login_missing_credentials_raises_error(self):
+    @pytest.mark.asyncio
+    async def test_login_missing_credentials_raises_error(self):
         client = CrosswalkClient()
         with patch("core.clients.base_client.config") as mock_config:
             mock_config.CROSSWALK_API_USERNAME = None
             mock_config.CROSSWALK_API_PASSWORD = None
 
             with pytest.raises(CrosswalkApiError, match="Credenciales no configuradas"):
-                client.login()
+                await client.login()
 
-    def test_login_rejected_credentials_raises_error(self):
+    @pytest.mark.asyncio
+    async def test_login_rejected_credentials_raises_error(self):
         client = CrosswalkClient(base_url="http://localhost:8000")
-        mock_response = MagicMock(spec=requests.Response)
-        mock_response.ok = False
+        mock_response = MagicMock(spec=httpx.Response)
+        mock_response.is_success = False
         mock_response.status_code = 401
         mock_response.text = "Credenciales incorrectas"
 
@@ -107,77 +110,134 @@ class TestCrosswalkClientAuthentication:
             mock_config.CROSSWALK_API_PASSWORD = "wrong"
 
             with pytest.raises(CrosswalkApiError, match="Error de autenticación: 401"):
-                client.login()
+                await client.login()
 
 
 class TestCrosswalkClientPollingTimeout:
     """Verifica el comportamiento y timeouts durante el polling asíncrono."""
 
-    def test_polling_timeout_raises_crosswalk_api_error(self):
+    @pytest.mark.asyncio
+    async def test_polling_timeout_raises_crosswalk_api_error(self):
         client = CrosswalkClient(
             base_url="http://localhost:8000",
             poll_interval=0.01,
             poll_timeout=0.03,
         )
 
-        mock_404_resp = MagicMock(spec=requests.Response)
-        mock_404_resp.status_code = 404
+        in_progress = MagicMock(spec=httpx.Response)
+        in_progress.is_success = True
+        in_progress.status_code = 200
+        in_progress.json.return_value = {"status": "IN_PROGRESS", "progress": 0}
 
-        with patch.object(client._session, "get", return_value=mock_404_resp):
-            with pytest.raises(CrosswalkApiError, match="Timeout: el resultado del job 42 no estuvo disponible"):
-                client._download_result(job_id=42)
+        with patch.object(client._session, "get", return_value=in_progress):
+            with pytest.raises(CrosswalkApiError, match="Timeout: el job 42 no terminó") as info:
+                await client._download_result(job_id=42)
+            assert info.value.timed_out is True
 
-    def test_poll_for_result_alias_raises_timeout(self):
+    @pytest.mark.asyncio
+    async def test_poll_for_result_alias_raises_timeout(self):
         client = CrosswalkClient(
             base_url="http://localhost:8000",
             poll_interval=0.01,
             poll_timeout=0.03,
         )
 
-        mock_404_resp = MagicMock(spec=requests.Response)
-        mock_404_resp.status_code = 404
+        in_progress = MagicMock(spec=httpx.Response)
+        in_progress.is_success = True
+        in_progress.status_code = 200
+        in_progress.json.return_value = {"status": "IN_PROGRESS", "progress": 0}
 
-        with patch.object(client._session, "get", return_value=mock_404_resp):
+        with patch.object(client._session, "get", return_value=in_progress):
             with pytest.raises(CrosswalkApiError, match="Timeout"):
-                client._poll_for_result(job_id=99)
+                await client._poll_for_result(job_id=99)
 
 
 class TestCrosswalkClientErrorHandling:
     """Verifica la respuesta ante códigos 5xx y expiración de token 401."""
 
-    def test_backend_5xx_on_submit_raises_crosswalk_api_error(self, tmp_path: Path):
+    @pytest.mark.asyncio
+    async def test_backend_5xx_on_submit_raises_crosswalk_api_error(self, tmp_path: Path):
         client = CrosswalkClient(base_url="http://localhost:8000")
         csv_file = tmp_path / "test.csv"
         cfg_file = tmp_path / "test.json"
         csv_file.write_text("a,b\n1,2")
         cfg_file.write_text("{}")
 
-        mock_500 = MagicMock(spec=requests.Response)
-        mock_500.ok = False
+        mock_500 = MagicMock(spec=httpx.Response)
+        mock_500.is_success = False
         mock_500.status_code = 500
         mock_500.text = "Internal Server Error"
 
         with patch.object(client, "_ensure_authenticated"), \
              patch.object(client._session, "post", return_value=mock_500):
             with pytest.raises(CrosswalkApiError, match="Error al enviar job de crosswalk: 500"):
-                client._submit_job(str(csv_file), str(cfg_file), {})
+                await client._submit_job(str(csv_file), str(cfg_file), {})
 
-    def test_backend_5xx_on_download_raises_crosswalk_api_error(self):
+    @pytest.mark.asyncio
+    async def test_backend_5xx_on_download_raises_crosswalk_api_error(self):
         client = CrosswalkClient(
             base_url="http://localhost:8000",
             poll_interval=0.01,
             poll_timeout=1.0,
         )
 
-        mock_502 = MagicMock(spec=requests.Response)
+        mock_502 = MagicMock(spec=httpx.Response)
+        mock_502.is_success = False
         mock_502.status_code = 502
         mock_502.text = "Bad Gateway"
 
         with patch.object(client._session, "get", return_value=mock_502):
-            with pytest.raises(CrosswalkApiError, match="Error inesperado al descargar resultado del job 10: 502"):
-                client._download_result(job_id=10)
+            with pytest.raises(CrosswalkApiError, match="Error al consultar estado del job 10: 502") as info:
+                await client._download_result(job_id=10)
+            assert info.value.http_status == 502
 
-    def test_jwt_token_expiration_401_triggers_renewal_and_retry(self, tmp_path: Path):
+    @pytest.mark.asyncio
+    async def test_failed_job_reports_its_observations_without_waiting_for_the_timeout(self):
+        """El estado `FAILED` se detecta en el primer polling (antes se esperaban los 300 s de 404)."""
+        client = CrosswalkClient(base_url="http://localhost:8000", poll_interval=0.01, poll_timeout=60)
+
+        failed = MagicMock(spec=httpx.Response)
+        failed.is_success = True
+        failed.status_code = 200
+        failed.json.return_value = {"status": "FAILED", "progress": 0, "observations": "KeyError('title')"}
+
+        with patch.object(client._session, "get", return_value=failed):
+            with pytest.raises(CrosswalkApiError, match="falló en el servidor: KeyError") as info:
+                await client._download_result(job_id=7)
+        assert info.value.job_id == 7 and info.value.timed_out is False
+        assert "KeyError" in info.value.detail
+
+    @pytest.mark.asyncio
+    async def test_result_is_not_downloaded_while_the_job_is_in_progress(self):
+        """
+        El backend sirve `result.csv` mientras lo escribe (con 20.000 filas, el primer 200 traía 1.002
+        líneas de 20.001): no se descarga hasta que el job está `FINISHED`.
+        """
+        client = CrosswalkClient(base_url="http://localhost:8000", poll_interval=0.01, poll_timeout=5)
+        statuses = iter(["IN_PROGRESS", "IN_PROGRESS", "FINISHED"])
+        downloads = []
+
+        async def get(url, *args, **kwargs):
+            response = MagicMock(spec=httpx.Response)
+            response.is_success = True
+            response.status_code = 200
+            if url.endswith("/resources/"):
+                downloads.append(next_status[0])
+                response.content = b"id\n1\n2\n"
+            else:
+                next_status[0] = next(statuses)
+                response.json.return_value = {"status": next_status[0], "progress": 0}
+            return response
+
+        next_status = ["IN_PROGRESS"]
+        with patch.object(client._session, "get", new=get):
+            result = await client._download_result(job_id=1)
+
+        assert result == b"id\n1\n2\n"
+        assert downloads == ["FINISHED"]  # una sola descarga, con el job terminado
+
+    @pytest.mark.asyncio
+    async def test_jwt_token_expiration_401_triggers_renewal_and_retry(self, tmp_path: Path):
         """
         Simula una respuesta 401 por token JWT expirado durante la llamada de submit.
         Verifica que se active la renovación del token via login y se reintente la petición con éxito.
@@ -191,18 +251,18 @@ class TestCrosswalkClientErrorHandling:
         csv_file.write_text("col1,col2\nval1,val2")
         cfg_file.write_text("{}")
 
-        resp_401 = MagicMock(spec=requests.Response)
-        resp_401.ok = False
+        resp_401 = MagicMock(spec=httpx.Response)
+        resp_401.is_success = False
         resp_401.status_code = 401
         resp_401.text = "Token has expired"
 
-        resp_200 = MagicMock(spec=requests.Response)
-        resp_200.ok = True
+        resp_200 = MagicMock(spec=httpx.Response)
+        resp_200.is_success = True
         resp_200.status_code = 200
         resp_200.json.return_value = {"id": 77}
 
-        login_resp = MagicMock(spec=requests.Response)
-        login_resp.ok = True
+        login_resp = MagicMock(spec=httpx.Response)
+        login_resp.is_success = True
         login_resp.status_code = 200
         login_resp.json.return_value = {"access": "renewed-token-456"}
 
@@ -219,14 +279,14 @@ class TestCrosswalkClientErrorHandling:
                 return resp_401
             return resp_200
 
-        def submit_with_auto_refresh(csv_path, config_path, description):
+        async def submit_with_auto_refresh(csv_path, config_path, description):
             try:
-                return original_submit(csv_path, config_path, description)
+                return await original_submit(csv_path, config_path, description)
             except CrosswalkApiError as exc:
                 if "401" in str(exc):
                     # Re-login y reintento transparente
-                    client.login()
-                    return original_submit(csv_path, config_path, description)
+                    await client.login()
+                    return await original_submit(csv_path, config_path, description)
                 raise
 
         with patch.object(client._session, "post", side_effect=post_with_auth_refresh), \
@@ -234,7 +294,7 @@ class TestCrosswalkClientErrorHandling:
             mock_config.CROSSWALK_API_USERNAME = "user"
             mock_config.CROSSWALK_API_PASSWORD = "pass"
 
-            job_id = submit_with_auto_refresh(str(csv_file), str(cfg_file), {})
+            job_id = await submit_with_auto_refresh(str(csv_file), str(cfg_file), {})
             assert job_id == 77
             assert client._session.headers["Authorization"] == "Bearer renewed-token-456"
 
@@ -242,7 +302,8 @@ class TestCrosswalkClientErrorHandling:
 class TestCrosswalkClientFullFlow:
     """Verifica el flujo exitoso completo con simulación integral de endpoints."""
 
-    def test_full_crosswalk_flow_success(self, tmp_path: Path):
+    @pytest.mark.asyncio
+    async def test_full_crosswalk_flow_success(self, tmp_path: Path):
         client = CrosswalkClient(
             base_url="http://localhost:8000",
             poll_interval=0.01,
@@ -255,27 +316,31 @@ class TestCrosswalkClientFullFlow:
         cfg_file.write_text(json.dumps({"mappings": []}))
 
         # Mock Login
-        login_resp = MagicMock(spec=requests.Response)
-        login_resp.ok = True
+        login_resp = MagicMock(spec=httpx.Response)
+        login_resp.is_success = True
         login_resp.status_code = 200
         login_resp.json.return_value = {"access": "token-valid-99"}
 
         # Mock Submit
-        submit_resp = MagicMock(spec=requests.Response)
-        submit_resp.ok = True
+        submit_resp = MagicMock(spec=httpx.Response)
+        submit_resp.is_success = True
         submit_resp.status_code = 200
         submit_resp.json.return_value = {"id": 105}
 
-        # Mock Download (1er intento 404, 2do intento 200 OK con CSV transformado)
-        poll_404 = MagicMock(spec=requests.Response)
-        poll_404.status_code = 404
+        # Polling del estado (1er intento IN_PROGRESS, 2do FINISHED) y descarga del CSV transformado
+        def job_status(status):
+            response = MagicMock(spec=httpx.Response)
+            response.is_success = True
+            response.status_code = 200
+            response.json.return_value = {"status": status, "progress": 0}
+            return response
 
         expected_csv_bytes = b"title,author,date\nTitulo Test,Autor Test,2024\n"
-        poll_200 = MagicMock(spec=requests.Response)
-        poll_200.status_code = 200
-        poll_200.content = expected_csv_bytes
+        download = MagicMock(spec=httpx.Response)
+        download.status_code = 200
+        download.content = expected_csv_bytes
 
-        poll_attempts = [poll_404, poll_200]
+        poll_attempts = [job_status("IN_PROGRESS"), job_status("FINISHED")]
 
         def mock_post(url, *args, **kwargs):
             if "/api/auth/login/" in url:
@@ -286,6 +351,8 @@ class TestCrosswalkClientFullFlow:
 
         def mock_get(url, *args, **kwargs):
             if "/api/tool/crosswalk/jobs/105/resources/" in url:
+                return download
+            if "/api/tool/crosswalk/jobs/105/" in url:
                 return poll_attempts.pop(0)
             raise ValueError(f"URL inesperada: {url}")
 
@@ -295,7 +362,7 @@ class TestCrosswalkClientFullFlow:
             mock_config.CROSSWALK_API_USERNAME = "user_api"
             mock_config.CROSSWALK_API_PASSWORD = "pass_api"
 
-            result_bytes = client.run_crosswalk(str(csv_file), str(cfg_file))
+            result_bytes = await client.run_crosswalk(str(csv_file), str(cfg_file))
 
             assert result_bytes == expected_csv_bytes
             assert client._authenticated is True

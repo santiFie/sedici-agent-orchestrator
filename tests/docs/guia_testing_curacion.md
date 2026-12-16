@@ -165,8 +165,8 @@ Esto sustituye la implementación real de `re_extract_with_ocr.func` por un lamb
      → ToolNode ejecuta .func(pdf_path=...)
      → El mock retorna {"texto_extraido": "Estimacion de texturas", ...}
 6. El LLM recibe esa respuesta como ToolMessage
-7. El LLM integra el resultado y genera la corrección final (JSON estructurado)
-8. parsear_respuesta_agente() extrae las correcciones del JSON del LLM
+7. El LLM integra el resultado y escribe su decisión
+8. El nodo structure_answer pide la respuesta final con with_structured_output y la deja en `corrections`
 9. Se busca la corrección correspondiente al ID de la fila de input
 10. Se comparan los campos de la corrección contra expected_output
 ```

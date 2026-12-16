@@ -18,7 +18,7 @@ a servicios reales:
 
 Los casos de prueba están ordenados secuencialmente:
   - Topology & Diagnostics: Verificación de compilación y conectividad con servicios.
-  - Caso 1 (Dry-Run / Validación): Ejecución completa con import_validate_only=True.
+  - Caso 1 (Dry-Run / Validación): Ejecución completa hasta la aprobación posterior al dry-run.
   - Caso 2 (Importación Real): Ingesta física y persistente en colección de pruebas.
   - Caso 3 (Bypass LLM): Flujo con esquema genérico curado (resuelto 100% en Nivel 1).
   - Caso 4 (Idempotencia): Reutilización de configuración de crosswalk preexistente.
@@ -33,6 +33,9 @@ from typing import Any, Optional
 
 import pandas as pd
 import pytest
+
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.types import Command
 
 from core.clients.crosswalk_client import CrosswalkClient
 from core.state import State
@@ -52,8 +55,22 @@ GENERIC_RECONCILED_CSV = os.path.join(RECONCILED_INPUTS_DIR, "reconciled_sample_
 REMNANTS_RECONCILED_CSV = os.path.join(RECONCILED_INPUTS_DIR, "reconciled_sample_with_remnants.csv")
 
 # Colección destino de pruebas en DSpace
-DEFAULT_TEST_COLLECTION = "556c4151-fbb8-4b3a-84b5-d2a8eb12a19f"
+DEFAULT_TEST_COLLECTION = "100835f9-07d8-46c9-b5e5-e3e958239c3b"
 TEST_DSPACE_COLLECTION = os.getenv("TEST_DSPACE_COLLECTION", DEFAULT_TEST_COLLECTION)
+
+
+async def _run_export_subgraph(state: State, approve: bool = False) -> dict:
+    """
+    Ejecuta el subgrafo hasta el HITL de ApproveImport (posterior al dry-run).
+
+    Con `approve=True` reanuda aprobando la importación definitiva.
+    """
+    subgraph = await build_export_subgraph(checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "test-export-subgraph"}}
+    final_state = await subgraph.ainvoke(state, config)
+    if approve:
+        final_state = await subgraph.ainvoke(Command(resume={"option_id": "approve"}), config)
+    return final_state
 
 
 
@@ -185,7 +202,7 @@ class TestExportSubgraphTopology:
 
     @pytest.mark.asyncio
     async def test_compilacion_y_nodos_presentes(self):
-        """El subgrafo compila correctamente y registra los 5 nodos en secuencia lineal."""
+        """El subgrafo compila correctamente y registra sus nodos, incluidos los de validación e importación."""
         subgraph = await build_export_subgraph()
 
         assert subgraph is not None
@@ -196,6 +213,11 @@ class TestExportSubgraphTopology:
             "MapToSediciFormat",
             "MetadataCorrections",
             "GenerateSafToImport",
+            "ValidateDspaceTarget",
+            "ErrorReview[ValidateDspaceTarget]",
+            "DryRunImport",
+            "ErrorReview[DryRunImport]",
+            "ApproveImport",
             "ImportToDspace",
         }
         for node in expected_nodes:
@@ -205,11 +227,12 @@ class TestExportSubgraphTopology:
 class TestExportServicesHealth:
     """Diagnóstico preliminar de los servicios reales requeridos para los tests de integración."""
 
-    def test_servicio_crosswalk_disponible(self):
+    @pytest.mark.asyncio
+    async def test_servicio_crosswalk_disponible(self):
         """El servicio de backend de Crosswalk responde y permite autenticación JWT."""
-        client = CrosswalkClient()
-        client.login()
-        assert client._authenticated is True, "Debe haberse autenticado exitosamente contra Crosswalk."
+        async with CrosswalkClient() as client:
+            await client.login()
+            assert client._authenticated is True, "Debe haberse autenticado exitosamente contra Crosswalk."
 
     def test_servicio_dspace_disponible_y_coleccion_accesible(self):
         """DSpace REST API responde, autentica credenciales y la colección de prueba existe."""
@@ -247,7 +270,7 @@ class TestExportSubgraphDryRun:
           2. MapToSediciFormat: Transforma el CSV reconciliado vía API de Crosswalk.
           3. MetadataCorrections: Normaliza delimitadores a || y códigos de idioma ISO.
           4. GenerateSafToImport: Empaqueta los ítems en carpetas SAF con dublin_core.xml.
-          5. ImportToDspace: Ejecuta DSpace Scripts API con -v (validate only).
+          5. ValidateDspaceTarget + DryRunImport: valida el destino y ejecuta la Scripts API con -v.
         """
         assert os.path.isfile(REMNANTS_RECONCILED_CSV), (
             f"CSV de entrada reconciliado no encontrado en '{REMNANTS_RECONCILED_CSV}'."
@@ -278,13 +301,11 @@ class TestExportSubgraphDryRun:
             "saf_output_path": saf_output_dir,
             "dspace_collection": TEST_DSPACE_COLLECTION,
             "import_mapfile_path": import_mapfile_path,
-            "import_validate_only": True,
             "import_exclude_bitstreams": True,
         }
 
         # Ejecutar subgrafo completo
-        subgraph = await build_export_subgraph()
-        final_state = await subgraph.ainvoke(state)
+        final_state = await _run_export_subgraph(state)
 
         # 1. Evaluar configuración de crosswalk hacia SEDICI generada por el agente LLM
         expected_config_path = os.path.join(workspace_dir, f"config_{source_name}_to_sedici.json")
@@ -319,7 +340,7 @@ class TestExportSubgraphDryRun:
 # ===========================================================================
 class TestExportSubgraphRealImport:
     """
-    Ejecuta el subgrafo realizando una importación física real (import_validate_only=False).
+    Ejecuta el subgrafo realizando una importación física real (aprobada en el HITL de ApproveImport).
     Verifica la generación del mapfile y la consulta REST del ítem persistido en DSpace.
     """
 
@@ -360,12 +381,10 @@ class TestExportSubgraphRealImport:
             "saf_output_path": saf_output_dir,
             "dspace_collection": TEST_DSPACE_COLLECTION,
             "import_mapfile_path": import_mapfile_path,
-            "import_validate_only": False,
             "import_exclude_bitstreams": True,
         }
 
-        subgraph = await build_export_subgraph()
-        await subgraph.ainvoke(state)
+        await _run_export_subgraph(state, approve=True)
 
         # 1. Verificar artefactos intermedios
         _assert_sedici_csv_conformance(sedici_ready_path, expected_rows)
@@ -445,12 +464,10 @@ class TestExportSubgraphBypassLLM:
             "saf_output_path": saf_output_dir,
             "dspace_collection": TEST_DSPACE_COLLECTION,
             "import_mapfile_path": import_mapfile_path,
-            "import_validate_only": True,
             "import_exclude_bitstreams": True,
         }
 
-        subgraph = await build_export_subgraph()
-        final_state = await subgraph.ainvoke(state)
+        final_state = await _run_export_subgraph(state)
 
         # Verificar que el archivo de configuración fue generado exitosamente
         target_config = final_state.get("sedici_target_crosswalk_config")
@@ -518,12 +535,10 @@ class TestExportSubgraphIdempotency:
             "saf_output_path": saf_output_dir,
             "dspace_collection": TEST_DSPACE_COLLECTION,
             "import_mapfile_path": import_mapfile_path,
-            "import_validate_only": True,
             "import_exclude_bitstreams": True,
         }
 
-        subgraph = await build_export_subgraph()
-        final_state = await subgraph.ainvoke(state)
+        final_state = await _run_export_subgraph(state)
 
         # Debe mantener exactamente la misma ruta de configuración que se le pasó
         assert final_state.get("sedici_target_crosswalk_config") == custom_config_path

@@ -47,7 +47,6 @@ from core.nodes.source_to_generic.helpers import (  # noqa: F401
     _create_validation_sample,
     GENERIC_COLUMNS,
     _build_generic_columns_description,
-    _validate_separator_with_llm,
 )
 from core.nodes.pipeline_nodes import (  # noqa: F401
     _run_crosswalk,
@@ -213,7 +212,6 @@ from core.nodes.source_to_generic.helpers import (  # noqa: F401
     _create_validation_sample,
     GENERIC_COLUMNS,
     _build_generic_columns_description,
-    _validate_separator_with_llm,
 )
 from core.nodes.pipeline_nodes import (  # noqa: F401
     _run_crosswalk,

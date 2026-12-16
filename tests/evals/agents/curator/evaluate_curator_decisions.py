@@ -37,7 +37,6 @@ from langsmith import Client, evaluate, aevaluate
 from core.agent.metadata_curator_agent import (
     build_metadata_curator_agent,
     construir_mensaje_curacion,
-    parsear_respuesta_agente,
 )
 from tests.evals.metrics.curator_metrics import CURATOR_EVALUATORS
 
@@ -124,8 +123,7 @@ async def predict(inputs: dict[str, Any]) -> dict[str, Any]:
     state = {"messages": [mensaje]}
 
     final_state = await agente.ainvoke(state, config={"recursion_limit": 15})
-    ultima_respuesta = final_state["messages"][-1]
-    correcciones = parsear_respuesta_agente(ultima_respuesta.content)
+    correcciones = final_state["corrections"]
 
     corr = next((c for c in correcciones if c.get("id") == fila_input["id"]), {})
 

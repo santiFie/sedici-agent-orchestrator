@@ -6,6 +6,7 @@ venv/
 .langgraph/
 GEMINI.md
 AGENTS.md
+CLAUDE.md
 .agents/
 .langgraph_api/
 .opencode/
@@ -16,3 +17,6 @@ AGENTS.md
 !tests/evals/datasets/*.json
 *.bin
 site/
+docs/architecture/*
+docs/manejo_errores/*
+docs/investigacion/*

@@ -172,3 +172,10 @@ def test_metadata_reconciliation_with_custom_id_and_citation_propagation():
         # Y debe haberse actualizado la columna de origen original 'Journal/Book'
         assert df_rec.at[0, "Journal/Book"] == "Nature Medicine"
 
+
+
+def test_step_registry_matches_node_functions():
+    """Cada paso de PIPELINE_STEPS tiene su función en _NODE_FUNCTIONS (y viceversa)."""
+    from core.graph import _NODE_FUNCTIONS, get_step_node_names
+
+    assert set(get_step_node_names()) == set(_NODE_FUNCTIONS)

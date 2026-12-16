@@ -5,28 +5,28 @@
       "filter": "",
       "left": "Item DOI",
       "replace": "doi",
-      "required": true
+      "required": false
     },
     {
       "default": null,
       "filter": "",
       "left": "Publication Title",
       "replace": "title",
-      "required": true
+      "required": false
     },
     {
       "default": null,
       "filter": "trim",
       "left": "Authors",
       "replace": "author",
-      "required": true
+      "required": false
     },
     {
       "default": null,
       "filter": "",
       "left": "Publication Year",
       "replace": "date",
-      "required": true
+      "required": false
     }
   ],
   {

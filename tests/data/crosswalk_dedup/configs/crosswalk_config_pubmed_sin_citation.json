@@ -1,0 +1,51 @@
+[
+ [
+  {
+   "left": "PMID",
+   "replace": "id",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "Title",
+   "replace": "title",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "Authors",
+   "replace": "author",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "Publication Year",
+   "replace": "date",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "DOI",
+   "replace": "doi",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "Journal/Book",
+   "replace": "citation",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  }
+ ],
+ {
+  "original_separator": ", ",
+  "replace_separator": "|",
+  "file_delimiter": ","
+ }
+]

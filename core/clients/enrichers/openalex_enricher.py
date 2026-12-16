@@ -15,15 +15,8 @@ Flujo típico:
 import logging
 from typing import Any, Optional
 
-import requests
-from tenacity import (
-    retry,
-    retry_if_exception_type,
-    stop_after_attempt,
-    wait_exponential,
-)
-
-from core.clients.enrichers.base_enricher import BaseEnricher, BaseEnricherError
+import httpx
+from core.clients.enrichers.base_enricher import BaseEnricher, BaseEnricherError, EnricherServiceError, retry_transient
 from core.utils.config import config
 
 logger = logging.getLogger(__name__)
@@ -59,21 +52,16 @@ class OpenAlexEnricher(BaseEnricher):
     def _url(self, path: str) -> str:
         return f"{self.base_url}{path}"
 
-    @retry(
-        retry=retry_if_exception_type(requests.RequestException),
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=2, max=10),
-        reraise=True,
-    )
-    def _get(self, path: str, params: dict) -> dict:
-        """GET con reintentos exponenciales. Devuelve JSON o {} en 404."""
-        response = self._session.get(self._url(path), params=params, timeout=self._timeout)
+    @retry_transient
+    async def _get(self, path: str, params: dict) -> dict:
+        """GET con reintentos ante errores transitorios. Devuelve JSON o {} en 404."""
+        response = await self._session.get(self._url(path), params=params)
         if response.status_code == 404:
             return {}
         response.raise_for_status()
         return response.json()
 
-    def enrich_by_title(self, title: str, schema: str = "sedici") -> dict:
+    async def enrich_by_title(self, title: str, schema: str = "sedici") -> dict:
         """
         Busca el trabajo académico más relevante por título y retorna sus metadatos.
 
@@ -86,19 +74,22 @@ class OpenAlexEnricher(BaseEnricher):
 
         Returns:
             Diccionario con metadatos enriquecidos o vacío si no se encontró.
+
+        Raises:
+            EnricherServiceError: si no se pudo consultar a OpenAlex.
         """
         if not title or not str(title).strip():
             return {}
 
         try:
-            data = self._get("/works", params={
+            data = await self._get("/works", params={
                 "search": str(title).strip(),
                 "per-page": 1,
                 "mailto": self._email,
             })
-        except requests.RequestException as exc:
+        except (httpx.HTTPError, ValueError) as exc:  # ValueError: la respuesta no es JSON
             logger.warning("[OpenAlexEnricher] Error al buscar título '%s': %s", title[:60], exc)
-            return {}
+            raise EnricherServiceError(self.provider_name, exc) from exc
 
         results = data.get("results", [])
         if not results:
@@ -107,7 +98,7 @@ class OpenAlexEnricher(BaseEnricher):
         parsed = self.parse_response(results[0])
         return self.map_by_schema(parsed, schema)
 
-    def enrich_by_issn(self, issn: str, schema: str = "sedici") -> dict:
+    async def enrich_by_issn(self, issn: str, schema: str = "sedici") -> dict:
         """
         Busca el trabajo académico por ISSN y retorna sus metadatos.
 
@@ -117,6 +108,9 @@ class OpenAlexEnricher(BaseEnricher):
 
         Returns:
             Diccionario con metadatos enriquecidos o vacío si no se encontró.
+
+        Raises:
+            EnricherServiceError: si no se pudo consultar a OpenAlex.
         """
         if not issn or not str(issn).strip():
             return {}
@@ -124,14 +118,14 @@ class OpenAlexEnricher(BaseEnricher):
         issn_clean = str(issn).replace("-", "").strip()
 
         try:
-            data = self._get("/works", params={
+            data = await self._get("/works", params={
                 "filter": f"ids.issn:{issn_clean}",
                 "per-page": 1,
                 "mailto": self._email,
             })
-        except requests.RequestException as exc:
+        except (httpx.HTTPError, ValueError) as exc:  # ValueError: la respuesta no es JSON
             logger.warning("[OpenAlexEnricher] Error al buscar ISSN '%s': %s", issn_clean, exc)
-            return {}
+            raise EnricherServiceError(self.provider_name, exc) from exc
 
         results = data.get("results", [])
         if not results:

@@ -27,11 +27,13 @@ from typing import Any
 from core.agent.metadata_curator_agent import (
     build_metadata_curator_agent,
     construir_mensaje_curacion,
-    parsear_respuesta_agente,
 )
+from core.errors.artifacts import ArtifactReadError
+from core.errors.report import build_error, report
 from core.state import State
 from core.utils.config import config
 from core.utils.heuristic_detectors import triar_registros
+from core.utils.llm_errors import is_llm_unavailable
 from core.utils.text_fixers import aplicar_correctores_programaticos
 from langsmith import traceable
 
@@ -109,16 +111,17 @@ class CsvHandler:
         Lee un CSV y devuelve la lista de registros como dicts.
 
         Returns:
-            Lista de registros. Lista vacía si el archivo no puede leerse.
+            Lista de registros (vacía solo si el CSV no tiene filas).
+
+        Raises:
+            ArtifactReadError: si el CSV no se puede leer. No se devuelve una lista vacía: el nodo
+                seguiría sin curar nada y sin avisar.
         """
-        registros: list[dict] = []
         try:
             with open(csv_path, newline="", encoding="utf-8") as fh:
-                for row in csv.DictReader(fh):
-                    registros.append(dict(row))
-        except Exception as exc:
-            logger.error("[CsvHandler] Error leyendo CSV '%s': %s", csv_path, exc)
-        return registros
+                return [dict(row) for row in csv.DictReader(fh)]
+        except (OSError, UnicodeDecodeError, csv.Error) as exc:
+            raise ArtifactReadError(csv_path, "csv", str(exc)) from exc
 
     @staticmethod
     def write(registros: list[dict], output_path: str) -> None:
@@ -347,6 +350,10 @@ class CurationOrchestrator:
 
         Returns:
             Tupla (fila_original, correccion_o_None, error_str_o_None).
+
+        Raises:
+            Exception: si no hay LLM disponible (`is_llm_unavailable`). Le pasaría lo mismo a
+                todas las filas, así que falla el nodo (D15) en lugar de marcar el lote entero.
         """
         async with semaphore:
             try:
@@ -355,13 +362,14 @@ class CurationOrchestrator:
                     {"messages": [mensaje]},
                     config={"recursion_limit": 15},
                 )
-                respuesta_texto = self._extract_agent_response(resultado)
-                correcciones = parsear_respuesta_agente(respuesta_texto)
+                correcciones = resultado.get("corrections") or []
                 corr = next((c for c in correcciones if c.get("id") == fila.get("id")), None)
                 if not corr and correcciones:
                     corr = correcciones[0]
                 return fila, corr, None
             except Exception as exc:
+                if is_llm_unavailable(exc):
+                    raise
                 logger.error(
                     "[CurationOrchestrator] Error en curación de fila id='%s': %s",
                     fila.get("id", "?"),
@@ -378,6 +386,7 @@ class CurationOrchestrator:
         Invoca al MetadataCuratorAgent procesando cada fila de forma individual
         y concurrente (Scatter-Gather) mediante asyncio.gather y control de semáforo.
         Aísla los fallos por fila para que un error en un registro no afecte a los demás.
+        Si el agente no se puede construir o no hay LLM disponible, la excepción sale del nodo.
 
         Args:
             filas_sospechosas: Filas pre-procesadas por los correctores.
@@ -389,12 +398,7 @@ class CurationOrchestrator:
         if not filas_sospechosas:
             return [], []
 
-        try:
-            agente = await build_metadata_curator_agent()
-        except Exception as exc:
-            logger.error("[CurationOrchestrator] Error inicializando agente curador: %s", exc)
-            stats.errores += len(filas_sospechosas)
-            return [], self._mark_all_as_error(filas_sospechosas, exc)
+        agente = await build_metadata_curator_agent()
 
         max_concurrency = getattr(config, "CURATION_MAX_CONCURRENCY", 5)
         semaphore = asyncio.Semaphore(max_concurrency)
@@ -406,10 +410,17 @@ class CurationOrchestrator:
         )
 
         tasks = [
-            self._curate_single_row(agente, fila, semaphore)
+            asyncio.create_task(self._curate_single_row(agente, fila, semaphore))
             for fila in filas_sospechosas
         ]
-        resultados = await asyncio.gather(*tasks)
+        try:
+            resultados = await asyncio.gather(*tasks)
+        except BaseException:
+            # `gather` no cancela a las demás: seguirían llamando al LLM con el nodo ya terminado
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
 
         curadas: list[dict] = []
         marcadas: list[dict] = []
@@ -444,15 +455,6 @@ class CurationOrchestrator:
         return curadas, marcadas
 
     @staticmethod
-    def _extract_agent_response(resultado: dict) -> str:
-        """Extrae el último mensaje de texto de la respuesta del agente."""
-        mensajes = resultado.get("messages", [])
-        for msg in reversed(mensajes):
-            if hasattr(msg, "content") and isinstance(msg.content, str):
-                return msg.content
-        return ""
-
-    @staticmethod
     def _merge_correction(fila: dict, correccion: dict) -> dict:
         """Aplica los campos corregidos por el agente sobre la fila, preservando las notas."""
         _EXCLUIR = {"id", "correction_notes", "_curation"}
@@ -475,18 +477,6 @@ class CurationOrchestrator:
                 for k, v in correccion.items()
             )
         )
-
-    @staticmethod
-    def _mark_all_as_error(filas: list[dict], exc: Exception) -> list[dict]:
-        """Marca todas las filas como error cuando el agente falla completamente."""
-        marcadas: list[dict] = []
-        for fila in filas:
-            fila_resultado = dict(fila)
-            _limpiar_metadatos_internos(fila_resultado)
-            fila_resultado["curation_needed"] = True
-            fila_resultado["correction_notes"] = f"Error en agente curador: {exc}"
-            marcadas.append(fila_resultado)
-        return marcadas
 
 
 # ---------------------------------------------------------------------------
@@ -543,13 +533,11 @@ async def curate_metadata_node(state: State) -> dict[str, Any]:
             "Asegurate de que el PDFIngest se ejecutó antes o de que el path esté configurado."
         )
 
-    if not os.path.isfile(source_csv):
+    if not await asyncio.to_thread(os.path.isfile, source_csv):
         logger.error("[CurateMetadata] CSV fuente no encontrado: '%s'", source_csv)
-        return {
-            "curated_csv_path": source_csv,
-            "pending_to_review_csv_path": None,
-            "curation_stats": {"error": f"CSV no encontrado: {source_csv}"},
-        }
+        return report(build_error(
+            "SOURCE_CSV_MISSING", "CurateMetadata", f"No existe el CSV a curar: '{source_csv}'.", path=source_csv,
+        ))
 
     output_csv = os.path.join(workspace_dir, "curated_from_pdfs.csv")
     pending_csv = os.path.join(workspace_dir, "pending_to_review.csv")
@@ -559,11 +547,11 @@ async def curate_metadata_node(state: State) -> dict[str, Any]:
         source_csv, config.CURATION_ANOMALY_THRESHOLD,
     )
 
-    registros = CsvHandler.read(source_csv)
+    registros = await asyncio.to_thread(CsvHandler.read, source_csv)
 
     if not registros:
         logger.warning("[CurateMetadata] CSV vacío. Escribiendo sin cambios a '%s'.", output_csv)
-        CsvHandler.write([], output_csv)
+        await asyncio.to_thread(CsvHandler.write, [], output_csv)
         return {
             "curated_csv_path": output_csv,
             "pending_to_review_csv_path": None,
@@ -575,10 +563,10 @@ async def curate_metadata_node(state: State) -> dict[str, Any]:
     orchestrator = CurationOrchestrator(threshold=config.CURATION_ANOMALY_THRESHOLD)
     result = await orchestrator.run(registros)
 
-    CsvHandler.write(result.curadas, output_csv)
+    await asyncio.to_thread(CsvHandler.write, result.curadas, output_csv)
 
     if result.pendientes:
-        CsvHandler.write(result.pendientes, pending_csv)
+        await asyncio.to_thread(CsvHandler.write, result.pendientes, pending_csv)
         logger.warning(
             "[CurateMetadata] %d ítem(s) pendientes de revisión → '%s'. "
             "Requieren revisión manual antes de continuar.",

@@ -124,7 +124,6 @@ TEST_CASES: list[dict] = [
         "source_name": "unlp_doaj",
         "repository_csv_path": os.path.join(DATA_DIR, "crosswalk_dedup", "repository", "export_10915_all.csv"),
         "dspace_collection": "556c4151-fbb8-4b3a-84b5-d2a8eb12a19f",
-        "import_validate_only": False,
         "input_source_type": "csv",
         "enrichment_enabled": True,
         "import_exclude_bitstreams": True,
@@ -137,7 +136,6 @@ TEST_CASES: list[dict] = [
     #     "source_name": "openalex",
     #     "repository_csv_path": os.path.join(DATA_DIR, "crosswalk_dedup", "repository", "export_10915_all.csv"),
     #     "dspace_collection": "556c4151-fbb8-4b3a-84b5-d2a8eb12a19f",
-    #     "import_validate_only": True,
     #     "input_source_type": "csv",
     #     "enrichment_enabled": True,
     #     "import_exclude_bitstreams": True,
@@ -152,7 +150,6 @@ TEST_CASES: list[dict] = [
     #     "minio_prefix": "",
     #     "repository_csv_path": os.path.join(DATA_DIR, "crosswalk_dedup", "repository", "export_10915_all.csv"),
     #     "dspace_collection": "556c4151-fbb8-4b3a-84b5-d2a8eb12a19f",
-    #     "import_validate_only": True,
     #     "input_source_type": "pdf_minio",
     #     "enrichment_enabled": True,
     #     "import_exclude_bitstreams": True,
@@ -210,7 +207,7 @@ EXPERIMENT_METADATA: dict = {
     "crosswalk_model": config.CROSSWALK_MODEL,
     # Hash git del .md del prompt — se calcula automáticamente
     "prompt_crosswalk_agent": _git_hash("agent_prompts/crosswalk_agent.md"),
-    "prompt_separator_validator": _git_hash("agent_prompts/separator_validator.md"),
+    "prompt_separator_selector": _git_hash("agent_prompts/separator_selector.md"),
     # Observaciones libres sobre esta corrida (modificar antes de ejecutar)
     "notes": "",
 }
@@ -254,7 +251,6 @@ def predict_pipeline(inputs: dict) -> dict:
             "minio_prefix": inputs.get("minio_prefix", ""),
             "repository_csv_path": tmp_repo,
             "dspace_collection": inputs.get("dspace_collection", "556c4151-fbb8-4b3a-84b5-d2a8eb12a19f"),
-            "import_validate_only": inputs.get("import_validate_only", True),
             "input_source_type": inputs.get("input_source_type", "csv"),
             "workspace_dir": tmp_dir,
             "enrichment_enabled": inputs.get("enrichment_enabled", True),
@@ -685,7 +681,6 @@ def run_evaluation():
             "minio_prefix": case.get("minio_prefix", ""),
             "repository_csv_path": case.get("repository_csv_path", ""),
             "dspace_collection": case.get("dspace_collection", "556c4151-fbb8-4b3a-84b5-d2a8eb12a19f"),
-            "import_validate_only": case.get("import_validate_only", False),
             "input_source_type": case.get("input_source_type", "csv"),
             "enrichment_enabled": case.get("enrichment_enabled", True),
             "import_exclude_bitstreams": case.get("import_exclude_bitstreams", True),

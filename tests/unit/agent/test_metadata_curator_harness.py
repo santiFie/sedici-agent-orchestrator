@@ -15,14 +15,11 @@ import asyncio
 import contextlib
 import json
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from core.agent.metadata_curator_agent import (
-    construir_mensaje_curacion,
-    parsear_respuesta_agente,
-)
+from core.agent.metadata_curator_agent import construir_mensaje_curacion
 from core.utils.config import config
 
 
@@ -74,8 +71,7 @@ class TestMetadataCuratorHarnessMocked:
         for intento in range(3):
             try:
                 final_state = asyncio.run(agente.ainvoke(state, config={"recursion_limit": 15}))
-                ultima_respuesta = final_state["messages"][-1]
-                return parsear_respuesta_agente(ultima_respuesta.content)
+                return final_state["corrections"]
             except Exception as e:
                 if intento < 2 and ("Connection error" in str(e) or "429" in str(e)):
                     time.sleep(2)
@@ -99,8 +95,8 @@ class TestMetadataCuratorHarnessMocked:
         ) if ocr_mock else contextlib.nullcontext(), \
              patch.object(
             __import__("core.agent.metadata_curator_agent", fromlist=["validate_with_enrichers"]).validate_with_enrichers,
-            "func",
-            side_effect=lambda **kwargs: enricher_mock,
+            "coroutine",
+            new=AsyncMock(side_effect=lambda **kwargs: enricher_mock),
         ) if enricher_mock else contextlib.nullcontext():
 
             correcciones = self._invocar_agente(agente_curador_fixture, fila_input)
@@ -119,3 +115,5 @@ class TestMetadataCuratorHarnessMocked:
                     f"Fallo en {key}: esperado '{expected_value}', obtenido '{actual_value}'.\n"
                     f"Respuesta completa: {correccion}"
                 )
+            for field in caso.get("forbidden_output_fields", []):
+                assert field not in correccion, f"El agente no debía tocar '{field}'. Respuesta: {correccion}"

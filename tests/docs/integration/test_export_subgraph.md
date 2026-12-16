@@ -57,8 +57,8 @@ El diseño de las pruebas responde a la necesidad de validar la coherencia integ
 ### E. Interacción con DSpace Scripts API
 - **Autenticación:** Negociación exitosa de cookies CSRF y tokens JWT.
 - **Monitoreo:** Polling asíncrono sobre `/api/system/processes/{id}` hasta alcanzar `processStatus == "COMPLETED"`.
-- **Modo Dry-Run (`import_validate_only=True`):** DSpace valida los esquemas y consistencia sin persistir datos en la base de datos (ideal para CI y corridas periódicas).
-- **Modo Real (`import_validate_only=False`):** Persistencia física en la colección destino, emisión del `mapfile.txt` y validación de existencia vía API REST de búsqueda (`/api/discover/search/objects?query=handle:"..."`).
+- **Dry-Run (`DryRunImport`, siempre antes de importar):** DSpace valida los esquemas y consistencia sin persistir datos en la base de datos (ideal para CI y corridas periódicas).
+- **Importación definitiva (`ImportToDspace`, tras aprobar en `ApproveImport`):** Persistencia física en la colección destino, emisión del `mapfile.txt` y validación de existencia vía API REST de búsqueda (`/api/discover/search/objects?query=handle:"..."`).
 
 ---
 

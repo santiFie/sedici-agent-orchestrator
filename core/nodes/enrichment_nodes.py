@@ -17,10 +17,17 @@ garantizar determinismo y eficiencia en lotes grandes.
 
 Se realiza un health check pre-lote para detectar APIs indisponibles
 antes de iterar sobre el CSV.
+
+Concurrencia: las filas son independientes, así que se enriquecen varias a la
+vez, hasta `ENRICHMENT_MAX_CONCURRENCY`, acotadas con un semáforo global. Dentro
+de una fila las estrategias siguen en secuencia, para respetar el orden de
+confiabilidad de la cadena. Como cada fila hace un request a la vez, el límite
+de filas en vuelo es también el límite de requests simultáneos.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from dataclasses import dataclass
@@ -30,12 +37,14 @@ import pandas as pd
 from langsmith import traceable
 
 from core.clients.enrichers.base_enricher import BaseEnricher, BaseEnricherError
+from core.errors.report import build_error, report
 from core.clients.enrichers.provider_factory import EnricherFactory
 from core.clients.enrichers.crossref_enricher import CrossrefEnricherError
 from core.clients.enrichers.openalex_enricher import OpenAlexEnricherError
 from core.clients.enrichers.doi_negotiation_enricher import DOINegotiationEnricherError
 from core.clients.enrichers.openlibrary_enricher import OpenLibraryEnricherError
 from core.state import State
+from core.utils.config import config
 
 logger = logging.getLogger(__name__)
 
@@ -103,7 +112,9 @@ class EnrichmentChain:
     Cadena de responsabilidad para enriquecer una fila de metadatos.
 
     Itera sobre las estrategias en orden y retorna el primer resultado
-    no vacío. Si ninguna estrategia produce datos, la fila se omite.
+    no vacío. Si ninguna estrategia produce datos, la fila se omite. Un proveedor
+    que falla no corta la cadena: la fila cuenta como error solo si ninguna de
+    las otras estrategias la pudo enriquecer.
 
     Agregar un nuevo proveedor es tan simple como añadir una nueva
     `EnrichmentStrategy` a la lista y registrar el enriquecedor en `EnricherFactory`.
@@ -119,38 +130,38 @@ class EnrichmentChain:
         self._providers = providers
         self._health = health
 
-    def enrich(self, row: pd.Series, stats: dict[str, int], schema: str = "generic") -> dict:
+    async def enrich(self, row: pd.Series, schema: str = "generic") -> tuple[dict, str]:
         """
         Aplica la cadena de estrategias a una fila y retorna el primer resultado exitoso.
 
         Args:
             row:    Fila del DataFrame a enriquecer.
-            stats:  Dict de estadísticas (modificado in-place).
             schema: Esquema de columnas de salida ("generic" o "sedici").
 
         Returns:
-            Dict con los campos enriquecidos, o vacío si se omite el ítem.
+            `(campos, clave_de_stats)`: los campos enriquecidos (vacío si se omite
+            el ítem) y la clave de `enrichment_stats` que corresponde a la fila
+            (`enriched_<proveedor>`, `skipped` o `errors`). La fila devuelve su
+            resultado en lugar de modificar un contador compartido, así el conteo
+            no depende del orden en que terminan las filas concurrentes.
         """
-        try:
-            for strategy in self._strategies:
-                enriched = self._try_strategy(strategy, row, schema)
-                if enriched:
-                    stats[strategy.stat_key] += 1
-                    return enriched
+        failed = False
+        for strategy in self._strategies:
+            try:
+                enriched = await self._try_strategy(strategy, row, schema)
+            except _ENRICHABLE_ERRORS as exc:
+                failed = True
+                logger.warning(
+                    "[EnrichmentChain] Error enriqueciendo fila (ref=%s): %s",
+                    self._find_field(row, strategy.field_candidates), exc,
+                )
+                continue
+            if enriched:
+                return enriched, strategy.stat_key
 
-        except _ENRICHABLE_ERRORS as exc:
-            field_val = self._find_field(row, _DOI_CANDIDATES) or self._find_field(row, _ISBN_CANDIDATES)
-            logger.warning(
-                "[EnrichmentChain] Error enriqueciendo fila (ref=%s): %s",
-                field_val or "N/A", exc,
-            )
-            stats["errors"] += 1
-            return {}
+        return {}, "errors" if failed else "skipped"
 
-        stats["skipped"] += 1
-        return {}
-
-    def _try_strategy(self, strategy: EnrichmentStrategy, row: pd.Series, schema: str) -> dict:
+    async def _try_strategy(self, strategy: EnrichmentStrategy, row: pd.Series, schema: str) -> dict:
         """
         Intenta aplicar una estrategia concreta. Retorna vacío si:
           - El campo requerido está vacío en la fila.
@@ -168,7 +179,7 @@ class EnrichmentChain:
             return {}
 
         method = getattr(provider, strategy.method_name)
-        return method(field_value, schema=schema)
+        return await method(field_value, schema=schema)
 
     @staticmethod
     def _find_field(row: pd.Series, candidates: list[str]) -> str:
@@ -219,7 +230,7 @@ class DataFrameEnricher:
 # Health check pre-lote
 # ---------------------------------------------------------------------------
 
-def _check_provider_health() -> dict[str, bool]:
+async def _check_provider_health() -> dict[str, bool]:
     """
     Verifica disponibilidad de los enriquecedores antes del procesamiento.
 
@@ -227,7 +238,7 @@ def _check_provider_health() -> dict[str, bool]:
         Dict con True/False por nombre de provider. Los indisponibles
         se saltean silenciosamente durante el enriquecimiento.
     """
-    status = EnricherFactory.health_check_all()
+    status = await EnricherFactory.health_check_all()
     availability: dict[str, bool] = {}
     for name, info in status.items():
         available = info.get("available", False)
@@ -267,30 +278,41 @@ def _build_default_chain(providers: dict[str, BaseEnricher], health: dict[str, b
 # ---------------------------------------------------------------------------
 
 @traceable(name="EnrichMetadata", run_type="chain")
-def enrich_metadata_node(state: State) -> dict[str, Any]:
+async def enrich_metadata_node(state: State) -> dict[str, Any]:
     """
     Nodo EnrichMetadata — Enriquece los metadatos del CSV en formato genérico.
 
     Lee `generic_source_csv_path`, aplica la cadena de enriquecimiento
     a cada fila y escribe los campos completados directamente sobre el mismo archivo.
     Al finalizar, actualiza `enrichment_stats` con un resumen de la operación.
+
+    Las filas se consultan en paralelo (hasta `ENRICHMENT_MAX_CONCURRENCY` a la
+    vez). Los resultados se juntan y se aplican al DataFrame al final, desde
+    esta corrutina: ninguna tarea concurrente escribe el DataFrame.
     """
     generic_path = state.get("generic_source_csv_path")
 
-    if not generic_path or not os.path.isfile(generic_path):
+    if not generic_path or not await asyncio.to_thread(os.path.isfile, generic_path):
         logger.error(
             "[EnrichMetadata] CSV genérico de origen no encontrado: '%s'", generic_path
         )
-        return {"enrichment_stats": {"error": f"Archivo genérico no encontrado: {generic_path}"}}
+        return report(build_error(
+            "GENERIC_CSV_MISSING", "EnrichMetadata", f"No existe el CSV genérico a enriquecer: '{generic_path}'.",
+            path=generic_path or "",
+        ))
 
-    provider_health = _check_provider_health()
+    provider_health = await _check_provider_health()
     providers = {name: EnricherFactory.create(name) for name in EnricherFactory.get_available()}
     chain = _build_default_chain(providers, provider_health)
     df_enricher = DataFrameEnricher()
 
-    df = pd.read_csv(generic_path, dtype=str).fillna("")
+    df = await asyncio.to_thread(_read_generic_csv, generic_path)
     total = len(df)
-    logger.info("[EnrichMetadata] Enriqueciendo %d ítems genéricos desde '%s'...", total, generic_path)
+    max_concurrency = config.ENRICHMENT_MAX_CONCURRENCY
+    logger.info(
+        "[EnrichMetadata] Enriqueciendo %d ítems genéricos desde '%s' (concurrencia máx: %d)...",
+        total, generic_path, max_concurrency,
+    )
 
     stats: dict[str, int] = {
         "total": total,
@@ -302,12 +324,20 @@ def enrich_metadata_node(state: State) -> dict[str, Any]:
         "errors": 0,
     }
 
-    for idx, row in df.iterrows():
-        enriched_fields = chain.enrich(row, stats, schema="generic")
+    semaphore = asyncio.Semaphore(max_concurrency)
+    try:
+        results = await _gather_rows([
+            _enrich_row(chain, semaphore, idx, row) for idx, row in df.iterrows()
+        ])
+    finally:
+        await asyncio.gather(*(provider.aclose() for provider in providers.values()))
+
+    for idx, enriched_fields, stat_key in results:
+        stats[stat_key] += 1
         if enriched_fields:
             df = df_enricher.apply(df, idx, enriched_fields)
 
-    df.to_csv(generic_path, index=False)
+    await asyncio.to_thread(df.to_csv, generic_path, index=False)
 
     logger.info(
         "[EnrichMetadata] Completado. Crossref: %d, DOI Negotiation: %d, "
@@ -318,3 +348,44 @@ def enrich_metadata_node(state: State) -> dict[str, Any]:
     )
 
     return {"enrichment_stats": stats}
+
+
+def _read_generic_csv(path: str) -> pd.DataFrame:
+    """Lee el CSV genérico como texto, con vacíos en lugar de NaN (síncrono: se corre en un hilo)."""
+    return pd.read_csv(path, dtype=str).fillna("")
+
+
+async def _enrich_row(
+    chain: EnrichmentChain,
+    semaphore: asyncio.Semaphore,
+    idx: Any,
+    row: pd.Series,
+) -> tuple[Any, dict, str]:
+    """
+    Enriquece una fila con un permiso del semáforo.
+
+    Las fallas de los proveedores ya las atiende `EnrichmentChain.enrich` (cuentan como
+    `errors` de la fila, D21). Cualquier otra excepción es un bug: escapa y corta el nodo
+    (nivel 3) en lugar de esconderse en el contador. El permiso se mantiene durante los
+    reintentos con backoff de la fila; si un proveedor está saturado, el lote baja el ritmo solo.
+    """
+    async with semaphore:
+        enriched_fields, stat_key = await chain.enrich(row, schema="generic")
+    return idx, enriched_fields, stat_key
+
+
+async def _gather_rows(coros: list[Any]) -> list[tuple[Any, dict, str]]:
+    """
+    `asyncio.gather` que cancela las filas en vuelo si una lanza.
+
+    `gather` no cancela a las demás: seguirían consultando a los proveedores con sus
+    clientes ya cerrados por el `finally` del nodo.
+    """
+    tasks = [asyncio.ensure_future(coro) for coro in coros]
+    try:
+        return await asyncio.gather(*tasks)
+    except BaseException:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise

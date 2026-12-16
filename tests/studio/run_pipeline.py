@@ -58,7 +58,7 @@ for _path in (_PROJECT_ROOT, _CROSSWALK_MODULE_PATH):
 class _FakeDeduplicatorClient:
     """Mock que devuelve todos los ítems como no-duplicados."""
 
-    def detect_duplicates(self, csv_file1_path, csv_file2_path, source_name):
+    def detect_duplicates(self, csv_file1_path, csv_file2_path, source_name, on_progress=None):
         try:
             with open(csv_file2_path, newline="", encoding="utf-8") as f:
                 rows = list(csv.DictReader(f))
@@ -215,9 +215,8 @@ def main():
             "umbral_seguro": 10,
             "umbral_revision": 30,
             "saf_output_path": os.path.join(tmp_dir, "saf_output"),
-            "dspace_collection": "test-collection",
+            "dspace_collection": "556c4151-fbb8-4b3a-84b5-d2a8eb12a19f",
             "import_mapfile_path": os.path.join(tmp_dir, "mapfile"),
-            "import_validate_only": True,
             "import_exclude_bitstreams": True,
         }
 

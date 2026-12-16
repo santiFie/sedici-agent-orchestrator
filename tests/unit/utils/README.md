@@ -14,7 +14,7 @@ Garantiza que el sistema detecte inconsistencias de entrada lo antes posible (pr
 
 ## 🔍 Qué se Evalúa
 
-Se organizan en tres suites principales de testeo:
+Se organizan en cuatro suites principales de testeo:
 
 ### 1. Correctores Deterministas de Texto (`test_text_fixers.py`)
 Evalúa los algoritmos de saneamiento textual en `core/utils/text_fixers.py`:
@@ -41,6 +41,13 @@ Evalúa el nodo `validate_input_csvs_node`:
 - **Autoincremento de IDs:** Generación transparente y determinista de columna `id` autoincremental si la fuente no proporciona identificador nativo.
 - **Esquema SEDICI:** Validación estricta de columnas requeridas en el archivo exportado del repositorio local.
 
+### 4. Contrato único de HITL (`test_hitl_contract.py`)
+Evalúa `core/utils/hitl.py`, el formato común de todas las pausas para revisión humana:
+- **Payload autodescriptivo:** la pregunta (`HitlRequest`) es JSON-serializable y trae el JSON Schema de los campos de cada opción.
+- **Validación de la respuesta:** se rechazan las respuestas fuera de esquema (opción inexistente, campos faltantes, inválidos o fuera de la lista blanca).
+- **Nueva pregunta con feedback:** `ask_human` vuelve a pausar con el motivo del rechazo en lugar de romper el grafo (H8).
+- **HITL del pipeline:** `ErrorReview[ValidateDspaceTarget]` y `ApproveImport` cumplen el contrato, las opciones de un error salen del catálogo, `ApproveImport` muestra la evidencia del dry-run y el UUID de la colección se normaliza.
+
 ---
 
 ## 🚀 Cómo Ejecutar los Tests
@@ -54,6 +61,9 @@ pytest tests/unit/utils/test_heuristic_detectors.py -v
 
 # Ejecutar validaciones de entrada de CSVs
 pytest tests/unit/utils/test_input_csv_validation.py -v
+
+# Ejecutar el contrato de HITL
+pytest tests/unit/utils/test_hitl_contract.py -v
 ```
 
 ---

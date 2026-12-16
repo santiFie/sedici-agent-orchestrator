@@ -87,7 +87,7 @@ graph TD
    - **Mapeo a Esquema SEDICI**: Traduce las columnas genéricas reconciliadas al esquema final de metadatos calificados de SEDICI.
    - **Correcciones Programáticas**: Aplica filtros de limpieza institucional, normalización de autores, fechas y tipologías documentales.
    - **Generación de SAF**: Estructura las carpetas de ítems con sus respectivos archivos `dublin_core.xml`, `metadata_sedici.xml`, archivos `contents` y bitstreams asociados.
-   - **Importación a DSpace**: Invoca la herramienta `dspace import` a través de la API REST / Scripts API de DSpace (con soporte de modo validación previa `import_validate_only`).
+   - **Importación a DSpace**: Invoca la herramienta `dspace import` a través de la API REST / Scripts API de DSpace: valida credenciales y colección, ejecuta un *dry-run* obligatorio y pide aprobación humana antes de la importación definitiva.
 
 ---
 

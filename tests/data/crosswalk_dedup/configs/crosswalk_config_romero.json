@@ -1,0 +1,51 @@
+[
+ [
+  {
+   "left": "sedici.identifier.other",
+   "replace": "id",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "dc.title[es]",
+   "replace": "title",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "sedici.creator.person[es]",
+   "replace": "author",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "dc.date.issued",
+   "replace": "date",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "dc.type",
+   "replace": "type",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "sedici.relation.journalTitle[es]+sedici.relation.journalVolumeAndIssue[es]",
+   "replace": "citation",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  }
+ ],
+ {
+  "original_separator": "||",
+  "replace_separator": "|",
+  "file_delimiter": ","
+ }
+]
