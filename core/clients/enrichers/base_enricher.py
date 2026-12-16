@@ -5,28 +5,102 @@ Define el contrato que cumplen CrossrefEnricher, OpenAlexEnricher,
 DOINegotiationEnricher y OpenLibraryEnricher. El nodo de enriquecimiento
 trabaja contra esta interfaz, no contra implementaciones concretas.
 
-Diseñado para procesamiento síncrono por lote (nodo LangGraph sobre CSV).
+Los enriquecedores son async (`httpx.AsyncClient`): el nodo de enriquecimiento
+consulta varias filas a la vez sin bloquear el event loop. Cada instancia tiene
+su propio cliente HTTP, que se cierra con `aclose()`.
 """
 
 import logging
 from abc import ABC, abstractmethod
-from datetime import datetime
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Optional
 
-import requests
+import httpx
 from tenacity import (
+    RetryCallState,
     retry,
-    retry_if_exception_type,
+    retry_if_exception,
     stop_after_attempt,
     wait_exponential,
 )
 
+from core.errors.transient import is_transient
+
 logger = logging.getLogger(__name__)
+
+# Tope de la espera pedida por `Retry-After`: un proveedor que pide minutos no
+# tiene que frenar el lote entero; después del tope se prueba igual y, si sigue
+# saturado, el reintento se agota y la fila sigue sin enriquecer.
+MAX_RETRY_AFTER_SECONDS = 30.0
+
+_BACKOFF = wait_exponential(multiplier=1, min=2, max=10)
+
+
+def retry_after_seconds(exc: Optional[BaseException]) -> Optional[float]:
+    """
+    Segundos que el servidor pidió esperar con `Retry-After`, si es una respuesta 429/503.
+
+    El header puede ser un número de segundos o una fecha HTTP.
+    """
+    response = getattr(exc, "response", None)
+    if response is None or response.status_code not in (429, 503):
+        return None
+    value = response.headers.get("Retry-After")
+    if not value:
+        return None
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+
+
+def _wait(retry_state: RetryCallState) -> float:
+    """Espera entre intentos: lo que pide `Retry-After` (con tope) o el backoff exponencial."""
+    requested = retry_after_seconds(retry_state.outcome.exception() if retry_state.outcome else None)
+    if requested is not None:
+        return min(requested, MAX_RETRY_AFTER_SECONDS)
+    return _BACKOFF(retry_state)
+
+
+def retry_transient(func):
+    """
+    Reintenta un GET async solo ante errores transitorios (`is_transient`): corte de
+    red, timeout, 408/429/502/503/504. Un 400, 401, 403 o 500 no se reintenta: repetir
+    el mismo pedido da el mismo resultado y solo gasta tiempo del lote (H5).
+    Respeta `Retry-After` en 429/503.
+    """
+    return retry(
+        retry=retry_if_exception(is_transient),
+        stop=stop_after_attempt(3),
+        wait=_wait,
+        reraise=True,
+    )(func)
 
 
 class BaseEnricherError(Exception):
     """Excepción base para errores de enriquecimiento."""
     pass
+
+
+class EnricherServiceError(BaseEnricherError):
+    """
+    No se pudo consultar al proveedor: red, timeout, HTTP de error o respuesta ilegible.
+
+    Es distinto de "no encontrado", que los enriquecedores informan con `{}`: un servicio
+    caído no dice nada sobre si el identificador es válido (D21 de H6).
+    """
+
+    def __init__(self, provider: str, detail: object) -> None:
+        super().__init__(f"{provider} no pudo responder la consulta: {detail}")
+        self.provider = provider
 
 
 class BaseEnricher(ABC):
@@ -36,6 +110,9 @@ class BaseEnricher(ABC):
     Cada subclase implementa las estrategias de consulta que soporta
     (DOI, título, ISSN, ISBN) y expone los resultados normalizados
     vía ``parse_response`` + ``map_to_csv_columns``.
+
+    Las consultas devuelven ``{}`` si el proveedor respondió que no tiene el
+    ítem, y lanzan ``EnricherServiceError`` si no se lo pudo consultar.
     """
 
     # ------------------------------------------------------------------
@@ -79,11 +156,19 @@ class BaseEnricher(ABC):
     def __init__(self, base_url: str, timeout: int = 15) -> None:
         self.base_url = base_url
         self._timeout = timeout
-        self._session = requests.Session()
-        self._session.headers.update({
-            "User-Agent": f"BulkImportPipeline/1.0",
-            "Accept": "application/json",
-        })
+        # `follow_redirects` mantiene el comportamiento de `requests`, que sigue las redirecciones en GET
+        self._session = httpx.AsyncClient(
+            headers={
+                "User-Agent": f"BulkImportPipeline/1.0",
+                "Accept": "application/json",
+            },
+            timeout=timeout,
+            follow_redirects=True,
+        )
+
+    async def aclose(self) -> None:
+        """Cierra el cliente HTTP y sus conexiones."""
+        await self._session.aclose()
 
     # ------------------------------------------------------------------
     # Propiedad obligatoria: nombre legible del enriquecedor
@@ -99,19 +184,19 @@ class BaseEnricher(ABC):
     # Estrategias de consulta (cada subclase implementa las que aplica)
     # ------------------------------------------------------------------
 
-    def enrich_by_doi(self, doi: str, schema: str = "sedici") -> dict:
+    async def enrich_by_doi(self, doi: str, schema: str = "sedici") -> dict:
         """Enriquecer a partir de un DOI. Devuelve {} si no soportado."""
         return {}
 
-    def enrich_by_title(self, title: str, schema: str = "sedici") -> dict:
+    async def enrich_by_title(self, title: str, schema: str = "sedici") -> dict:
         """Enriquecer a partir de un título. Devuelve {} si no soportado."""
         return {}
 
-    def enrich_by_issn(self, issn: str, schema: str = "sedici") -> dict:
+    async def enrich_by_issn(self, issn: str, schema: str = "sedici") -> dict:
         """Enriquecer a partir de un ISSN. Devuelve {} si no soportado."""
         return {}
 
-    def enrich_by_isbn(self, isbn: str, schema: str = "sedici") -> dict:
+    async def enrich_by_isbn(self, isbn: str, schema: str = "sedici") -> dict:
         """Enriquecer a partir de un ISBN. Devuelve {} si no soportado."""
         return {}
 
@@ -170,10 +255,10 @@ class BaseEnricher(ABC):
     # Health check
     # ------------------------------------------------------------------
 
-    def get_status(self) -> dict:
-        """Verificar disponibilidad de la API (no bloqueante)."""
+    async def get_status(self) -> dict:
+        """Verificar disponibilidad de la API."""
         try:
-            response = self._session.get(self.base_url, timeout=self._timeout)
+            response = await self._session.get(self.base_url)
             return {
                 "available": response.status_code < 500,
                 "status_code": response.status_code,
@@ -189,18 +274,13 @@ class BaseEnricher(ABC):
             }
 
     # ------------------------------------------------------------------
-    # HTTP con reintentos (síncrono, para procesamiento por lote)
+    # HTTP con reintentos
     # ------------------------------------------------------------------
 
-    @retry(
-        retry=retry_if_exception_type(requests.RequestException),
-        stop=stop_after_attempt(3),
-        wait=wait_exponential(multiplier=1, min=2, max=10),
-        reraise=True,
-    )
-    def _get(self, url: str, **kwargs) -> dict:
-        """GET con reintentos exponenciales. Devuelve dict (JSON) o {} en 404."""
-        response = self._session.get(url, timeout=self._timeout, **kwargs)
+    @retry_transient
+    async def _get(self, url: str, **kwargs) -> dict:
+        """GET con reintentos ante errores transitorios. Devuelve dict (JSON) o {} en 404."""
+        response = await self._session.get(url, **kwargs)
         if response.status_code == 404:
             return {}
         response.raise_for_status()

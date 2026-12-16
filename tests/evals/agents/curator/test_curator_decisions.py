@@ -28,7 +28,6 @@ from langsmith import testing as t
 from core.agent.metadata_curator_agent import (
     build_metadata_curator_agent,
     construir_mensaje_curacion,
-    parsear_respuesta_agente,
 )
 from core.utils.config import config
 
@@ -133,11 +132,10 @@ def test_curator_llm_decisions_on_anomalies(caso: dict[str, Any], agente_curador
         return await agente.ainvoke(state, config={"recursion_limit": 15})
 
     final_state = asyncio.run(_ejecutar_agente())
-    ultima_respuesta = final_state["messages"][-1]
-    correcciones = parsear_respuesta_agente(ultima_respuesta.content)
+    correcciones = final_state["corrections"]
 
     assert isinstance(correcciones, list) and len(correcciones) > 0, (
-        f"El LLM no devolvió una lista JSON válida de correcciones. Respuesta: {ultima_respuesta.content}"
+        f"El LLM no devolvió correcciones. Respuesta: {correcciones}"
     )
 
     corr = next((c for c in correcciones if c.get("id") == fila_input["id"]), None)

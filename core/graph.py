@@ -33,6 +33,8 @@ Enriquecimiento opcional (via state["enrichment_enabled"]):
 """
 
 import asyncio
+import logging
+import inspect
 from typing import Any
 
 from langgraph.graph import END, START, StateGraph
@@ -44,10 +46,13 @@ from core.subgraphs.export import build_export_subgraph
 from core.subgraphs.gates import make_phase_gate
 from core.subgraphs.ingest import build_ingest_subgraph
 
+logger = logging.getLogger(__name__)
+
 # ---------------------------------------------------------------------------
 # Re-exportaciones: mantienen compatibilidad con tests e importaciones existentes
 # ---------------------------------------------------------------------------
 from core.state import State  # noqa: F401
+from core.errors.contract import merge_node_errors
 from core.nodes.source_to_generic.node import (  # noqa: F401
     finalize_source_crosswalk_config,
     generate_source_crosswalk_config,
@@ -102,12 +107,18 @@ legible y el nombre del nodo. Se usa en tests y scripts de evaluación
 para ejecutar el pipeline hasta un punto determinado via
 ``run_pipeline_until_step``.
 
-Los nodos de HITL (SeparatorRegexReview, DedupHumanReview, DspaceTargetReview,
-ApproveImport) no figuran: llaman a ``interrupt()``, que solo funciona dentro de
+Los nodos de HITL (SeparatorRegexReview, ApproveImport y los ErrorReview[<nodo>])
+no figuran: llaman a ``interrupt()``, que solo funciona dentro de
 un grafo compilado. Por eso, ejecutar paso a paso hasta ImportToDspace importa
 **sin pedir aprobación**; para validar sin importar, detenerse en DryRunImport.
 Del mismo modo, FinalizeSourceCrosswalkConfig usa un regex desconocido sin
 validación humana (y sin guardarlo como conocido).
+
+El paso a paso tampoco maneja errores (D23): no ejecuta la ``RetryPolicy``, el
+``error_handler``, el router de escalamiento ni los ``ErrorReview``. Corta cuando
+un nodo deja un error abierto en ``node_errors[<nodo>]``, cuando hay una
+``termination`` o cuando un nodo lanza una excepción (incluidas las que en el
+grafo compilado clasificaría el ``error_handler``).
 """
 
 
@@ -151,11 +162,22 @@ def get_step_label(node_name: str) -> str:
 
 def run_pipeline_until_step(state: dict, stop_after: str) -> dict[str, dict]:
     """
+    Versión síncrona de `arun_pipeline_until_step`, para scripts y tests sync.
+
+    Usa `asyncio.run`, así que no se puede llamar con un event loop corriendo
+    en el mismo hilo: desde código async, usar `arun_pipeline_until_step`.
+    """
+    return asyncio.run(arun_pipeline_until_step(state, stop_after))
+
+
+async def arun_pipeline_until_step(state: dict, stop_after: str) -> dict[str, dict]:
+    """
     Ejecuta el pipeline secuencialmente hasta el paso indicado (inclusive).
 
     A diferencia de compilar un subgrafo, esta función ejecuta las funciones
     de los nodos directamente en orden, lo cual es más simple y predecible
-    para tests de evaluación.
+    para tests de evaluación. Los nodos pueden ser sync o async: si un nodo
+    devuelve una corrutina, se espera su resultado.
 
     Args:
         state:      diccionario con el estado inicial del pipeline.
@@ -182,27 +204,34 @@ def run_pipeline_until_step(state: dict, stop_after: str) -> dict[str, dict]:
         fn = _NODE_FUNCTIONS[node_name]
         try:
             result = fn(state)
+            if inspect.isawaitable(result):
+                result = await result
+            # El reintento de la Fase 4 puede dejar otro borrador para SeparatorRegexReview. Sin HITL se usa
+            # el separador propuesto: una segunda corrida alcanza, porque ese borrador ya usó su reintento
+            if node_name == "FinalizeSourceCrosswalkConfig" and (result or {}).get("source_crosswalk_draft"):
+                state.update(result)
+                result = await fn(state)
             results[node_name] = result if isinstance(result, dict) else {}
             if isinstance(result, dict):
+                # node_errors se combina por clave, como lo hace su reducer en el grafo compilado
+                if "node_errors" in result:
+                    result = {**result, "node_errors": merge_node_errors(state.get("node_errors"), result["node_errors"])}
                 state.update(result)
 
             node_err = state.get("node_errors", {}).get(node_name)
             if node_err:
-                print(f"\n❌ [run_pipeline_until_step] El nodo '{node_name}' reportó un error funcional: {node_err}")
+                logger.error("[run_pipeline_until_step] El nodo '%s' reportó un error funcional: %s", node_name, node_err)
                 results[node_name]["__error__"] = node_err
                 break
 
-            # Una finalización o un error del destino en DSpace también cortan:
-            # el paso a paso no puede resolver el HITL que los atendería
-            stop_reason = state.get("termination") or state.get("dspace_target_error")
+            # Una finalización también corta: el paso a paso no puede resolver el HITL que la atendería (D23)
+            stop_reason = state.get("termination")
             if stop_reason:
-                print(f"\n⛔ [run_pipeline_until_step] El nodo '{node_name}' detuvo el pipeline: {stop_reason}")
+                logger.warning("[run_pipeline_until_step] El nodo '%s' detuvo el pipeline: %s", node_name, stop_reason)
                 results[node_name]["__error__"] = str(stop_reason)
                 break
         except Exception as exc:
-            import traceback
-            print(f"\n❌ [run_pipeline_until_step] Error ejecutando nodo '{node_name}': {repr(exc)}")
-            traceback.print_exc()
+            logger.exception("[run_pipeline_until_step] Error ejecutando el nodo '%s': %r", node_name, exc)
             results[node_name] = {"__error__": repr(exc)}
             break
 
@@ -225,8 +254,22 @@ async def create_graph(persistence_saver):
     pre-deduplicación, y Exportación final a DSpace. Entre fases, un gate
     corta hacia FinalizePipeline si la fase anterior no terminó bien.
 
+    Es el punto de entrada para correr el pipeline fuera de LangGraph Server (H10, D-F):
+
+      - Desarrollo (LangGraph Studio, `langgraph dev`): `langgraph.json` carga `graph`, que
+        `load_graph()` compila sin checkpointer; el servidor inyecta su propia persistencia.
+      - Producción (worker de la plataforma, sin servidor de LangGraph): el worker llama a
+        `create_graph(checkpointer)` con un `AsyncPostgresSaver` e invoca y reanuda cada lote
+        con el mismo `thread_id` (`Command(resume=...)` para responder un HITL).
+
+    Sin checkpointer, el grafo se pausa en el primer `interrupt()` (cualquier HITL:
+    `ErrorReview`, `ApproveImport`, `SeparatorRegexReview`) pero no se puede reanudar:
+    `Command(resume=...)` lanza `RuntimeError`, porque el estado pausado no se guardó en
+    ningún lado. Los subgrafos se compilan sin checkpointer propio y heredan el del grafo padre.
+
     Args:
-        persistence_saver: Checkpointer de LangGraph para persistencia de estado.
+        persistence_saver: Checkpointer de LangGraph para persistencia de estado
+            (None solo cuando lo inyecta LangGraph Server).
 
     Returns:
         Grafo compilado listo para ser invocado o expuesto en LangGraph Studio.
@@ -285,11 +328,15 @@ def _get_graph(persistence_saver=None):
 
 
 def load_graph():
-    """Punto de entrada público para cargar el grafo principal."""
+    """
+    Grafo principal sin checkpointer, para LangGraph Server/Studio, que inyecta la persistencia.
+
+    Fuera del servidor no sirve para correr un lote con HITL: usar `create_graph(checkpointer)`.
+    """
     try:
         return _get_graph(None)
     except Exception as exc:
-        raise RuntimeError("No se pudo crear el grafo del pipeline.", exc)
+        raise RuntimeError(f"No se pudo crear el grafo del pipeline: {exc}") from exc
 
 
 graph = load_graph()

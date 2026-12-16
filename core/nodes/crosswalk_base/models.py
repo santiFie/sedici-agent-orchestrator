@@ -7,7 +7,12 @@ from pydantic import BaseModel, Field as PydanticField
 
 
 class CrosswalkColumnMapping(BaseModel):
-    """Mapeo de una columna CSV origen a un campo destino (genérico o SEDICI/DSpace)."""
+    """
+    Mapeo de una columna CSV origen a un campo destino (genérico o SEDICI/DSpace).
+
+    No tiene `required`: el pipeline siempre lo guarda en false, para que crosswalk no descarte
+    filas con la celda vacía (D18 y D20 de H6).
+    """
 
     left: str = PydanticField(
         description=(
@@ -18,13 +23,9 @@ class CrosswalkColumnMapping(BaseModel):
     replace: str = PydanticField(
         description="Nombre del campo destino (ej: 'title', 'sedici.creator.person[es]')."
     )
-    required: bool = PydanticField(
-        default=False,
-        description="True descarta la fila completa si este campo está vacío.",
-    )
     default: Optional[str] = PydanticField(
         default="",
-        description="Valor por defecto cuando el campo está vacío. Cadena vacía si no aplica.",
+        description="Cadena vacía. No usar textos de relleno ('Desconocido', 's/f'): ocultan datos faltantes.",
     )
     filter: str = PydanticField(
         default="trim",

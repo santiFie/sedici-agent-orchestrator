@@ -18,6 +18,7 @@ Uso típico:
   status = EnricherFactory.health_check_all()
 """
 
+import asyncio
 import logging
 from typing import Type
 
@@ -92,23 +93,27 @@ class EnricherFactory:
         logger.info("Enricher '%s' registrado exitosamente", name)
 
     @classmethod
-    def health_check_all(cls) -> dict[str, dict]:
+    async def health_check_all(cls) -> dict[str, dict]:
         """
         Verificar disponibilidad de todas las APIs registradas.
+
+        Los proveedores se consultan en paralelo; cada instancia temporal se
+        cierra al terminar.
 
         Returns:
             Dict con el estado de cada enriquecedor.
             Útil como pre-check antes de procesar un lote grande.
         """
-        results = {}
-        for name, klass in cls._providers.items():
+        async def check(name: str, klass: Type[BaseEnricher]) -> dict:
             try:
                 instance = klass()
-                results[name] = instance.get_status()
             except Exception as exc:
-                results[name] = {
-                    "available": False,
-                    "provider": name,
-                    "error": str(exc),
-                }
-        return results
+                return {"available": False, "provider": name, "error": str(exc)}
+            try:
+                return await instance.get_status()
+            finally:
+                await instance.aclose()
+
+        names = list(cls._providers)
+        statuses = await asyncio.gather(*(check(name, cls._providers[name]) for name in names))
+        return dict(zip(names, statuses))

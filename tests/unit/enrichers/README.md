@@ -21,7 +21,8 @@ Estas pruebas aseguran que los enriquecedores analicen correctamente los payload
 1. **Resolución de DOIs con Crossref (`test_crossref_enricher.py`):**
    - Normalización de DOIs (eliminación de prefijos `https://doi.org/`, espacios y caracteres espurios).
    - Mapeo de respuestas JSON al esquema interno (títulos, autores en formato estándar, año de publicación, nombre de la revista).
-   - Manejo de respuestas HTTP 404 (DOI inexistente) y HTTP 429 (límite de cuota) mediante degradación airosa (*graceful fallback*).
+   - HTTP 404 (DOI inexistente) devuelve `{}`; un corte de red o un HTTP de error lanza `EnricherServiceError`.
+   - `test_doi_negotiation_enricher.py` verifica lo mismo en DOI Negotiation (406/415 también son "no encontrado").
 2. **Búsqueda Bibliográfica en OpenAlex (`test_openalex_enricher.py`):**
    - Construcción de filtros de búsqueda por título exacto e ISSN de publicación periódica.
    - Detección de umbrales de confianza para evitar falsos positivos al enriquecer por título.

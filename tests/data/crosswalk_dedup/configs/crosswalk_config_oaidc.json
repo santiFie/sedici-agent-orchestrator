@@ -1,0 +1,51 @@
+[
+ [
+  {
+   "left": "title",
+   "replace": "title",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "author",
+   "replace": "author",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "date",
+   "replace": "date",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "medium",
+   "replace": "type",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "electronic-url",
+   "replace": "id",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  },
+  {
+   "left": "description",
+   "replace": "description",
+   "required": false,
+   "default": null,
+   "filter": "trim"
+  }
+ ],
+ {
+  "original_separator": "|",
+  "replace_separator": "|",
+  "file_delimiter": ","
+ }
+]

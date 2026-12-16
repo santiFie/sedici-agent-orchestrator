@@ -14,11 +14,14 @@ from types import SimpleNamespace
 import pytest
 
 from apps.api import import_flows
-from core.agent.dedup_recovery.agent import ManualCsvFields
+from core.nodes.dedup_review import manual_csv_fields
 from core.utils.hitl import CodeBlock, HitlOption, HitlRequest, KeyValueBlock, TableBlock
 from packages.platform.rbac.permissions import HITL_DEDUP_REVIEW, WORKFLOW_BULK_IMPORT_RUN
 
 pytestmark = pytest.mark.unit
+
+# Campos de `provide_manual_csv` (el modelo se arma por ejecución; las copias solo las usa su validador)
+ManualCsvFields = manual_csv_fields({"csv_file2": ""}, "csv_file2")
 
 HTML = {"Accept": "text/html"}
 

@@ -23,9 +23,9 @@ import logging
 import re
 from typing import Any, Optional
 
-import requests
+import httpx
 
-from core.clients.enrichers.base_enricher import BaseEnricher, BaseEnricherError
+from core.clients.enrichers.base_enricher import BaseEnricher, BaseEnricherError, EnricherServiceError
 
 logger = logging.getLogger(__name__)
 
@@ -57,14 +57,16 @@ class DOINegotiationEnricher(BaseEnricher):
     def provider_name(self) -> str:
         return "DOINegotiation"
 
-    def enrich_by_doi(self, doi: str, schema: str = "sedici") -> dict:
+    async def enrich_by_doi(self, doi: str, schema: str = "sedici") -> dict:
         """
         Pide metadata CSL JSON al resolver doi.org.
 
         Devuelve {} si:
           - el DOI no existe (404),
-          - la agencia no devolvió CSL JSON (406/415),
-          - error de red.
+          - la agencia no ofrece CSL JSON para ese DOI (406/415), o no tiene metadatos (204).
+
+        Raises:
+            EnricherServiceError: si no se pudo consultar (red, timeout, otro HTTP de error).
         """
         doi_clean = _clean_doi(doi)
         if not doi_clean:
@@ -72,31 +74,24 @@ class DOINegotiationEnricher(BaseEnricher):
 
         url = f"{self.base_url}/{doi_clean}"
         try:
-            response = self._session.get(
-                url, timeout=self._timeout, allow_redirects=True,
-            )
+            response = await self._session.get(url)
             if response.status_code == 404:
                 logger.info(
                     "[DOINegotiation] %s → 404 (DOI no registrado)", doi_clean,
                 )
                 return {}
-            if response.status_code != 200:
+            if response.status_code in (204, 406, 415):
                 logger.warning(
                     "[DOINegotiation] %s → HTTP %s", doi_clean, response.status_code,
                 )
                 return {}
-            try:
-                data = response.json()
-            except ValueError:
-                logger.warning(
-                    "[DOINegotiation] %s → respuesta no-JSON", doi_clean,
-                )
-                return {}
-        except requests.RequestException as exc:
+            response.raise_for_status()
+            data = response.json()
+        except (httpx.HTTPError, ValueError) as exc:  # ValueError: la respuesta no es JSON
             logger.warning(
                 "[DOINegotiation] Error para DOI %s: %s", doi_clean, exc,
             )
-            return {}
+            raise EnricherServiceError(self.provider_name, exc) from exc
 
         parsed = self.parse_response(data)
         return self.map_by_schema(parsed, schema)

@@ -1,13 +1,36 @@
 """
-Nodo PreDedupSanitizer — Capa preventiva temprana (0 tokens de inferencia).
+Nodo PreDedupSanitizer: capa preventiva determinista antes de la deduplicación (0 tokens).
 
-Normaliza columnas críticas (especialmente fechas e identificadores) en el
-CSV en formato genérico (`generic_source_csv_path`) antes de enviarlo
-al backend de deduplicación.
+Garantiza que los dos CSV que se envían al Deduplicador pasan su validación
+(`core/nodes/dedup_input_rules.py`) sin inventar metadatos. Trabaja con tres
+archivos con roles separados:
 
-Registra todas las mutaciones realizadas en `state["applied_corrections"]`
-para que las etapas posteriores (reconciliación y mapeo SEDICI) conserven
-la coherencia del dato.
+  - **Fuente saneada** (`sanitized_source_csv_path`): copia del CSV fuente (o del
+    curado) sin las filas en cuarentena y con una columna de clave de fila
+    (`dedup_row_id_column`). Es la que reconcilia `MetadataReconciliation`, que
+    borra la columna de clave antes de exportar. El CSV original no se escribe.
+  - **Genérico** (`generic_source_csv_path`): sin las filas en cuarentena, con
+    `id` = clave de fila y con las correcciones verdaderas (fecha inequívoca,
+    tipo inferido con evidencia). Esas correcciones se registran en
+    `applied_corrections` y la reconciliación las aplica a los metadatos. Se escribe en un
+    archivo aparte (`<genérico>_sanitized.csv`) y el estado pasa a apuntar a él: así el
+    nodo se puede repetir desde el mismo checkpoint, porque sus entradas no cambian (H7).
+  - **Copias para el Deduplicador** (`dedup_source_csv_path`,
+    `dedup_sedici_csv_path`): solo las columnas que usa el servicio, sin
+    separadores de línea dentro de las celdas y con las celdas truncadas. Solo
+    la copia de SEDICI, que nunca se importa, lleva placeholders.
+
+Las filas a importar que no tienen título, autor válido, fecha o tipo van a
+cuarentena (`pending_to_review.csv`): no se les inventan valores.
+
+Errores (H4):
+  - El CSV genérico o el fuente no se pueden leer → `SANITIZER_INPUT_UNREADABLE`.
+  - Faltan `title`, `author` o `date`, o todo el lote cae en cuarentena por la
+    misma columna → `SANITIZER_SCHEMA_INCOMPLETE` (es un problema del config de crosswalk).
+  - Las copias todavía no pasan la validación del backend → `SANITIZER_PREFLIGHT_FAILED`.
+  - Todo el lote en cuarentena por motivos distintos → finalización `empty_batch` (D4).
+  - El genérico y la fuente no tienen la misma cantidad de filas → excepción sin capturar
+    (`SourceMisalignedError`, nivel 3): es un bug de un nodo anterior, no un problema de los datos.
 """
 
 from __future__ import annotations
@@ -15,14 +38,42 @@ from __future__ import annotations
 import logging
 import os
 import re
-from typing import Any
+from typing import Any, Mapping, Optional
 
 import pandas as pd
 from langsmith import traceable
 
+from core.errors.profiles import phase_of
+from core.errors.report import build_error, report
+from core.nodes.dedup_input_rules import (
+    DEDUP_COLUMNS,
+    clean_cell,
+    has_valid_author,
+    is_blank,
+    is_missing,
+    summarize,
+    validate_file,
+)
+from core.nodes.termination_node import build_termination
+
 logger = logging.getLogger(__name__)
 
-# Diccionario canónico de meses (Inglés y Español) -> ordinal de dos dígitos
+_NODE = "PreDedupSanitizer"
+_STAGE = "pre_dedup_sanitizer"
+
+# Columnas obligatorias que el sanitizer no puede crear: si faltan, el config de crosswalk está incompleto
+_REQUIRED_COLUMNS = ("title", "author", "date")
+# Columnas obligatorias que se crean vacías si faltan (`id` con claves, `type` por inferencia)
+_CREATABLE_COLUMNS = ("id", "type")
+
+ROW_KEY_COLUMN = "dedup_row_id"
+_SANITIZED_SUFFIX = "_sanitized"
+
+# ---------------------------------------------------------------------------
+# Fechas
+# ---------------------------------------------------------------------------
+
+# Diccionario canónico de meses (inglés y español) → ordinal de dos dígitos
 MONTH_MAP = {
     # Inglés
     "january": "01", "jan": "01",
@@ -46,409 +97,521 @@ MONTH_MAP = {
     "junio": "06",
     "julio": "07",
     "agosto": "08", "ago": "08",
-    "septiembre": "09", "setiembre": "09",
+    "septiembre": "09", "setiembre": "09", "set": "09",
     "octubre": "10",
     "noviembre": "11",
     "diciembre": "12", "dic": "12",
 }
 
-# Regex para año canónico de 4 dígitos (siglos XIX a XXI)
-_YEAR_REGEX = re.compile(r"\b(18\d\d|19\d\d|20\d\d)\b")
+# Valores que dicen "no hay fecha". El backend los acepta, pero no son una fecha.
+NO_DATE_MARKERS = frozenset({
+    "-", "--", "?", "s/f", "s.f.", "s.f", "s. f.", "sf", "n.d.", "n.d", "n. d.", "nd",
+    "sin fecha", "nan", "none", "null",
+})
+
+_YEAR = r"(?P<year>1[89]\d\d|20\d\d)"
+_MONTH = "(?:" + "|".join(sorted((re.escape(m) for m in MONTH_MAP), key=len, reverse=True)) + ")"
+_YEAR_ANYWHERE = re.compile(r"\b(1[89]\d\d|20\d\d)\b")
+_CANONICAL_DATE = re.compile(r"\d{4}(-\d{2}(-\d{2})?)?")
+_BARE_YEAR = re.compile(r"[\[(\s]*" + _YEAR + r"[\])\s.]*")
+# Formas inequívocas de mes + año, sin otras palabras ("Mar del Plata, 2010" no entra)
+_MONTH_YEAR_FORMS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
+    _YEAR + r"\s*[-/,]?\s*(?P<month>" + _MONTH + r")\.?",                                   # 2021-May, 1999, June
+    r"(?P<month>" + _MONTH + r")\.?\s*[-/,]?\s*" + _YEAR + r"\.?",                          # June 1999, May-2021
+    r"\d{1,2}\s*(?:de\s+)?(?P<month>" + _MONTH + r")\.?\s*,?\s*(?:de\s+)?" + _YEAR + r"\.?",  # 25 June 1999, 5 de mayo de 2020
+    r"(?P<month>" + _MONTH + r")\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s+" + _YEAR + r"\.?",       # June 25, 1999
+))
+# Rango de meses con año: se conserva el año ("June-July 1999", "ene.-mar. 2026")
+_MONTH_RANGE_FORMS = tuple(re.compile(pattern, re.IGNORECASE) for pattern in (
+    _MONTH + r"\.?\s*[-/–]\s*" + _MONTH + r"\.?\s*,?\s*" + _YEAR + r"\.?",
+    _YEAR + r"\s*,?\s*" + _MONTH + r"\.?\s*[-/–]\s*" + _MONTH + r"\.?",
+))
+
+
+def is_no_date(value: Any) -> bool:
+    """True si la celda no tiene fecha: vacía o con un marcador como `-` o `s/f`."""
+    return is_blank(value) or str(value).strip().lower() in NO_DATE_MARKERS
 
 
 def clean_date_value(raw_val: Any) -> tuple[str, bool]:
     """
-    Normaliza determinísticamente una cadena de fecha a formato numérico/ISO.
+    Normaliza una fecha solo cuando la interpretación es inequívoca.
 
-    Args:
-        raw_val: Valor original presente en la columna date.
+    - Ya canónica (`YYYY`, `YYYY-MM`, `YYYY-MM-DD`) → intacta (salvo espacios).
+    - Sin fecha (`-`, `s/f`, `n.d.`...) → vacía: la fila va a cuarentena.
+    - Año con puntuación o corchetes (`1999.`, `[1999]`) → `YYYY`.
+    - Mes y año sin otras palabras (`2021-May`, `Junio 2004`) → `YYYY-MM`.
+    - Rango de meses (`June-July 1999`, `ene.-mar. 2026`) → `YYYY`.
+    - Cualquier otra cosa (rangos de años, "Mar del Plata, 2010") → intacta: el
+      backend la acepta y no hay una única interpretación.
 
     Returns:
-        Tupla (valor_limpio, modificado_bool).
+        Tupla (valor_limpio, modificado).
     """
-    if raw_val is None or pd.isna(raw_val):
+    if raw_val is None or (not isinstance(raw_val, str) and pd.isna(raw_val)):
         return "", False
 
     val_orig = str(raw_val)
     val_str = val_orig.strip()
     if not val_str:
         return "", False
-
-    # 1. Si ya es año numérico puro (ej. "1999"), retornar intacto
-    if re.fullmatch(r"^\d{4}$", val_str):
+    if val_str.lower() in NO_DATE_MARKERS:
+        return "", True
+    if _CANONICAL_DATE.fullmatch(val_str):
         return val_str, val_str != val_orig
 
-    # 2. Si ya es fecha ISO estándar (ej. "1999-06" o "1999-06-25"), retornar intacto
-    if re.fullmatch(r"^\d{4}-\d{2}(-\d{2})?$", val_str):
-        return val_str, val_str != val_orig
+    bare = _BARE_YEAR.fullmatch(val_str)
+    if bare:
+        return bare.group("year"), True
 
-    # 3. Detectar si contiene un año de 4 dígitos
-    year_match = _YEAR_REGEX.search(val_str)
-    year = year_match.group(1) if year_match else None
+    for form in _MONTH_RANGE_FORMS:
+        match = form.fullmatch(val_str)
+        if match:
+            return match.group("year"), True
 
-    # Detectar si hay nombres de mes
-    found_month_num = None
-    lower_val = val_str.lower()
-    
-    # Detectar rangos bimensuales (ej. "June-July" o "Junio - Julio")
-    is_range = bool(re.search(r"[a-záéíóúüñ]+\s*[-/]\s*[a-záéíóúüñ]+", lower_val))
+    for form in _MONTH_YEAR_FORMS:
+        match = form.fullmatch(val_str)
+        if match:
+            return f"{match.group('year')}-{MONTH_MAP[match.group('month').lower()]}", True
 
-    if not is_range:
-        for month_name, month_num in MONTH_MAP.items():
-            # Buscar el nombre del mes delimitado por bordes de palabra
-            if re.search(rf"\b{re.escape(month_name)}\b", lower_val):
-                found_month_num = month_num
-                break
-
-    # 4. Formular el valor limpio según los componentes encontrados
-    cleaned = val_str
-    if year and found_month_num:
-        # Formato YYYY-MM
-        cleaned = f"{year}-{found_month_num}"
-    elif year:
-        # Si había rango de meses ("June-July 1999") o solo texto con año ("1999."), conservar el año
-        cleaned = year
-    else:
-        # Si no hay año identificable, recortar puntuación residual
-        cleaned = re.sub(r"^[^\w]+|[^\w]+$", "", val_str)
-
-    modified = cleaned != val_str
-    return cleaned, modified
+    return val_str, val_str != val_orig
 
 
-def infer_missing_type(row: Any) -> tuple[str, bool]:
+def infer_missing_date(row: Mapping[str, Any]) -> tuple[str, bool]:
     """
-    Infiere determinísticamente el tipo de documento a partir de evidencia contextual.
+    Fecha para una fila sin fecha: el año que aparece en `citation`, si hay uno solo.
 
-    Args:
-        row: Serie o dict de una fila de datos.
+    No se infiere desde `title` ni `description`: el año de un título casi nunca
+    es el de publicación ("La crisis de 1930").
+    """
+    citation = row.get("citation")
+    if is_missing(citation):
+        return "", False
+    years = set(_YEAR_ANYWHERE.findall(str(citation)))
+    if len(years) == 1:
+        return years.pop(), True
+    return "", False
+
+
+# ---------------------------------------------------------------------------
+# Tipo documental
+# ---------------------------------------------------------------------------
+
+# Volumen(número) de una cita de revista: "121(14)", "12 (3)"
+_VOLUME_ISSUE = re.compile(r"\b\d+\s*\(\s*\d+[^)]*\)")
+_JOURNAL_WORDS = re.compile(r"\b(?:vol(?:ume|umen)?|journal|revista)\b", re.IGNORECASE)
+_SERIES_WORDS = re.compile(r"\b(?:lecture notes|proceedings|series|serie)\b", re.IGNORECASE)
+_THESIS_WORDS = ("tesis doctoral", "tesis de maestria", "tesis de maestría", "tesis de grado",
+                 "master thesis", "doctoral thesis")
+
+
+def infer_missing_type(row: Mapping[str, Any]) -> tuple[str, bool]:
+    """
+    Infiere el tipo documental solo con evidencia clara.
+
+    - Cita con volumen(número) o con las palabras `vol`, `journal` o `revista` → `Articulo`.
+    - ISBN → `Libro`.
+    - ISSN sin ISBN y sin indicios de serie (`lecture notes`, `proceedings`) → `Articulo`.
+    - Título de tesis → `Tesis`.
 
     Returns:
-        Tupla (tipo_inferido, modificado_bool).
+        Tupla (tipo, inferido). Si ya había tipo, lo devuelve sin cambios.
     """
-    raw_type = str(row.get("type", "") or "").strip()
-    if raw_type and raw_type.lower() not in ("nan", "none"):
-        return raw_type, False
+    raw_type = row.get("type")
+    if not is_missing(raw_type):
+        return str(raw_type).strip(), False
 
-    # 1. Si contiene ISSN o indicios de revista en citación -> Articulo
-    issn = str(row.get("issn", "") or "").strip()
-    citation = str(row.get("citation", "") or "").strip().lower()
-    if (issn and issn.lower() not in ("nan", "none")) or any(
-        k in citation for k in ["vol", "num", "issn", "revist", "journal"]
-    ):
+    citation = "" if is_missing(row.get("citation")) else str(row.get("citation"))
+    title = "" if is_missing(row.get("title")) else str(row.get("title"))
+    has_issn = not is_missing(row.get("issn"))
+    has_isbn = not is_missing(row.get("isbn"))
+
+    if citation and (_VOLUME_ISSUE.search(citation) or _JOURNAL_WORDS.search(citation)):
         return "Articulo", True
-
-    # 2. Si contiene ISBN -> Libro
-    isbn = str(row.get("isbn", "") or "").strip()
-    if isbn and isbn.lower() not in ("nan", "none"):
+    if has_isbn:
         return "Libro", True
-
-    # 3. Indicios en el título
-    title = str(row.get("title", "") or "").lower()
-    if any(k in title for k in ["tesis doctoral", "tesis de maestria", "tesis de grado", "master thesis", "doctoral thesis"]):
+    if has_issn and not _SERIES_WORDS.search(f"{citation} {title}"):
+        return "Articulo", True
+    if any(word in title.lower() for word in _THESIS_WORDS):
         return "Tesis", True
-
     return "", False
 
 
-def infer_missing_date(row: Any) -> tuple[str, bool]:
-    """
-    Infiere determinísticamente una fecha (año de 4 dígitos) a partir de campos contextuales.
+# ---------------------------------------------------------------------------
+# Claves de fila, cuarentena y escritura
+# ---------------------------------------------------------------------------
 
-    Args:
-        row: Serie o dict de una fila de datos.
+def assign_row_keys(ids: pd.Series, prefix: str = "item") -> list[str]:
+    """
+    Una clave única por fila: el `id` si está presente y no se repite; si no, `<prefix>_<n>`.
+
+    Las claves sintéticas no chocan con los `id` que se conservan.
+    """
+    stripped = ["" if is_missing(value) else str(value).strip() for value in ids]
+    counts: dict[str, int] = {}
+    for value in stripped:
+        if value:
+            counts[value] = counts.get(value, 0) + 1
+    keys = [value if value and counts[value] == 1 else "" for value in stripped]
+    used = {key for key in keys if key}
+    for position, key in enumerate(keys):
+        if key:
+            continue
+        candidate = f"{prefix}_{position + 1}"
+        suffix = 2
+        while candidate in used:
+            candidate = f"{prefix}_{position + 1}_{suffix}"
+            suffix += 1
+        keys[position] = candidate
+        used.add(candidate)
+    return keys
+
+
+_REASON_TEXT = {
+    "title": "Sin título",
+    "author": "Sin autor válido",
+    "date": "Sin fecha",
+    "type": "Sin tipo documental",
+}
+
+
+def quarantine_reasons(row: Mapping[str, Any]) -> list[str]:
+    """Columnas por las que una fila a importar no puede seguir, en orden fijo."""
+    reasons: list[str] = []
+    if is_missing(row.get("title")):
+        reasons.append("title")
+    if is_missing(row.get("author")) or not has_valid_author(row.get("author")):
+        reasons.append("author")
+    if is_no_date(row.get("date")):
+        reasons.append("date")
+    if is_missing(row.get("type")):
+        reasons.append("type")
+    return reasons
+
+
+class SourceMisalignedError(RuntimeError):
+    """
+    El CSV genérico y el CSV fuente no tienen la misma cantidad de filas.
+
+    No es un error del catálogo: un CSV roto lo corta `ValidateInputCSVs` y el crosswalk no filtra
+    filas (`required=False`), así que solo pasa si un nodo intermedio tiene un bug (D17 de H6).
+    """
+
+
+def _read_csv(path: str) -> pd.DataFrame:
+    return pd.read_csv(path, dtype=str, keep_default_na=False, index_col=False)
+
+
+def _workspace(state: Mapping[str, Any], csv_path: str) -> str:
+    return state.get("workspace_dir") or os.path.dirname(csv_path) or "."
+
+
+def _output_path(state: Mapping[str, Any], key: str, workspace: str, filename: str) -> str:
+    return state.get(key) or os.path.join(workspace, filename)
+
+
+def _sanitized_generic_path(generic_path: str, workspace: str) -> str:
+    """
+    Dónde escribir el genérico saneado: nunca es el archivo de entrada.
+
+    Un segundo lote en el mismo thread entra con la ruta que dejó el primero (`..._sanitized.csv`):
+    en ese caso se quita el sufijo, y los dos nombres se alternan.
+    """
+    stem, extension = os.path.splitext(os.path.basename(generic_path))
+    stem = stem.removesuffix(_SANITIZED_SUFFIX) if stem.endswith(_SANITIZED_SUFFIX) else stem + _SANITIZED_SUFFIX
+    return os.path.join(workspace, stem + extension)
+
+
+def _write_dedup_copy(df: pd.DataFrame, path: str) -> None:
+    """Copia para el Deduplicador: solo sus columnas, sin separadores de línea y con celdas truncadas."""
+    columns = [column for column in DEDUP_COLUMNS if column in df.columns]
+    copy = df[columns].apply(lambda column: column.map(clean_cell))
+    copy.to_csv(path, index=False, encoding="utf-8")
+
+
+def _append_pending(df_pending: pd.DataFrame, path: str) -> None:
+    """
+    Agrega filas a `pending_to_review.csv` sin pisar las que dejó otra etapa (p. ej. la curación).
+
+    Una fila idéntica a otra del archivo la agregó una ejecución anterior del nodo: no se repite. La
+    clave sola no alcanza, porque otro lote del mismo workspace puede usar las mismas (`1`, `item_2`).
+    """
+    if os.path.isfile(path) and os.path.getsize(path) > 0:
+        try:
+            previous = _read_csv(path)
+            columns = list(df_pending.columns)
+            if set(columns) <= set(previous.columns):
+                known = set(previous[columns].itertuples(index=False, name=None))
+                is_new = [row not in known for row in df_pending.itertuples(index=False, name=None)]
+                df_pending = df_pending[is_new]
+            df_pending = pd.concat([previous, df_pending], ignore_index=True, sort=False).fillna("")
+        except Exception as exc:  # noqa: BLE001 - un pending ilegible no debe perder las filas nuevas
+            logger.warning("[PreDedupSanitizer] No se pudo leer '%s' para agregar filas: %s", path, exc)
+    df_pending.to_csv(path, index=False)
+
+
+def _schema_error(file: str, path: str, message: str, **context: Any) -> dict[str, Any]:
+    logger.error("[PreDedupSanitizer] %s", message)
+    return report(build_error("SANITIZER_SCHEMA_INCOMPLETE", _NODE, message, file=file, path=path, **context))
+
+
+# ---------------------------------------------------------------------------
+# Copia de SEDICI
+# ---------------------------------------------------------------------------
+
+_SEDICI_PLACEHOLDERS = {"title": "sin dato", "author": "sin dato", "date": "s/f", "type": "desconocido"}
+
+
+def _sanitize_sedici(state: Mapping[str, Any], out_path: str) -> Optional[dict[str, Any]]:
+    """
+    Arma la copia de SEDICI (`csv_file1`) para el Deduplicador.
+
+    Esa copia solo sirve para comparar y nunca se importa: en lugar de apartar
+    ítems (lo que haría que no se detecten sus duplicados) completa las celdas
+    que el backend rechazaría con placeholders.
 
     Returns:
-        Tupla (fecha_inferida, modificado_bool).
+        Un update de error si al genérico de SEDICI le faltan columnas; None si se escribió la copia.
     """
-    raw_date = str(row.get("date", "") or "").strip()
-    if raw_date and raw_date.lower() not in ("nan", "none"):
-        return clean_date_value(raw_date)
+    sedici_path = state["generic_sedici_csv_path"]
+    try:
+        df = _read_csv(sedici_path)
+    except Exception as exc:
+        logger.error("[PreDedupSanitizer] Error leyendo '%s': %s", sedici_path, exc)
+        return report(build_error(
+            "SANITIZER_INPUT_UNREADABLE", _NODE, f"No se pudo leer el CSV genérico de SEDICI '{sedici_path}': {exc}",
+            path=sedici_path, detail=str(exc),
+        ))
 
-    # Buscar año de 4 dígitos en citation, title o description
-    for field in ["citation", "title", "description"]:
-        val = str(row.get(field, "") or "").strip()
-        if val and val.lower() not in ("nan", "none"):
-            match = _YEAR_REGEX.search(val)
-            if match:
-                return match.group(1), True
-
-    return "", False
-
-
-def _append_pending(df_new: pd.DataFrame, pending_csv: str) -> None:
-    """
-    Agrega registros a la cuarentena sin pisar los que ya estaban.
-
-    En la ingesta de PDFs, CurateMetadata escribe primero sus pendientes en el
-    mismo archivo. Las columnas se alinean por nombre (las que falten quedan
-    vacías) y se descartan filas idénticas, por si el nodo se re-ejecuta al
-    retomar un run.
-    """
-    if os.path.isfile(pending_csv) and os.path.getsize(pending_csv) > 0:
-        df_existing = pd.read_csv(pending_csv, dtype=str)
-        # Vacío y NaN se escriben igual en el CSV: se igualan para que drop_duplicates los compare bien
-        df_new = (
-            pd.concat([df_existing, df_new], ignore_index=True)
-            .fillna("")
-            .astype(str)
-            .drop_duplicates()
+    missing = [column for column in _REQUIRED_COLUMNS if column not in df.columns]
+    if missing:
+        return _schema_error(
+            "sedici", sedici_path,
+            f"Al export de SEDICI convertido al formato genérico le faltan columnas obligatorias: {', '.join(missing)}. "
+            "Sin ellas no se pueden buscar duplicados. Revisá que el export de SEDICI tenga esos metadatos "
+            f"y que el config de crosswalk los mapee (columnas encontradas: {', '.join(df.columns)}).",
+            reason="missing_columns", missing_columns=missing, columns_found=list(df.columns),
+            config_path=state.get("sedici_crosswalk_config"), rows=len(df),
         )
-    df_new.to_csv(pending_csv, index=False)
+    for column in _CREATABLE_COLUMNS:
+        if column not in df.columns:
+            df[column] = ""
 
+    df["id"] = assign_row_keys(df["id"], prefix="sedici_row")
+    filled: dict[str, int] = {}
+    for column, placeholder in _SEDICI_PLACEHOLDERS.items():
+        if column == "author":
+            mask = df[column].map(lambda value: is_blank(value) or not has_valid_author(value))
+        else:
+            mask = df[column].map(is_blank)
+        if mask.any():
+            df.loc[mask, column] = placeholder
+            filled[column] = int(mask.sum())
+    if filled:
+        logger.warning(
+            "[PreDedupSanitizer] Copia de SEDICI para el Deduplicador: placeholders por columna %s "
+            "(no se importan; solo evitan que el backend rechace el lote).", filled,
+        )
+
+    _write_dedup_copy(df, out_path)
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Nodo
+# ---------------------------------------------------------------------------
 
 @traceable(name="PreDedupSanitizer", run_type="chain")
 def pre_dedup_sanitizer(state: dict) -> dict[str, Any]:
     """
-    Paso Preventivo — Sanitiza columnas críticas antes de la deduplicación.
+    Paso preventivo: deja los CSV listos para el Deduplicador sin inventar metadatos.
 
-    Entrada: state["generic_source_csv_path"]
-    Salida: sobrescribe el archivo si hubo cambios y registra en state["applied_corrections"].
+    Entrada: `generic_source_csv_path`, `generic_sedici_csv_path` y el CSV fuente
+    (`curated_csv_path` o `source_csv_path`).
+
+    Salida: `generic_source_csv_path` (el genérico saneado), `applied_corrections`, `pending_to_review_csv_path`,
+    `sanitized_source_csv_path`, `dedup_row_id_column`, `dedup_source_csv_path`
+    y `dedup_sedici_csv_path` (ver el docstring del módulo).
     """
     csv_path = state.get("generic_source_csv_path")
     if not csv_path or not os.path.isfile(csv_path):
-        logger.warning("[PreDedupSanitizer] Archivo genérico '%s' no encontrado.", csv_path)
-        return {}
+        logger.error("[PreDedupSanitizer] Archivo genérico '%s' no encontrado.", csv_path)
+        return report(build_error(
+            "SANITIZER_INPUT_UNREADABLE", _NODE, f"No existe el CSV genérico a sanitizar: '{csv_path}'.",
+            path=csv_path or "",
+        ))
 
     try:
-        df = pd.read_csv(csv_path, dtype=str, index_col=False)
+        df = _read_csv(csv_path)
     except Exception as exc:
         logger.error("[PreDedupSanitizer] Error leyendo '%s': %s", csv_path, exc)
-        return {}
+        return report(build_error(
+            "SANITIZER_INPUT_UNREADABLE", _NODE, f"No se pudo leer el CSV genérico '{csv_path}': {exc}",
+            path=csv_path, detail=str(exc),
+        ))
 
-    applied_corrections: list[dict[str, Any]] = []
-    has_changes = False
+    # 1. Esquema: lo que falta en el genérico es un problema del config de crosswalk
+    missing = [column for column in _REQUIRED_COLUMNS if column not in df.columns]
+    if missing:
+        return _schema_error(
+            "source", csv_path,
+            f"Al CSV de origen convertido al formato genérico le faltan columnas obligatorias: {', '.join(missing)}. "
+            "Sin ellas no se pueden buscar duplicados. Revisá que el CSV de origen tenga esos datos "
+            f"y que el config de crosswalk los mapee (columnas encontradas: {', '.join(df.columns)}).",
+            reason="missing_columns", missing_columns=missing, columns_found=list(df.columns),
+            config_path=state.get("source_crosswalk_config"), rows=len(df),
+        )
+    for column in _CREATABLE_COLUMNS:
+        if column not in df.columns:
+            df[column] = ""
 
-    # 1. Normalizar e inferir columna 'date'
-    if "date" in df.columns:
-        id_col = "id" if "id" in df.columns else df.columns[0]
-        cleaned_dates = []
-        for idx, row in df.iterrows():
-            raw_date = row["date"]
-            row_id = str(row.get(id_col, idx))
-            cleaned, modified = clean_date_value(raw_date)
-            if not cleaned:
-                cleaned, modified = infer_missing_date(row)
+    if df.empty:
+        message = "El CSV genérico no tiene registros: no hay nada para deduplicar ni importar."
+        logger.warning("[PreDedupSanitizer] %s", message)
+        return {"termination": build_termination("empty_batch", "EMPTY_BATCH", phase_of(_NODE), _NODE, message)}
 
-            cleaned_dates.append(cleaned)
-
-            if modified:
-                has_changes = True
-                applied_corrections.append({
-                    "stage": "pre_dedup_sanitizer",
-                    "column": "date",
-                    "row_id": row_id,
-                    "original": str(raw_date or ""),
-                    "cleaned": cleaned,
-                })
-
-        df["date"] = cleaned_dates
-
-    # 2. Inferir columna 'type' si está ausente o vacía
-    if "type" not in df.columns:
-        df["type"] = ""
-        has_changes = True
-
-    id_col = "id" if "id" in df.columns else df.columns[0]
-    cleaned_types = []
-    for idx, row in df.iterrows():
-        raw_type = str(row.get("type", "") or "").strip()
-        row_id = str(row.get(id_col, idx))
-        if not raw_type or raw_type.lower() in ("nan", "none"):
-            inferred_type, modified = infer_missing_type(row)
-            cleaned_types.append(inferred_type)
-            if modified:
-                has_changes = True
-                applied_corrections.append({
-                    "stage": "pre_dedup_sanitizer",
-                    "column": "type",
-                    "row_id": row_id,
-                    "original": raw_type,
-                    "cleaned": inferred_type,
-                })
-        else:
-            cleaned_types.append(raw_type)
-
-    df["type"] = cleaned_types
-
-    # 3. Trim de espacios en columnas 'id' y 'title'
-    for col in ["id", "title"]:
-        if col in df.columns:
-            trimmed = df[col].astype(str).str.strip()
-            # Reemplazar representaciones literales de 'nan'
-            trimmed = trimmed.replace({"nan": "", "None": ""})
-            if not trimmed.equals(df[col]):
-                df[col] = trimmed
-                has_changes = True
-
-    # 4. Garantizar identificadores únicos y no vacíos en 'id'
-    if "id" not in df.columns:
-        df["id"] = ""
-        has_changes = True
-
-    synthetic_ids_assigned: dict[int, str] = {}
-    for idx in df.index:
-        val = df.loc[idx, "id"]
-        if pd.isna(val) or not str(val).strip() or str(val).strip().lower() in ("nan", "none"):
-            new_id = f"item_{idx + 1}"
-            df.loc[idx, "id"] = new_id
-            synthetic_ids_assigned[idx] = new_id
-            has_changes = True
-            applied_corrections.append({
-                "stage": "pre_dedup_sanitizer",
-                "column": "id",
-                "row_id": new_id,
-                "original": str(val or ""),
-                "cleaned": new_id,
-            })
-
-    # Sincronizar IDs sintéticos con el archivo fuente para MetadataReconciliation
+    # 2. CSV fuente: tiene que leerse y estar alineado fila a fila con el genérico
     source_path = state.get("curated_csv_path") or state.get("source_csv_path")
-    if synthetic_ids_assigned and source_path and os.path.isfile(source_path):
+    df_source: Optional[pd.DataFrame] = None
+    if source_path:
         try:
-            df_source = pd.read_csv(source_path, dtype=str)
-            config_path = state.get("source_crosswalk_config")
-            source_id_col = None
-            if config_path and os.path.isfile(config_path):
-                from core.nodes.reconciliation_node import load_crosswalk_mappings
-                _, generic_to_source = load_crosswalk_mappings(config_path)
-                source_id_col = generic_to_source.get("id")
-
-            if source_id_col and source_id_col in df_source.columns:
-                for row_idx, syn_id in synthetic_ids_assigned.items():
-                    if row_idx < len(df_source):
-                        cur_val = df_source.loc[row_idx, source_id_col]
-                        if pd.isna(cur_val) or not str(cur_val).strip() or str(cur_val).strip().lower() in ("nan", "none"):
-                            df_source.loc[row_idx, source_id_col] = syn_id
-            else:
-                if "id" not in df_source.columns:
-                    df_source["id"] = df["id"].copy()
-                else:
-                    for row_idx, syn_id in synthetic_ids_assigned.items():
-                        if row_idx < len(df_source):
-                            df_source.loc[row_idx, "id"] = syn_id
-
-            df_source.to_csv(source_path, index=False)
-            logger.info(
-                "[PreDedupSanitizer] Sincronizados %d IDs sintéticos con '%s'.",
-                len(synthetic_ids_assigned),
-                source_path,
-            )
+            df_source = _read_csv(source_path)
         except Exception as exc:
-            logger.warning(
-                "[PreDedupSanitizer] No se pudo sincronizar IDs con fuente '%s': %s",
-                source_path,
-                exc,
+            logger.error("[PreDedupSanitizer] Error leyendo la fuente '%s': %s", source_path, exc)
+            return report(build_error(
+                "SANITIZER_INPUT_UNREADABLE", _NODE, f"No se pudo leer el CSV fuente '{source_path}': {exc}",
+                path=source_path, detail=str(exc),
+            ))
+        if len(df_source) != len(df):
+            raise SourceMisalignedError(
+                f"El CSV genérico '{csv_path}' tiene {len(df)} filas y el CSV fuente '{source_path}' "
+                f"{len(df_source)}: no se puede relacionar cada ítem con sus metadatos."
             )
 
-    # 5. Fallback preventivo de 'author': evitar campos obligatorios vacíos
-    if "author" in df.columns:
-        for idx in df.index:
-            val = df.loc[idx, "author"]
-            if pd.isna(val) or not str(val).strip() or str(val).strip().lower() in ("nan", "none"):
-                row_id = str(df.loc[idx, "id"])
-                df.loc[idx, "author"] = "Desconocido"
-                has_changes = True
-                applied_corrections.append({
-                    "stage": "pre_dedup_sanitizer",
-                    "column": "author",
-                    "row_id": row_id,
-                    "original": str(val or ""),
-                    "cleaned": "Desconocido",
+    # 3. Clave de fila antes de cualquier corrección: ninguna queda con row_id "nan"
+    keys = assign_row_keys(df["id"])
+    df["id"] = keys
+
+    # 4. Correcciones verdaderas: fecha inequívoca y tipo con evidencia
+    corrections: dict[int, list[dict[str, Any]]] = {}
+    for position, (idx, row) in enumerate(df.iterrows()):
+        raw_date = row["date"]
+        cleaned, modified = clean_date_value(raw_date)
+        kind = "normalized"
+        if not cleaned:
+            inferred, was_inferred = infer_missing_date(row)
+            if was_inferred:
+                cleaned, modified, kind = inferred, True, "inferred"
+        if modified:
+            df.at[idx, "date"] = cleaned
+            if cleaned:
+                corrections.setdefault(position, []).append({
+                    "stage": _STAGE, "column": "date", "row_id": keys[position],
+                    "original": str(raw_date), "cleaned": cleaned, "kind": kind,
                 })
 
-    # 6. Segregación a cuarentena (pending_to_review.csv) para registros con date o type nulos
-    is_empty_date = (
-        df["date"].isna()
-        | (df["date"].str.strip() == "")
-        | (df["date"].str.strip().str.lower().isin(["nan", "none"]))
-        if "date" in df.columns
-        else pd.Series(True, index=df.index)
-    )
-    is_empty_type = (
-        df["type"].isna()
-        | (df["type"].str.strip() == "")
-        | (df["type"].str.strip().str.lower().isin(["nan", "none"]))
-        if "type" in df.columns
-        else pd.Series(True, index=df.index)
-    )
-    quarantine_mask = is_empty_date | is_empty_type
+        inferred_type, type_inferred = infer_missing_type(df.loc[idx])
+        if type_inferred:
+            corrections.setdefault(position, []).append({
+                "stage": _STAGE, "column": "type", "row_id": keys[position],
+                "original": str(row["type"]), "cleaned": inferred_type, "kind": "inferred",
+            })
+            df.at[idx, "type"] = inferred_type
 
-    pending_csv = None
-    if quarantine_mask.any():
-        df_quarantine = df[quarantine_mask].copy()
-        reasons = []
-        for idx_q in df_quarantine.index:
-            d_err = is_empty_date.loc[idx_q]
-            t_err = is_empty_type.loc[idx_q]
-            if d_err and t_err:
-                reasons.append("Campos obligatorios 'date' y 'type' ausentes")
-            elif d_err:
-                reasons.append("Campo obligatorio 'date' ausente")
-            else:
-                reasons.append("Campo obligatorio 'type' ausente")
+    # 5. Cuarentena: filas que no se pueden importar ni deduplicar sin inventar datos
+    reasons = [quarantine_reasons(df.loc[idx]) for idx in df.index]
+    quarantined = [bool(row_reasons) for row_reasons in reasons]
 
-        df_quarantine["quarantine_reason"] = reasons
+    if all(quarantined):
+        common = set.intersection(*(set(row_reasons) for row_reasons in reasons))
+        if common:
+            column = next(column for column in ("title", "author", "date", "type") if column in common)
+            return _schema_error(
+                "source", csv_path,
+                f"Ninguna de las {len(df)} filas tiene un valor utilizable en la columna obligatoria '{column}'. "
+                "Revisá que el CSV de origen tenga ese dato y que el config de crosswalk de la fuente "
+                "lo mapee desde la columna correcta.",
+                reason="column_unusable", missing_columns=[column], columns_found=list(df.columns),
+                config_path=state.get("source_crosswalk_config"), rows=len(df),
+            )
 
-        workspace_dir = state.get("workspace_dir") or os.path.dirname(csv_path) or "."
-        pending_csv = state.get("pending_to_review_csv_path") or os.path.join(
-            workspace_dir, "pending_to_review.csv"
-        )
-
-        # Si el CSV fuente existe, guardar los registros de cuarentena con sus columnas originales
-        if source_path and os.path.isfile(source_path):
-            try:
-                df_src_full = pd.read_csv(source_path, dtype=str)
-                valid_src_indices = [i for i in df_quarantine.index if i < len(df_src_full)]
-                df_pending_source = df_src_full.loc[valid_src_indices].copy()
-                df_pending_source["quarantine_reason"] = [
-                    reasons[list(df_quarantine.index).index(i)] for i in valid_src_indices
-                ]
-                _append_pending(df_pending_source, pending_csv)
-
-                # Excluir las filas en cuarentena del CSV fuente para MetadataReconciliation
-                df_src_clean = df_src_full.drop(index=valid_src_indices)
-                df_src_clean.to_csv(source_path, index=False)
-            except Exception as exc:
-                logger.warning(
-                    "[PreDedupSanitizer] Error al escribir pending_to_review desde fuente: %s",
-                    exc,
-                )
-                _append_pending(df_quarantine, pending_csv)
-        else:
-            _append_pending(df_quarantine, pending_csv)
-
-        logger.warning(
-            "[PreDedupSanitizer] ⚠️ %d registro(s) con campos críticos ausentes fueron segregados a '%s'.",
-            len(df_quarantine),
-            pending_csv,
-        )
-
-        # Excluir las filas en cuarentena del DataFrame genérico
-        df = df[~quarantine_mask].copy()
-        has_changes = True
-
-    # 7. Guardar cambios si hubo correcciones o exclusiones
-    if has_changes:
-        df.to_csv(csv_path, index=False)
-        logger.info(
-            "[PreDedupSanitizer] Se aplicaron %d correcciones preventivas sobre '%s'.",
-            len(applied_corrections),
-            csv_path,
-        )
-
-    existing = list(state.get("applied_corrections", []))
-    existing.extend(applied_corrections)
-
-    updates: dict[str, Any] = {"applied_corrections": existing}
-    if pending_csv:
+    workspace = _workspace(state, csv_path)
+    updates: dict[str, Any] = {}
+    pending_csv: Optional[str] = None
+    if any(quarantined):
+        pending_csv = _output_path(state, "pending_to_review_csv_path", workspace, "pending_to_review.csv")
+        base = df_source if df_source is not None else df
+        df_pending = base[quarantined].copy()
+        df_pending[ROW_KEY_COLUMN] = [key for key, flag in zip(keys, quarantined) if flag]
+        df_pending["quarantine_reason"] = [
+            "; ".join(_REASON_TEXT[reason] for reason in row_reasons) for row_reasons in reasons if row_reasons
+        ]
+        _append_pending(df_pending, pending_csv)
         updates["pending_to_review_csv_path"] = pending_csv
+        logger.warning(
+            "[PreDedupSanitizer] %d registro(s) sin datos obligatorios fueron a cuarentena en '%s'.",
+            sum(quarantined), pending_csv,
+        )
 
-    if len(df) == 0:
-        node_errors = dict(state.get("node_errors", {}))
-        err_msg = "Todos los registros del lote fueron segregados a cuarentena por campos críticos ausentes."
-        node_errors["PreDedupSanitizer"] = err_msg
-        logger.error("[PreDedupSanitizer] %s", err_msg)
-        updates["node_errors"] = node_errors
+    kept = [not flag for flag in quarantined]
+    new_corrections = [corr for position, flag in enumerate(kept) if flag for corr in corrections.get(position, [])]
+    updates["applied_corrections"] = [*state.get("applied_corrections", []), *new_corrections]
 
+    if not any(kept):
+        message = "Todos los registros del lote fueron a cuarentena por datos obligatorios ausentes."
+        logger.warning("[PreDedupSanitizer] %s", message)
+        updates["termination"] = build_termination("empty_batch", "EMPTY_BATCH", phase_of(_NODE), _NODE, message)
+        return updates
+
+    # 6. Escritura: genérico, fuente saneada y copias para el Deduplicador
+    df_kept = df[kept]
+    sanitized_generic_path = _sanitized_generic_path(csv_path, workspace)
+    df_kept.to_csv(sanitized_generic_path, index=False)
+    updates["generic_source_csv_path"] = sanitized_generic_path
+
+    if df_source is not None:
+        row_key_column = ROW_KEY_COLUMN
+        suffix = 2
+        while row_key_column in df_source.columns:
+            row_key_column = f"{ROW_KEY_COLUMN}_{suffix}"
+            suffix += 1
+        sanitized = df_source.copy()
+        sanitized[row_key_column] = keys
+        sanitized_path = _output_path(state, "sanitized_source_csv_path", workspace, "sanitized_source.csv")
+        sanitized[kept].to_csv(sanitized_path, index=False)
+        updates["sanitized_source_csv_path"] = sanitized_path
+        updates["dedup_row_id_column"] = row_key_column
+
+    dedup_source_path = _output_path(state, "dedup_source_csv_path", workspace, "dedup_source.csv")
+    _write_dedup_copy(df_kept, dedup_source_path)
+    updates["dedup_source_csv_path"] = dedup_source_path
+
+    dedup_sedici_path: Optional[str] = None
+    if state.get("generic_sedici_csv_path") and os.path.isfile(state["generic_sedici_csv_path"]):
+        dedup_sedici_path = _output_path(state, "dedup_sedici_csv_path", workspace, "dedup_sedici.csv")
+        sedici_error = _sanitize_sedici(state, dedup_sedici_path)
+        if sedici_error:
+            return sedici_error
+        updates["dedup_sedici_csv_path"] = dedup_sedici_path
+
+    # 7. Preflight: las copias tienen que pasar la validación del backend
+    violations = validate_file(dedup_source_path, "csv_file2")
+    if dedup_sedici_path:
+        violations += validate_file(dedup_sedici_path, "csv_file1")
+    if violations:
+        message = (
+            f"Las copias para el Deduplicador todavía tienen {len(violations)} error(es) que el backend "
+            f"rechazaría (primero: {violations[0].message}). Es un desfase entre el sanitizer y el backend."
+        )
+        logger.error("[PreDedupSanitizer] %s", message)
+        return report(build_error(
+            "SANITIZER_PREFLIGHT_FAILED", _NODE, message,
+            dedup_source_csv_path=dedup_source_path, dedup_sedici_csv_path=dedup_sedici_path,
+            violations=summarize(violations),
+        ))
+
+    logger.info(
+        "[PreDedupSanitizer] %d ítem(s) listos para deduplicar, %d en cuarentena, %d corrección(es).",
+        len(df_kept), sum(quarantined), len(new_corrections),
+    )
     return updates

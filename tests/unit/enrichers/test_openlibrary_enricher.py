@@ -10,14 +10,26 @@ Ejecutar test de integración contra la API real de OpenLibrary:
 
 import sys
 import os
+import httpx
 import pytest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+from core.clients.enrichers.base_enricher import EnricherServiceError
 from core.clients.enrichers.openlibrary_enricher import OpenLibraryEnricher, _normalize_isbn
+
+
+def _async_client_class():
+    """Reemplazo de `httpx.AsyncClient`: cada instancia tiene `get`/`aclose` async y headers reales."""
+    client = MagicMock()
+    client.get = AsyncMock()
+    client.aclose = AsyncMock()
+    client.headers = {}
+    return MagicMock(return_value=client)
+
 
 
 # ---------------------------------------------------------------------------
@@ -54,11 +66,13 @@ def _make_openlibrary_entry(
 
 
 def _mock_response(json_data, status_code=200):
-    """Crea un mock de requests.Response."""
+    """Crea un mock de httpx.Response."""
     resp = MagicMock()
     resp.status_code = status_code
     resp.json.return_value = json_data
     resp.raise_for_status = MagicMock()
+    if status_code >= 400:
+        resp.raise_for_status.side_effect = httpx.HTTPStatusError("error", request=MagicMock(), response=resp)
     return resp
 
 
@@ -90,8 +104,9 @@ class TestNormalizeIsbn:
 
 class TestEnrichByIsbn:
 
-    @patch("core.clients.enrichers.openlibrary_enricher.requests.Session")
-    def test_returns_metadata_when_isbn_found(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_returns_metadata_when_isbn_found(self, MockSession):
         isbn = "9780132350884"
         entry = _make_openlibrary_entry()
         mock_resp = _mock_response({f"ISBN:{isbn}": entry})
@@ -99,7 +114,7 @@ class TestEnrichByIsbn:
         session_instance.get.return_value = mock_resp
 
         enricher = OpenLibraryEnricher()
-        result = enricher.enrich_by_isbn(isbn)
+        result = await enricher.enrich_by_isbn(isbn)
 
         assert result["dc.title"] == "Clean Code: A Handbook of Agile Software Craftsmanship"
         assert result["sedici.creator.person"] == "Robert C. Martin"
@@ -109,8 +124,9 @@ class TestEnrichByIsbn:
         assert result["dc.type"] == "Libro"
         assert result["sedici.identifier.isbn"] == isbn
 
-    @patch("core.clients.enrichers.openlibrary_enricher.requests.Session")
-    def test_strips_isbn_dashes_and_spaces(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_strips_isbn_dashes_and_spaces(self, MockSession):
         isbn_with_dashes = "978-0-13-235088-4"
         norm = "9780132350884"
         entry = _make_openlibrary_entry()
@@ -119,56 +135,59 @@ class TestEnrichByIsbn:
         session_instance.get.return_value = mock_resp
 
         enricher = OpenLibraryEnricher()
-        enricher.enrich_by_isbn(isbn_with_dashes)
+        await enricher.enrich_by_isbn(isbn_with_dashes)
 
         call_kwargs = session_instance.get.call_args
         bibkeys = call_kwargs[1]["params"]["bibkeys"]
         assert bibkeys == f"ISBN:{norm}"
 
-    @patch("core.clients.enrichers.openlibrary_enricher.requests.Session")
-    def test_returns_empty_when_isbn_not_found(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_returns_empty_when_isbn_not_found(self, MockSession):
         mock_resp = _mock_response({})
         session_instance = MockSession.return_value
         session_instance.get.return_value = mock_resp
 
         enricher = OpenLibraryEnricher()
-        result = enricher.enrich_by_isbn("9999999999999")
+        result = await enricher.enrich_by_isbn("9999999999999")
 
         assert result == {}
 
-    @patch("core.clients.enrichers.openlibrary_enricher.requests.Session")
-    def test_returns_empty_when_isbn_is_empty(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_returns_empty_when_isbn_is_empty(self, MockSession):
         enricher = OpenLibraryEnricher()
-        result = enricher.enrich_by_isbn("")
+        result = await enricher.enrich_by_isbn("")
 
         assert result == {}
         session_instance = MockSession.return_value
         session_instance.get.assert_not_called()
 
-    @patch("core.clients.enrichers.openlibrary_enricher.requests.Session")
-    def test_returns_empty_on_request_exception(self, MockSession):
-        import requests as req_lib
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_request_exception_is_a_service_error(self, MockSession):
+        import httpx
         session_instance = MockSession.return_value
-        session_instance.get.side_effect = req_lib.ConnectionError("timeout")
+        session_instance.get.side_effect = httpx.ConnectError("timeout")
 
         enricher = OpenLibraryEnricher()
-        result = enricher.enrich_by_isbn("9780132350884")
+        with pytest.raises(EnricherServiceError):
+            await enricher.enrich_by_isbn("9780132350884")
 
-        assert result == {}
-
-    @patch("core.clients.enrichers.openlibrary_enricher.requests.Session")
-    def test_returns_empty_on_non_200_status(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_http_error_is_a_service_error(self, MockSession):
         mock_resp = _mock_response({}, status_code=503)
         session_instance = MockSession.return_value
         session_instance.get.return_value = mock_resp
 
         enricher = OpenLibraryEnricher()
-        result = enricher.enrich_by_isbn("9780132350884")
+        with pytest.raises(EnricherServiceError):
+            await enricher.enrich_by_isbn("9780132350884")
 
-        assert result == {}
-
-    @patch("core.clients.enrichers.openlibrary_enricher.requests.Session")
-    def test_handles_entry_without_subtitle(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_handles_entry_without_subtitle(self, MockSession):
         isbn = "9780132350884"
         entry = _make_openlibrary_entry(subtitle=None)
         mock_resp = _mock_response({f"ISBN:{isbn}": entry})
@@ -176,12 +195,13 @@ class TestEnrichByIsbn:
         session_instance.get.return_value = mock_resp
 
         enricher = OpenLibraryEnricher()
-        result = enricher.enrich_by_isbn(isbn)
+        result = await enricher.enrich_by_isbn(isbn)
 
         assert result["dc.title"] == "Clean Code"
 
-    @patch("core.clients.enrichers.openlibrary_enricher.requests.Session")
-    def test_handles_empty_authors(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_handles_empty_authors(self, MockSession):
         isbn = "9780132350884"
         entry = _make_openlibrary_entry(authors=[])
         mock_resp = _mock_response({f"ISBN:{isbn}": entry})
@@ -189,13 +209,14 @@ class TestEnrichByIsbn:
         session_instance.get.return_value = mock_resp
 
         enricher = OpenLibraryEnricher()
-        result = enricher.enrich_by_isbn(isbn)
+        result = await enricher.enrich_by_isbn(isbn)
 
         # authors vacío se filtra; no debe aparecer en el resultado
         assert "sedici.creator.person" not in result
 
-    @patch("core.clients.enrichers.openlibrary_enricher.requests.Session")
-    def test_handles_empty_publishers(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_handles_empty_publishers(self, MockSession):
         isbn = "9780132350884"
         entry = _make_openlibrary_entry(publishers=[])
         mock_resp = _mock_response({f"ISBN:{isbn}": entry})
@@ -203,13 +224,14 @@ class TestEnrichByIsbn:
         session_instance.get.return_value = mock_resp
 
         enricher = OpenLibraryEnricher()
-        result = enricher.enrich_by_isbn(isbn)
+        result = await enricher.enrich_by_isbn(isbn)
 
         # publisher None se filtra; no debe aparecer en el resultado
         assert "dc.publisher" not in result
 
-    @patch("core.clients.enrichers.openlibrary_enricher.requests.Session")
-    def test_handles_no_pages(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_handles_no_pages(self, MockSession):
         isbn = "9780132350884"
         entry = _make_openlibrary_entry()
         del entry["number_of_pages"]
@@ -218,13 +240,14 @@ class TestEnrichByIsbn:
         session_instance.get.return_value = mock_resp
 
         enricher = OpenLibraryEnricher()
-        result = enricher.enrich_by_isbn(isbn)
+        result = await enricher.enrich_by_isbn(isbn)
 
         # pages None se filtra; no debe aparecer en el resultado
         assert "dc.format.extent" not in result
 
-    @patch("core.clients.enrichers.openlibrary_enricher.requests.Session")
-    def test_handles_multiple_authors(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_handles_multiple_authors(self, MockSession):
         isbn = "9780132350884"
         entry = _make_openlibrary_entry(authors=[
             {"name": "Alice Smith"},
@@ -235,12 +258,13 @@ class TestEnrichByIsbn:
         session_instance.get.return_value = mock_resp
 
         enricher = OpenLibraryEnricher()
-        result = enricher.enrich_by_isbn(isbn)
+        result = await enricher.enrich_by_isbn(isbn)
 
         assert result["sedici.creator.person"] == "Alice Smith || Bob Jones"
 
-    @patch("core.clients.enrichers.openlibrary_enricher.requests.Session")
-    def test_limits_subjects_to_ten(self, MockSession):
+    @pytest.mark.asyncio
+    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    async def test_limits_subjects_to_ten(self, MockSession):
         isbn = "9780132350884"
         subjects = [{"name": f"Subject {i}"} for i in range(15)]
         entry = _make_openlibrary_entry(subjects=subjects)
@@ -249,7 +273,7 @@ class TestEnrichByIsbn:
         session_instance.get.return_value = mock_resp
 
         enricher = OpenLibraryEnricher()
-        result = enricher.enrich_by_isbn(isbn)
+        result = await enricher.enrich_by_isbn(isbn)
 
         subject_list = result["sedici.subject.materias"].split(", ")
         assert len(subject_list) == 10
@@ -327,20 +351,23 @@ class TestProviderMetadata:
         enricher = OpenLibraryEnricher()
         assert isinstance(enricher, BaseEnricher)
 
-    def test_enrich_by_doi_returns_empty(self):
+    @pytest.mark.asyncio
+    async def test_enrich_by_doi_returns_empty(self):
         """OpenLibrary no soporta DOI."""
         enricher = OpenLibraryEnricher()
-        assert enricher.enrich_by_doi("10.1000/test") == {}
+        assert await enricher.enrich_by_doi("10.1000/test") == {}
 
-    def test_enrich_by_title_returns_empty(self):
+    @pytest.mark.asyncio
+    async def test_enrich_by_title_returns_empty(self):
         """OpenLibrary no soporta búsqueda por título vía este método."""
         enricher = OpenLibraryEnricher()
-        assert enricher.enrich_by_title("Some Book") == {}
+        assert await enricher.enrich_by_title("Some Book") == {}
 
-    def test_enrich_by_issn_returns_empty(self):
+    @pytest.mark.asyncio
+    async def test_enrich_by_issn_returns_empty(self):
         """OpenLibrary no soporta ISSN."""
         enricher = OpenLibraryEnricher()
-        assert enricher.enrich_by_issn("0028-0836") == {}
+        assert await enricher.enrich_by_issn("0028-0836") == {}
 
 
 # ===========================================================================
@@ -350,22 +377,24 @@ class TestProviderMetadata:
 @pytest.mark.integration
 class TestOpenLibraryIntegration:
 
-    def test_enrich_by_isbn_real(self):
+    @pytest.mark.asyncio
+    async def test_enrich_by_isbn_real(self):
         """Test real contra la API de OpenLibrary. Requiere conexión a internet.
         ISBN de 'Clean Code' de Robert C. Martin."""
         enricher = OpenLibraryEnricher()
-        result = enricher.enrich_by_isbn("9780132350884")
+        result = await enricher.enrich_by_isbn("9780132350884")
 
         assert isinstance(result, dict)
         if result:
             assert "dc.title" in result
             assert result["dc.title"] != ""
 
-    def test_enrich_by_nonexistent_isbn_returns_valid_structure(self):
+    @pytest.mark.asyncio
+    async def test_enrich_by_nonexistent_isbn_returns_valid_structure(self):
         """ISBN inventado: el resultado debe ser un dict válido (OpenLibrary
         puede devolver resultados parciales para ISBNs no exactos)."""
         enricher = OpenLibraryEnricher()
-        result = enricher.enrich_by_isbn("0000000000000")
+        result = await enricher.enrich_by_isbn("0000000000000")
 
         assert isinstance(result, dict)
 
@@ -380,10 +409,11 @@ MANUAL_TEST_ISBNS = [
 ]
 
 
+@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("isbn", MANUAL_TEST_ISBNS)
-def test_manual_isbn(isbn):
+async def test_manual_isbn(isbn):
     enricher = OpenLibraryEnricher()
-    result = enricher.enrich_by_isbn(isbn)
+    result = await enricher.enrich_by_isbn(isbn)
     print(f"\n[OpenLibrary] ISBN: '{isbn}' => {result}")
     assert isinstance(result, dict)

@@ -25,6 +25,7 @@ Topología:
 
 from langgraph.graph import END, START, StateGraph
 
+from core.errors.wiring import add_node
 from core.state import State
 from core.nodes.enrichment_nodes import enrich_metadata_node, route_enrichment
 
@@ -38,7 +39,7 @@ async def build_enrichment_subgraph():
     """
     graph = StateGraph(State)
 
-    graph.add_node("EnrichMetadata", enrich_metadata_node)
+    add_node(graph, "EnrichMetadata", enrich_metadata_node)
 
     graph.add_conditional_edges(
         START,

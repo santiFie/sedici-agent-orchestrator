@@ -17,7 +17,7 @@ Para mantener una arquitectura limpia y trazable con el pipeline principal, los 
 ```text
 tests/data/
 ├── crosswalk_dedup/               ← Datos para mapeo conceptual, deduplicación y reconciliación
-│   ├── configs/                   ← Configuraciones JSON de crosswalk validadas (ej. crosswalk_config_springer.json)
+│   ├── configs/                   ← Configuraciones JSON de crosswalk validadas (ej. crosswalk_config_springer_complete.json; crosswalk_config_springer.json está incompleto a propósito: le faltan id y type)
 │   ├── dedup_benchmarks/          ← Datasets históricos y casos borde (empty.csv, oaidc_input.csv, result-14531-Romero.csv)
 │   ├── generic_inputs/            ← CSVs de prueba ya normalizados al esquema genérico (pdf_ingest_output.csv)
 │   ├── repository/                ← Exports representativos del repositorio SEDICI (export_10915_all.csv, sedici_sample.csv)

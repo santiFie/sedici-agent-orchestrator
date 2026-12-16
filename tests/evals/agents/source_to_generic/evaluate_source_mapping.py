@@ -17,7 +17,6 @@ Uso:
 """
 
 from __future__ import annotations
-import contextvars
 from langsmith import traceable
 
 import asyncio
@@ -123,12 +122,8 @@ async def predict(inputs: dict[str, Any]) -> dict[str, Any]:
         }
         context = generator.prepare_context(state)
 
-        # Ejecución asíncrona del bucle LLM en executor propagando contextvars para LangSmith
-        ctx = contextvars.copy_context()
-        loop = asyncio.get_running_loop()
-        raw_mappings = await loop.run_in_executor(
-            None, ctx.run, generator.execute_llm_mapping, context, context["columns"]
-        )
+        # El bucle LLM es async: corre en este event loop y hereda las contextvars de LangSmith
+        raw_mappings = await generator.execute_llm_mapping(context, context["columns"])
         validated_mappings = generator.validate_mappings(raw_mappings, context)
 
         return {

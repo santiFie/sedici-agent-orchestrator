@@ -61,9 +61,9 @@ nav:
       - Nodos LangGraph: unit/nodes/README.md
       - Herramientas y Motores Locales: unit/tools/README.md
       - Utilidades y Heurísticas: unit/utils/README.md
-      - Agente de Recuperación Reactiva: unit/agent/README.md
+      - Agente Curador de Metadatos: unit/agent/README.md
       - Enriquecedores Bibliográficos: unit/enrichers/README.md
-      - Memoria Episódica (CBR): unit/memory/README.md
+      - Contrato de Error (H4): unit/errors/README.md
       - Plataforma Web: unit/platform/README.md
   - Pruebas de Integración:
       - Arquitectura de Integración: integration/README.md

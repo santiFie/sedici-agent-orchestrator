@@ -207,7 +207,7 @@ EXPERIMENT_METADATA: dict = {
     "crosswalk_model": config.CROSSWALK_MODEL,
     # Hash git del .md del prompt — se calcula automáticamente
     "prompt_crosswalk_agent": _git_hash("agent_prompts/crosswalk_agent.md"),
-    "prompt_separator_validator": _git_hash("agent_prompts/separator_validator.md"),
+    "prompt_separator_selector": _git_hash("agent_prompts/separator_selector.md"),
     # Observaciones libres sobre esta corrida (modificar antes de ejecutar)
     "notes": "",
 }

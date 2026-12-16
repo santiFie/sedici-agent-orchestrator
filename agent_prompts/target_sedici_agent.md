@@ -24,5 +24,5 @@ Tu tarea es analizar un conjunto de columnas REMANENTES de un CSV reconciliado y
 <instrucciones>
 1. Analizá cada columna en <columnas_remanentes_a_analizar> y sus valores de muestra.
 2. Consultá el <catalogo_sedici> para identificar el metadato exacto que le corresponde, o decidí ignorarla si es redundante.
-3. Llamá a la herramienta `save_target_mappings` enviando el array JSON con los mapeos propuestos y tu `thought`.
+3. Llamá a la herramienta `save_column_mappings` enviando el array JSON con los mapeos propuestos y tu `thought`.
 </instrucciones>

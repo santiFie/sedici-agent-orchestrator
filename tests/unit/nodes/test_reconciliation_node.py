@@ -152,3 +152,160 @@ class TestMetadataReconciliationNode:
         assert "id" not in df_res.columns
         assert "title" in df_res.columns
         assert df_res.iloc[0]["title"] == "Paper B"
+
+
+class TestReconciliationWithSanitizerRowKey:
+    """
+    Sanitizer → Deduplicador (simulado) → reconciliación con la clave de fila.
+
+    Caso DOAJ: el config mapea `doi`→`id` y hay ítems sin DOI. Antes el
+    sanitizer escribía `item_N` en la columna `doi` de la fuente y las
+    correcciones de fecha de esos ítems quedaban con `row_id = "nan"`.
+    """
+
+    def test_items_without_doi_keep_empty_doi_and_get_their_corrections(self, tmp_path):
+        from core.nodes.sanitizer_node import pre_dedup_sanitizer
+
+        config = tmp_path / "doaj.json"
+        config.write_text(json.dumps([[
+            {"left": "doi", "replace": "id"}, {"left": "Title", "replace": "title"},
+            {"left": "Authors", "replace": "author"}, {"left": "Year", "replace": "date"},
+            {"left": "Kind", "replace": "type"},
+        ], {}]))
+        source = tmp_path / "source.csv"
+        pd.DataFrame({
+            "doi": ["10.1/a", "", "00123"],
+            "Title": ["Con DOI", "Sin DOI", "DOI con ceros"],
+            "Authors": ["Perez", "Gomez", "Diaz"],
+            "Year": ["2021-May", "2021-May", "2020"],
+            "Kind": ["Articulo", "Articulo", "Articulo"],
+        }).to_csv(source, index=False)
+        generic = tmp_path / "generic_source.csv"
+        pd.DataFrame({
+            "id": ["10.1/a", "", "00123"], "title": ["Con DOI", "Sin DOI", "DOI con ceros"],
+            "author": ["Perez", "Gomez", "Diaz"], "date": ["2021-May", "2021-May", "2020"],
+            "type": ["Articulo"] * 3,
+        }).to_csv(generic, index=False)
+
+        state = {
+            "workspace_dir": str(tmp_path),
+            "source_csv_path": str(source),
+            "generic_source_csv_path": str(generic),
+            "source_crosswalk_config": str(config),
+            "applied_corrections": [],
+        }
+        state.update(pre_dedup_sanitizer(state))
+
+        # El Deduplicador marca como duplicado al ítem con DOI "00123"
+        dedup = tmp_path / "dedup.csv"
+        dedup.write_text("id_document1,id_document2,similarity\nsedici_1,00123,99.0\n")
+        state.update({
+            "dedup_output_csv_path": str(dedup),
+            "reconciled_csv_path": str(tmp_path / "reconciled.csv"),
+            "umbral_seguro": 10,
+        })
+        assert metadata_reconciliation(state) == {}
+
+        df_res = pd.read_csv(state["reconciled_csv_path"], dtype=str, keep_default_na=False)
+        assert list(df_res["Title"]) == ["Con DOI", "Sin DOI"]
+        assert list(df_res["doi"]) == ["10.1/a", ""], "la clave sintética nunca llega a la columna doi"
+        assert list(df_res["Year"]) == ["2021-05", "2021-05"], "la corrección llega también al ítem sin DOI"
+        assert "dedup_row_id" not in df_res.columns
+
+    def test_falls_back_to_source_when_sanitized_file_is_missing(self, tmp_path):
+        """El setup pone una ruta por defecto: si el sanitizer no la escribió, se usa la fuente."""
+        source = tmp_path / "source.csv"
+        source.write_text("id,title\na,Uno\nb,Dos\n")
+        dedup = tmp_path / "dedup.csv"
+        dedup.write_text("id_document1,id_document2,similarity\nsedici_1,a,99.0\n")
+        state = {
+            "source_csv_path": str(source),
+            "sanitized_source_csv_path": str(tmp_path / "no_existe.csv"),
+            "dedup_output_csv_path": str(dedup),
+            "reconciled_csv_path": str(tmp_path / "reconciled.csv"),
+            "umbral_seguro": 10,
+        }
+        assert metadata_reconciliation(state) == {}
+        assert list(pd.read_csv(state["reconciled_csv_path"])["id"]) == ["b"]
+
+
+class TestCorrectionsWithoutSourceColumn:
+    """Correcciones del sanitizer sobre un metadato que la fuente no tiene (Hallazgo 1 de H6)."""
+
+    @staticmethod
+    def _run(tmp_path, mappings: list[dict]) -> pd.DataFrame:
+        (tmp_path / "source.csv").write_text("PMID,Title,dedup_row_id\n1,Uno,row_1\n2,Dos,row_2\n", encoding="utf-8")
+        (tmp_path / "dedup.csv").write_text("id_document1,id_document2,similarity\n", encoding="utf-8")
+        (tmp_path / "config.json").write_text(json.dumps([mappings, {}]), encoding="utf-8")
+        metadata_reconciliation({
+            "source_name": "pubmed",
+            "workspace_dir": str(tmp_path),
+            "source_csv_path": str(tmp_path / "source.csv"),
+            "dedup_output_csv_path": str(tmp_path / "dedup.csv"),
+            "source_crosswalk_config": str(tmp_path / "config.json"),
+            "reconciled_csv_path": str(tmp_path / "reconciled.csv"),
+            "dedup_row_id_column": "dedup_row_id",
+            "applied_corrections": [{"row_id": "row_2", "column": "type", "original": "", "cleaned": "Articulo"}],
+        })
+        return pd.read_csv(tmp_path / "reconciled.csv", dtype=str, keep_default_na=False)
+
+    def test_inferred_value_creates_the_generic_column(self, tmp_path):
+        """Antes se perdía en silencio: el `type` inferido de PubMed no llegaba a SEDICI."""
+        df = self._run(tmp_path, [{"left": "PMID", "replace": "id"}, {"left": "Title", "replace": "title"}])
+        assert list(df["type"]) == ["", "Articulo"]
+
+    def test_mapped_column_missing_in_the_source_is_warned(self, tmp_path, caplog):
+        df = self._run(tmp_path, [{"left": "PMID", "replace": "id"}, {"left": "Tipo", "replace": "type"}])
+        assert "type" not in df.columns
+        assert "sin aplicar" in caplog.text
+
+
+class TestSourceRegexSeparator:
+    """El regex de la fuente separa autores y temas, nunca los títulos (D20 de H6)."""
+
+    GLUED = r"(?<=[a-z])(?=[A-Z])"
+
+    def _reconcile(self, tmp_path, pattern, left="Authors", extra_state=None) -> pd.DataFrame:
+        source = tmp_path / "source.csv"
+        pd.DataFrame({
+            "id": ["a", "b"], "Title": ["Diphotons at 75 GeV", "Otro"],
+            "Authors": ["G. AadE. AakvaagB. Abbott", None], "Authors2": ["PérezGómez", None],
+        }).to_csv(source, index=False)
+        dedup = tmp_path / "dedup.csv"
+        dedup.write_text("id_document1,id_document2,similarity\n", encoding="utf-8")
+        config = tmp_path / "config.json"
+        options = {"original_separator": "||", "replace_separator": "|", "file_delimiter": ","}
+        config.write_text(json.dumps([
+            [{"left": "Title", "replace": "title"}, {"left": left, "replace": "author"}],
+            {**options, **({"separator_regex": pattern} if pattern else {})},
+        ]), encoding="utf-8")
+        metadata_reconciliation({
+            "source_csv_path": str(source), "dedup_output_csv_path": str(dedup),
+            "reconciled_csv_path": str(tmp_path / "out.csv"), "source_crosswalk_config": str(config),
+            **(extra_state or {}),
+        })
+        return pd.read_csv(tmp_path / "out.csv", dtype=str)
+
+    def test_splits_authors_and_keeps_titles(self, tmp_path):
+        result = self._reconcile(tmp_path, self.GLUED)
+        assert result["Authors"][0] == "G. Aad|E. Aakvaag|B. Abbott"
+        assert result["Title"][0] == "Diphotons at 75 GeV"
+        assert pd.isna(result["Authors"][1])
+
+    def test_covers_every_column_of_a_wildcard(self, tmp_path):
+        result = self._reconcile(tmp_path, self.GLUED, left="Authors*")
+        assert result["Authors"][0].count("|") == 2
+        assert result["Authors2"][0] == "Pérez|Gómez"
+
+    @pytest.mark.parametrize("pattern", [None, "(["])
+    def test_without_a_usable_regex_nothing_changes(self, tmp_path, pattern):
+        assert self._reconcile(tmp_path, pattern)["Authors"][0] == "G. AadE. AakvaagB. Abbott"
+
+    def test_enriched_values_are_not_split_again(self, tmp_path):
+        """El valor enriquecido ya viene separado con "|": el regex partiría "McDonald"."""
+        generic = tmp_path / "generic.csv"
+        pd.DataFrame({"id": ["b"], "author": ["McDonald, R.|Paz, E."]}).to_csv(generic, index=False)
+        result = self._reconcile(
+            tmp_path, self.GLUED, extra_state={"enrichment_enabled": True, "generic_source_csv_path": str(generic)},
+        )
+        assert result["Authors"][1] == "McDonald, R.|Paz, E."

@@ -114,13 +114,17 @@ class Config:
     CROSSWALK_VALIDATOR_MODEL = "nvidia/nemotron-nano-12b-v2-vl:free"
     METADATA_EXTRACTOR_MODEL = "openai/gpt-oss-120b"
     METADATA_CURATOR_MODEL = "openai/gpt-oss-20b"  # Modelo para el agente curador de metadatos PDF
-    DEDUP_RECOVERY_MODEL_OPENROUTER = "openai/gpt-oss-20b"
-    DEDUP_RECOVERY_MODEL = "openai/gpt-oss-20b"
-    DEDUP_RECOVERY_MODEL_NVIDIA = "nvidia/nemotron-3-super-120b-a12b"
 
 
     CURATION_ANOMALY_THRESHOLD: float = 0.3         # Score mínimo para enviar una fila al agente curador
     CURATION_MAX_CONCURRENCY: int = int(os.getenv("CURATION_MAX_CONCURRENCY", "5")) # Concurrencia máxima para procesar filas sospechosas
+    # PDFs que se descargan y extraen a la vez. El extractor real procesa de a uno (modelo local): con 3
+    # PDFs tardó 36 s contra 33 s con 1, y los PDFs encolados del lado del servicio pueden vencer el timeout
+    # de lectura. Subirlo solo si el extractor escala.
+    PDF_INGEST_MAX_CONCURRENCY: int = int(os.getenv("PDF_INGEST_MAX_CONCURRENCY", "1"))
+    # Filas que se enriquecen a la vez. Es un límite global: tiene que respetar el
+    # límite de concurrencia del proveedor más estricto (hoy, el polite pool de Crossref).
+    ENRICHMENT_MAX_CONCURRENCY: int = int(os.getenv("ENRICHMENT_MAX_CONCURRENCY", "3"))
     
     OPEN_ROUTER_API_KEY = os.getenv("OPEN_ROUTER_API_KEY")
     OPEN_ROUTER_BASE_URL = "https://openrouter.ai/api/v1"
@@ -128,10 +132,14 @@ class Config:
     # ==================== MINIO CONFIG ====================
     MINIO_MCP_DIR = os.path.join(WORKSPACE_PATH, "mcps", "minio_mcp")
     DOWNLOADS_DIR: str = os.path.join(MINIO_MCP_DIR, "Downloads")
-    MINIO_ENDPOINT: str = os.getenv("MINIO_ENDPOINT", "")            # host:puerto de la API S3 de MinIO
-    MINIO_SECURE: bool = os.getenv("MINIO_SECURE", "false").lower() == "true"
     MINIO_ROOT_USER: str = os.getenv("MINIO_ROOT_USER", "admin")
     MINIO_ROOT_PASSWORD: str = os.getenv("MINIO_ROOT_PASSWORD", "admin123456")
+    MINIO_ENDPOINT: str = os.getenv("MINIO_ENDPOINT", "")  # host:puerto de la API S3 de MinIO; se define en el .env (D10)
+    MINIO_SECURE: bool = os.getenv("MINIO_SECURE", "false").lower() in ("1", "true", "yes")
+    # Timeouts del cliente (H5). El SDK trae 300 s de conexión y de lectura, con 5 reintentos
+    MINIO_CONNECT_TIMEOUT: float = float(os.getenv("MINIO_CONNECT_TIMEOUT", "5"))
+    MINIO_READ_TIMEOUT: float = float(os.getenv("MINIO_READ_TIMEOUT", "60"))
+    MINIO_MAX_RETRIES: int = int(os.getenv("MINIO_MAX_RETRIES", "2"))
 
     # ==================== CROSSWALK CONFIG ====================
     CROSSWALK_API_USERNAME: str = os.getenv("CROSSWALK_API_USERNAME", "")

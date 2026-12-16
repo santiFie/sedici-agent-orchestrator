@@ -14,6 +14,10 @@ Topología:
     ├─ (csv)       → ValidateInputCSVs → END
     └─ (pdf_minio) → PDFIngest → CurateMetadata → ValidateInputCSVs → END
 
+  MinIO caído o con timeout: PDFIngest → ErrorReview[PDFIngest] ─reintentar más tarde→ PDFIngest · abort→ END
+  Sin PDFs (PDF_NONE_FOUND): ErrorReview[PDFIngest] ─otra ubicación→ PDFIngest · lote vacío→ END (empty_batch) · abort→ END
+  Un error fatal de PDFIngest o de CurateMetadata va a END (router de escalamiento, H4).
+
 La curación solo se aplica cuando los metadatos fueron generados
 automáticamente desde PDFs, ya que los CSV provistos por el usuario
 se asumen correctos.
@@ -21,8 +25,9 @@ se asumen correctos.
 
 from langgraph.graph import END, START, StateGraph
 
+from core.errors.wiring import add_error_edges, add_error_review, add_node
 from core.state import State
-from core.nodes.ingest_nodes import pdf_ingest_node, route_input_source
+from core.nodes.ingest_nodes import CHANGE_LOCATION, CONFIRM_EMPTY, pdf_ingest_node, route_input_source
 from core.nodes.curation_nodes import curate_metadata_node
 from core.nodes.validation_node import validate_input_csvs_node
 
@@ -36,9 +41,9 @@ async def build_ingest_subgraph():
     """
     graph = StateGraph(State)
 
-    graph.add_node("PDFIngest", pdf_ingest_node)
-    graph.add_node("CurateMetadata", curate_metadata_node)
-    graph.add_node("ValidateInputCSVs", validate_input_csvs_node)
+    add_node(graph, "PDFIngest", pdf_ingest_node)
+    add_node(graph, "CurateMetadata", curate_metadata_node)
+    add_node(graph, "ValidateInputCSVs", validate_input_csvs_node)
 
     # El enrutamiento se hace directamente desde START con conditional_edges.
     graph.add_conditional_edges(
@@ -49,8 +54,11 @@ async def build_ingest_subgraph():
             "pdf_minio": "PDFIngest",
         },
     )
-    graph.add_edge("PDFIngest", "CurateMetadata")
-    graph.add_edge("CurateMetadata", "ValidateInputCSVs")
+    # Sin PDFs (D3): cambiar la ubicación, confirmar el lote vacío o abortar
+    add_error_review(graph, "PDFIngest", options=[CHANGE_LOCATION, CONFIRM_EMPTY])
+    # Un error fatal de PDFIngest o CurateMetadata corta el subgrafo: el gate de la fase lo lee
+    add_error_edges(graph, "PDFIngest", "CurateMetadata")
+    add_error_edges(graph, "CurateMetadata", "ValidateInputCSVs")
     graph.add_edge("ValidateInputCSVs", END)
 
     return graph.compile(name="IngestSubgraph")

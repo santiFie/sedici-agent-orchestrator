@@ -195,3 +195,34 @@ def test_structured_output_with_fallback_model():
             assert isinstance(result, DummyOutputSchema)
             assert result.summary == "Test exitoso"
             assert result.confidence == 0.95
+
+
+@pytest.fixture
+def openrouter_llm():
+    """FallbackLLM con OpenRouter como único proveedor."""
+    with patch("core.utils.get_local_model.config") as mock_config:
+        mock_config.GROQ_API_KEY = ""
+        mock_config.NVIDIA_API_KEY = ""
+        mock_config.OPEN_ROUTER_API_KEY = "dummy-openrouter"
+        yield FallbackLLM()
+
+
+_PREFIXED_CALL = {
+    "index": 0, "id": "c1", "type": "function",
+    "function": {"name": "functions.DummyOutputSchema", "arguments": '{"summary": "ok", "confidence": 1}'},
+}
+
+
+def test_openrouter_skips_providers_that_ignore_tool_choice(openrouter_llm):
+    """El ruteo llega al pedido, y la respuesta con el prefijo `functions.` se puede leer."""
+    response = litellm.ModelResponse(choices=[{
+        "message": {"role": "assistant", "content": None, "tool_calls": [_PREFIXED_CALL]},
+    }])
+    with patch("litellm.completion", return_value=response) as completion:
+        result = openrouter_llm.with_structured_output(DummyOutputSchema, method="function_calling").invoke("Hola")
+
+    assert result == DummyOutputSchema(summary="ok", confidence=1)
+    routing = completion.call_args.kwargs["extra_body"]["provider"]
+    assert "require_parameters" not in routing  # deja afuera a los proveedores que sí lo respetan
+    assert {"amazon-bedrock", "coreweave", "nebius"} <= set(routing["ignore"])
+    assert completion.call_args.kwargs["tool_choice"] == "required"

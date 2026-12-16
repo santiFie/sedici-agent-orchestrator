@@ -62,10 +62,11 @@ class MockRun:
         self.outputs = outputs
 
 
+@pytest.mark.asyncio
 @pytest.mark.eval
 @pytest.mark.langsmith(test_suite_name="Source_To_Generic_Feedback_Recovery")
 @pytest.mark.parametrize("case", _load_cases(), ids=lambda c: c["id_caso"])
-def test_feedback_recovery(case: dict[str, Any], require_real_llm, tmp_path: Path):
+async def test_feedback_recovery(case: dict[str, Any], require_real_llm, tmp_path: Path):
     """
     Verifica que el LLM reciba el feedback de validación anterior y corrija sus mapeos.
     """
@@ -109,7 +110,7 @@ def test_feedback_recovery(case: dict[str, Any], require_real_llm, tmp_path: Pat
     context = generator.prepare_context(state)
 
     # Invocación pasando el feedback de reintento
-    retry_mappings = generator.execute_llm_mapping(
+    retry_mappings = await generator.execute_llm_mapping(
         context, context["columns"], feedback=feedback_text
     )
 

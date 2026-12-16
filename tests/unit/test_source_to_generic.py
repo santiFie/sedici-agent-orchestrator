@@ -28,7 +28,7 @@ class TestCrosswalkBaseModelsAndHelpers:
         m = CrosswalkColumnMapping(left="Authors", replace="author")
         assert m.left == "Authors"
         assert m.replace == "author"
-        assert m.required is False
+        assert "required" not in CrosswalkColumnMapping.model_fields  # el LLM no lo decide (D18 de H6)
         assert m.default == ""
         assert m.filter == "trim"
 
@@ -67,8 +67,9 @@ class TestCrosswalkBaseModelsAndHelpers:
 class TestSourceToGenericGenerator:
     """Verifica la especialización de SourceToGenericCrosswalkGenerator."""
 
+    @pytest.mark.asyncio
     @patch("core.nodes.source_to_generic.helpers._validate_config_deterministic")
-    def test_get_existing_config(self, mock_deterministic, tmp_path):
+    async def test_get_existing_config(self, mock_deterministic, tmp_path):
         mock_deterministic.return_value = {"ok": True, "message": "Validación OK."}
         cfg_file = tmp_path / "crosswalk_config_springer.json"
         cfg_file.write_text(
@@ -89,7 +90,7 @@ class TestSourceToGenericGenerator:
             "source_name": "springer",
         }
         gen = SourceToGenericCrosswalkGenerator()
-        res = gen.get_existing_config(state)
+        res = await gen.get_existing_config(state)
         assert res is not None
         assert res["source_crosswalk_config"] == str(cfg_file)
 

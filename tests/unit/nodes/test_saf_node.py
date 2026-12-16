@@ -84,10 +84,12 @@ class TestSafNode:
         assert elements.get(("title", "es")) == "Impacto de la Inteligencia Artificial"
         assert any(elem.text == "2024" for elem in dcvalues)
 
-    def test_generate_saf_missing_csv_handled_cleanly(self, tmp_path):
+    def test_generate_saf_missing_csv_reports_fatal_error(self, tmp_path):
+        """Antes de H4 devolvía {} y el error aparecía más tarde, en otro nodo."""
         state = {
             "sedici_ready_csv_path": str(tmp_path / "no_existe.csv"),
             "saf_output_path": str(tmp_path / "saf_output"),
         }
         res = generate_saf_to_import(state)
-        assert res == {}
+        assert res["termination"]["code"] == "SAF_GENERATION_FAILED"
+        assert res["termination"]["cause"].context["csv_path"] == state["sedici_ready_csv_path"]

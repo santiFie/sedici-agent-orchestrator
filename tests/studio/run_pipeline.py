@@ -58,7 +58,7 @@ for _path in (_PROJECT_ROOT, _CROSSWALK_MODULE_PATH):
 class _FakeDeduplicatorClient:
     """Mock que devuelve todos los ítems como no-duplicados."""
 
-    def detect_duplicates(self, csv_file1_path, csv_file2_path, source_name):
+    def detect_duplicates(self, csv_file1_path, csv_file2_path, source_name, on_progress=None):
         try:
             with open(csv_file2_path, newline="", encoding="utf-8") as f:
                 rows = list(csv.DictReader(f))

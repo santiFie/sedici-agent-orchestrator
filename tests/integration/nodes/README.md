@@ -14,7 +14,7 @@ A diferencia de las pruebas unitarias de nodos en `tests/unit/nodes/`, estas pru
 
 ## 🔍 Qué se Evalúa
 
-Se evalúan tres nodos críticos de preprocesamiento e ingesta:
+Se evalúan cuatro nodos críticos de preprocesamiento, ingesta y deduplicación:
 
 ### 1. Ingesta de Documentos PDF (`test_pdf_ingest_node.py`)
 - **Nodo Evaluado:** `pdf_ingest_node` (`core/nodes/ingest_nodes.py`).
@@ -33,6 +33,13 @@ Se evalúan tres nodos críticos de preprocesamiento e ingesta:
 - **Nodo Evaluado:** `enrich_metadata_node` y `route_enrichment` (`core/nodes/enrichment_nodes.py`).
 - **Enrutamiento Condicional:** Verificación de `route_enrichment` para decidir si el lote requiere paso por enriquecedores o debe avanzar directamente a deduplicación.
 - **Actualización In-Place:** Lectura del archivo `generic_source_csv_path`, consulta a los adaptadores de enriquecimiento y escritura atómica de campos completados.
+
+### 4. Sanitizer contra el Deduplicador real (`test_sanitizer_dedup_real_csvs.py`)
+- **Nodo Evaluado:** `pre_dedup_sanitizer` (`core/nodes/sanitizer_node.py`), con el crosswalk y el Deduplicador reales (backend `develop`).
+- **Fuentes reales de `tests/data/crosswalk_dedup/`:** DOAJ, Springer (config con `Content Type`), PubMed, Memoria, oaidc y Romero llegan al Deduplicador y terminan **sin ningún `400`**. Springer con el config del repo, PubMed sin `Citation` y Unpaywall terminan en `SANITIZER_SCHEMA_INCOMPLETE` sin llamarlo. `Scopus.csv` está truncado y termina en `SANITIZER_INPUT_UNREADABLE` (en el pipeline lo corta antes `ValidateInputCSVs`).
+- **Copia de SEDICI:** `sedici_input.csv` tiene celdas que el backend rechaza; solo `dedup_sedici.csv` recibe placeholders y no se pierden ítems de la comparación.
+- **Casos borde:** separadores Unicode, `\x0c`, una celda de 200.000 caracteres, autores `de la` y `||`, título vacío, `Mar del Plata, 2010`, `1991 / 1993`, fecha `-` e ID duplicado: todos terminan `FINISHED` o con su fila en `pending_to_review.csv`.
+- Los configs de crosswalk de las fuentes están en `tests/data/crosswalk_dedup/configs/`.
 
 ---
 
