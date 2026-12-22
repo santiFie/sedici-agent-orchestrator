@@ -9,7 +9,16 @@
     {%- elif event.type == 'progress' -%}
       {{ event.payload.message or (event.payload.step ~ ' / ' ~ event.payload.total) }}
       {%- if event.payload.duration_ms is not none %} <span class="muted">({{ (event.payload.duration_ms / 1000) | round(1) }} s)</span>{% endif %}
-      {%- if event.payload.node_error %}<br><span class="text-error">{{ event.payload.node_error }}</span>{% endif %}
+      {%- set err = event.payload.node_error -%}
+      {%- if err is mapping %}<br><span class="text-error"><code>{{ err.code or 'sin código' }}</code>{% if err.category %} ({{ err.category }}){% endif %}{% if err.message %}: {{ err.message }}{% endif %}</span>
+      {%- elif err %}<br><span class="text-error">{{ err }}</span>{% endif %}
+    {%- elif event.type == 'recovery' -%}
+      {%- set r = event.payload -%}
+      <strong>{{ r.level | recovery_level_label }}</strong> · {{ r.node }}:
+      {% if r.count and r.count > 1 %}{{ r.count }} {% endif %}{{ r.outcome | recovery_outcome_label }}
+      <code>{{ r.code or 'sin código' }}</code>
+      {%- if r.attempts %} <span class="muted">({{ r.attempts }} intentos)</span>{% endif %}
+      {%- if r.duration_s is not none %} <span class="muted">(recuperado en {{ r.duration_s | round(1) }} s)</span>{% endif %}
     {%- elif event.type == 'approval' -%}
       Revisión pendiente: <a href="/approvals/{{ event.payload.approval_id }}">{{ event.payload.title }}</a>
     {%- else -%}

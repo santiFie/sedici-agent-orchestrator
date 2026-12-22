@@ -97,3 +97,46 @@ def test_static_vendor_files_are_served(client):
 )
 def test_safe_next_only_allows_local_paths(value, expected):
     assert safe_next(value) == expected
+
+
+# ---------------------------------------------------------------------------
+# Bitácora del run: eventos de recuperación y errores estructurados (spec 015)
+# ---------------------------------------------------------------------------
+
+def _run_event(event_type: str, payload: dict) -> str:
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    from apps.web.rendering import render_fragment
+
+    event = SimpleNamespace(id=1, type=event_type, payload=payload, created_at=datetime(2026, 12, 21, tzinfo=timezone.utc))
+    return render_fragment("partials/run_event.html", event=event)
+
+
+def test_run_log_renders_recovery_events_with_labels():
+    html = _run_event("recovery", {
+        "node": "PDFIngest", "phase": "Ingesta", "level": 0, "outcome": "quarantined", "code": None,
+        "count": 12, "attempts": 3, "duration_s": None, "message": "PDFIngest · Reintento automático · a cuarentena",
+    })
+    text = " ".join(html.split())  # la plantilla parte la línea; se compara el texto normalizado
+    assert "Reintento automático</strong> · PDFIngest:" in text
+    assert "12 a cuarentena <code>sin código</code>" in text  # la cantidad va pegada al resultado
+    assert "(3 intentos)" in text and "recuperado en" not in text
+
+    single = " ".join(_run_event("recovery", {
+        "node": "ValidateDspaceTarget", "phase": "Exportación", "level": 2, "outcome": "resolved",
+        "code": "DSPACE_COLLECTION_NOT_FOUND", "count": 1, "attempts": None, "duration_s": 18.46, "message": "x",
+    }).split())
+    assert "ValidateDspaceTarget: resuelto <code>DSPACE_COLLECTION_NOT_FOUND</code>" in single  # sin cantidad si es 1
+    assert "(recuperado en 18.5 s)" in single and "intentos" not in single
+
+
+def test_run_log_renders_structured_and_legacy_node_errors():
+    html = _run_event("progress", {
+        "message": "Crosswalk y deduplicación · Deduplicate", "duration_ms": 1500,
+        "node_error": {"code": "DEDUP_DATA_REJECTED", "category": "human_recoverable", "message": "CSV rechazado"},
+    })
+    assert "DEDUP_DATA_REJECTED" in html and "CSV rechazado" in html and "human_recoverable" in html
+    assert "{" not in html.split("text-error", 1)[1]  # no vuelca el dict
+    legacy = _run_event("progress", {"message": "x", "duration_ms": None, "node_error": "code='X' message='viejo'"})
+    assert "viejo" in legacy

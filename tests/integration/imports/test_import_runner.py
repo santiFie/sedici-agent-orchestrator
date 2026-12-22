@@ -284,3 +284,64 @@ async def test_post_stream_db_error_marks_run_failed(make_import_run, user, stor
     failed, _, _ = await _state(run.id)
     assert failed.status == RunStatus.FAILED and failed.resumable
     assert "registrar aprobación" in failed.error
+
+
+def _graph_with_handled_error():
+    """
+    Grafo con un nodo que lanza una excepción y un `error_handler` que la traduce (spec 015).
+
+    LangGraph ejecuta el handler como la tarea `__error_handler__Work`: el runner tiene que
+    informarla como el fin de `Work`, con su `node_error` y sus pasos de recuperación.
+    """
+    from langgraph.errors import NodeError
+    from langgraph.types import Command
+
+    from core.errors.contract import ErrorCategory, ErrorContract
+    from core.errors.recovery import RecoveryEvent
+
+    def work(state: dict) -> dict:
+        raise RuntimeError("el deduplicador no responde")
+
+    def handler(state: dict, error: NodeError) -> Command:
+        err = ErrorContract(
+            node="Work", code="DEDUP_SERVICE_UNAVAILABLE", category=ErrorCategory.HUMAN_RECOVERABLE,
+            message="El deduplicador no respondió después de los reintentos.", context={"detail": "/data/x.csv"},
+        )
+        events = [
+            RecoveryEvent(node="Work", level=0, outcome="escalated", code=err.code),
+            RecoveryEvent(node="Work", level=2, outcome="reported", code=err.code),
+        ]
+        return Command(update={"node_errors": {"Work": err}, "recovery_events": events}, goto="FinalizePipeline")
+
+    def finalize(state: dict) -> dict:
+        return {"pipeline_status": "failed"}
+
+    async def factory(checkpointer: Any):
+        graph = StateGraph(State)
+        graph.add_node("Work", work, error_handler=handler)
+        graph.add_node("FinalizePipeline", finalize)
+        graph.add_edge(START, "Work")
+        graph.add_edge("Work", "FinalizePipeline")
+        graph.add_edge("FinalizePipeline", END)
+        return graph.compile(checkpointer=checkpointer)
+
+    return factory
+
+
+async def test_handled_error_reaches_the_run_log(make_import_run, user, store):
+    run = await make_import_run()
+    await _segment(run.id, user.id, store, _graph_with_handled_error(), start=True)
+    done, events, _ = await _state(run.id)
+
+    progress = next(e.payload for e in events if e.type == RunEventType.PROGRESS and e.payload["node"] == "Work")
+    assert progress["step"] == 1
+    assert progress["node_error"] == {
+        "code": "DEDUP_SERVICE_UNAVAILABLE", "category": "human_recoverable",
+        "message": "El deduplicador no respondió después de los reintentos.",
+    }
+    recovery = [e.payload for e in events if e.type == RunEventType.RECOVERY]
+    # `reported` no genera evento: ya está en el progress
+    assert [(r["node"], r["level"], r["outcome"], r["count"]) for r in recovery] == [("Work", 0, "escalated", 1)]
+    assert "/data/x.csv" not in str([e.payload for e in events])
+    # El grafo llegó al final: el run se cierra por el estado final, no por una excepción del nodo
+    assert done.status == RunStatus.FAILED and "Falló el nodo Work" not in (done.error or "")

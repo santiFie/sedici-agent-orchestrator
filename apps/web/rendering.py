@@ -19,6 +19,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
 from apps.web.hitl_forms import form_fields, render_markdown
+from apps.worker.pipeline_events import RECOVERY_LEVEL_LABELS, RECOVERY_OUTCOME_LABELS
 from packages.platform.rbac import permissions as P
 from packages.platform.runs.models import RunStatus
 
@@ -64,6 +65,9 @@ APPROVAL_STATUS_LABELS = {
 templates.env.filters["approval_status_label"] = lambda s: APPROVAL_STATUS_LABELS.get(s, s)
 templates.env.filters["md"] = render_markdown
 templates.env.filters["filesize"] = lambda n: f"{n / 1024 / 1024:.1f} MB" if n >= 1024 * 1024 else f"{max(1, n // 1024)} KB"
+# Eventos `recovery` de la bitácora (spec 015): las mismas etiquetas que arma el worker
+templates.env.filters["recovery_level_label"] = lambda level: RECOVERY_LEVEL_LABELS.get(level, f"Nivel {level}")
+templates.env.filters["recovery_outcome_label"] = lambda outcome: RECOVERY_OUTCOME_LABELS.get(outcome, outcome)
 templates.env.globals["P"] = P
 templates.env.globals["form_fields"] = form_fields
 

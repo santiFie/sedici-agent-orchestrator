@@ -17,7 +17,6 @@ grafo de prueba con un `interrupt()`, sin LLM ni DSpace.
 from __future__ import annotations
 
 import logging
-import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
@@ -26,9 +25,8 @@ from langgraph.types import Command
 
 from apps.worker.pipeline_events import (
     RunLogCollector,
-    is_leaf_node,
+    SegmentTracker,
     leaf_interrupt_ids,
-    progress_payload,
     root_interrupts,
 )
 from packages.platform.approvals import service as approvals
@@ -132,10 +130,9 @@ async def run_segment(
     for name in CAPTURED_LOGGERS:
         logging.getLogger(name).addHandler(collector)
 
-    started: dict[str, tuple[str, float]] = {}
+    # Decide qué eventos genera cada tarea del stream (errores manejados, recuperación, tope)
+    tracker = SegmentTracker(step_names)
     interrupts: dict[str, Any] = {}
-    failed_node: str | None = None
-    current_node: str | None = None
     final_status: str | None = None
 
     async def flush_logs() -> None:
@@ -176,30 +173,19 @@ async def run_segment(
                     graph_input, config, stream_mode=["updates", "tasks"], subgraphs=True
                 ):
                     if mode == "tasks":
-                        name = chunk.get("name", "")
-                        if not is_leaf_node(name):
-                            continue
                         if "input" in chunk:  # empieza
-                            started[chunk["id"]] = (name, time.monotonic())
-                            current_node = name
-                            async with session_scope() as session:
-                                run = await runs.get_run(session, run_uuid)
-                                if run is not None:
-                                    await runs.set_current_node(session, run, name)
-                        else:  # termina
-                            _, t0 = started.pop(chunk["id"], (name, time.monotonic()))
-                            if chunk.get("error"):
-                                failed_node = name
-                            elif not chunk.get("interrupts"):
-                                payload = progress_payload(
-                                    name=name,
-                                    namespace=namespace,
-                                    duration_ms=int((time.monotonic() - t0) * 1000),
-                                    result=chunk.get("result"),
-                                    step_names=step_names,
-                                )
+                            name = tracker.on_task_start(chunk)
+                            if name is not None:
                                 async with session_scope() as session:
-                                    await runs.append_event(session, run_uuid, RunEventType.PROGRESS, payload)
+                                    run = await runs.get_run(session, run_uuid)
+                                    if run is not None:
+                                        await runs.set_current_node(session, run, name)
+                        else:  # termina: progress y recovery del nodo (o de su error_handler)
+                            events = tracker.on_task_end(namespace, chunk)
+                            if events:
+                                async with session_scope() as session:
+                                    for event_type, payload in events:
+                                        await runs.append_event(session, run_uuid, event_type, payload)
                     elif mode == "updates":
                         for item in root_interrupts(namespace, chunk):
                             interrupts[item.id] = item.value
@@ -222,6 +208,8 @@ async def run_segment(
                     session, run.id, RunEventType.LOG,
                     {"level": "WARNING", "message": f"Se omitieron {collector.dropped} logs de este tramo."},
                 )
+            for event_type, payload in tracker.closing_events():
+                await runs.append_event(session, run.id, event_type, payload)
 
             # 3b. Pausa: una solicitud por interrupt y el job termina (D4).
             if interrupts:
@@ -245,7 +233,7 @@ async def run_segment(
     except Exception as exc:
         # 3a. Falla: no se miran los interrupts del snapshot (N1). Se puede
         # retomar salvo que haya muerto dentro de un nodo no idempotente (N4).
-        node = failed_node or current_node
+        node = tracker.failed_node or tracker.current_node
         resumable = node not in NON_RESUMABLE_NODES
         message = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
         if node:

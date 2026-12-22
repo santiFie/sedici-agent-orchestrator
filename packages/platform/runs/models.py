@@ -45,6 +45,9 @@ class RunEventType(StrEnum):
     RESULT = "result"        # resultado final: datos arbitrarios del run
     ERROR = "error"          # error terminal: {"message": ...}
     APPROVAL = "approval"    # nuevo HITL pendiente: {"approval_id", "kind", "title"}
+    # paso de recuperación de un error del pipeline (spec 015):
+    # {"node", "phase", "level", "outcome", "code", "count", "attempts", "duration_s", "message"}
+    RECOVERY = "recovery"
 
 
 class RunEventOut(BaseModel):

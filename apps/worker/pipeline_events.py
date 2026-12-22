@@ -12,14 +12,32 @@ El worker recorre `graph.astream(..., stream_mode=["updates", "tasks"], subgraph
   **Nunca** se guarda el estado del grafo en el evento.
 - `updates` con la clave `__interrupt__` en el namespace raíz avisa que el
   grafo se pausó en un HITL (N1, ver docs/platform/importaciones.md).
+
+Errores y recuperación (spec 015):
+
+- El `node_error` del `progress` es `{code, category, message}` del `ErrorContract`,
+  nunca su repr ni su `context`.
+- Cuando un nodo lanza una excepción y su `error_handler` la traduce, LangGraph
+  corre el handler como otra tarea, `__error_handler__<nodo>`, que es la que trae
+  el error y los pasos de recuperación. Se informa como el fin de `<nodo>`.
+- Cada tarea puede dejar `recovery_events`: se emiten como eventos `recovery`,
+  sin los `reported` (ya están en el `progress`), agrupados por nivel, resultado
+  y code y sin repetir ids en el tramo.
+
+`SegmentTracker` junta esas reglas: recibe los chunks de `tasks` y devuelve los
+eventos a persistir. El runner solo los guarda. Este módulo no importa `core`
+(D2): lee los modelos de core por *duck typing* (`model_dump`).
 """
 
 from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from typing import Any
+
+from packages.platform.runs.models import RunEventType
 
 # Etiqueta de cada subgrafo de core/graph.py (la fase de un nodo).
 PHASE_LABELS = {
@@ -76,9 +94,35 @@ def progress_payload(
         "duration_ms": duration_ms,
         "message": f"{phase} · {name}",
     }
-    if node_error:
-        payload["node_error"] = str(node_error)[:MAX_LOG_LENGTH]
+    summary = error_summary(node_error)
+    if summary:
+        payload["node_error"] = summary
     return payload
+
+
+def _as_dict(value: Any) -> dict[str, Any]:
+    """Un modelo pydantic de core (sin importarlo) o un dict, como dict JSON."""
+    if isinstance(value, dict):
+        return value
+    dump = getattr(value, "model_dump", None)
+    return dump(mode="json") if callable(dump) else {}
+
+
+def error_summary(err: Any) -> dict[str, Any] | None:
+    """
+    `{code, category, message}` de un `ErrorContract` para un evento (FR-006).
+
+    No copia `context` ni `escalations` (pueden traer rutas y respuestas largas, D12.2).
+    Un error al que le falta algún campo se muestra con los que tiene. Un string
+    (estado de antes del contrato de errores) se toma como el mensaje.
+    """
+    if not err:
+        return None
+    data = {"message": err} if isinstance(err, str) else _as_dict(err)
+    summary = {key: data[key] for key in ("code", "category", "message") if data.get(key) is not None}
+    if isinstance(summary.get("message"), str):
+        summary["message"] = summary["message"][:MAX_LOG_LENGTH]
+    return summary or None
 
 
 def root_interrupts(namespace: Sequence[str], chunk: dict[str, Any]) -> list[Any]:
@@ -150,3 +194,192 @@ class RunLogCollector(logging.Handler):
         with self._lock:
             pending, self._pending = self._pending, []
         return pending
+
+
+# ---------------------------------------------------------------------------
+# Eventos de recuperación (spec 015)
+# ---------------------------------------------------------------------------
+
+# Nombre de la tarea con la que LangGraph ejecuta el `error_handler` de un nodo
+ERROR_HANDLER_PREFIX = "__error_handler__"
+
+# Niveles de `core/errors/recovery.py`
+RECOVERY_LEVEL_LABELS = {
+    0: "Reintento automático",
+    1: "Agente de recuperación",
+    2: "Operador",
+    3: "Fatal / sin resolver",
+}
+
+# Resultados de `core/errors/recovery.py` (`RecoveryOutcome`)
+RECOVERY_OUTCOME_LABELS = {
+    "reported": "reportado",
+    "resolved": "resuelto",
+    "escalated": "escaló",
+    "quarantined": "a cuarentena",
+    "retried": "reintentó",
+    "continued": "siguió sin repetir el nodo",
+    "aborted": "canceló el lote",
+    "empty_batch": "confirmó el lote vacío",
+    "fatal": "fatal",
+    "unresolved": "sin resolver",
+}
+
+NO_CODE_LABEL = "sin código"
+
+
+def handled_node(name: str) -> str | None:
+    """Nodo original de una tarea `__error_handler__<nodo>`, o None si no es un handler."""
+    if name.startswith(ERROR_HANDLER_PREFIX) and len(name) > len(ERROR_HANDLER_PREFIX):
+        return name[len(ERROR_HANDLER_PREFIX):]
+    return None
+
+
+def _max(values: list[Any]) -> Any:
+    present = [value for value in values if value is not None]
+    return max(present) if present else None
+
+
+def recovery_message(node: str, level: Any, outcome: str, code: str | None, count: int) -> str:
+    """Texto de un evento `recovery` para la bitácora."""
+    level_label = RECOVERY_LEVEL_LABELS.get(level, f"Nivel {level}")
+    outcome_label = RECOVERY_OUTCOME_LABELS.get(outcome, outcome)
+    quantity = f"{count} " if count > 1 else ""
+    return f"{node} · {level_label} · {quantity}{outcome_label} ({code or NO_CODE_LABEL})"
+
+
+def recovery_payloads(result: Any, *, namespace: Sequence[str], seen_ids: set[str]) -> list[dict[str, Any]]:
+    """
+    Eventos `recovery` de los pasos de recuperación que dejó una tarea (FR-007, FR-008).
+
+    - Saltea los ids que ya están en `seen_ids` y agrega los nuevos.
+    - Descarta `reported`: el error abierto ya está en el `progress` del nodo.
+    - Agrupa por (nodo, nivel, resultado, code); `attempts` y `duration_s` son el
+      máximo del grupo (el peor caso).
+    """
+    events = result.get("recovery_events") if isinstance(result, dict) else None
+    groups: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
+    for raw in events or []:
+        event = _as_dict(raw)
+        event_id = event.get("id")
+        if event_id:
+            if event_id in seen_ids:
+                continue
+            seen_ids.add(event_id)
+        if event.get("outcome") == "reported":
+            continue
+        key = (event.get("node"), event.get("level"), event.get("outcome"), event.get("code"))
+        groups.setdefault(key, []).append(event)
+
+    phase = phase_of(namespace)
+    payloads = []
+    for (node, level, outcome, code), items in groups.items():
+        count = len(items)
+        payloads.append({
+            "node": node,
+            "phase": phase,
+            "level": level,
+            "outcome": outcome,
+            "code": code,
+            "count": count,
+            "attempts": _max([item.get("attempts") for item in items]),
+            "duration_s": _max([item.get("duration_s") for item in items]),
+            "message": recovery_message(node, level, outcome, code, count),
+        })
+    return payloads
+
+
+RunEvent = tuple[RunEventType, dict[str, Any]]
+
+
+class SegmentTracker:
+    """
+    Decide qué eventos genera cada tarea del stream `tasks` de un tramo (hallazgo D2).
+
+    No toca la base: `pipeline_runner` le pasa los chunks y persiste lo que devuelve.
+    Reglas:
+
+      - nodo hoja que termina con `error` → sin eventos; queda como `failed_node`
+        hasta que su `error_handler` termine bien;
+      - `__error_handler__<nodo>` que termina bien → `progress` de `<nodo>` (con la
+        duración desde que empezó `<nodo>`) y sus `recovery`;
+      - `__error_handler__<nodo>` que termina con error → sin eventos (la excepción escapa);
+      - nodo hoja que termina bien sin pausarse → `progress` y sus `recovery`;
+      - subgrafos y demás tareas internas → sin eventos.
+
+    Los `recovery` no repiten ids en el tramo y tienen un tope; lo que excede se
+    informa al cerrar el tramo (`closing_events`).
+    """
+
+    def __init__(
+        self,
+        step_names: Sequence[str],
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        max_recovery_events: int = MAX_LOG_EVENTS_PER_SEGMENT,
+    ) -> None:
+        self._step_names = step_names
+        self._clock = clock
+        self._max_recovery = max_recovery_events
+        self._started: dict[str, float] = {}   # id de tarea → inicio
+        self._failing: dict[str, float] = {}   # nodo que falló → inicio (espera a su handler)
+        self._seen_ids: set[str] = set()
+        self._recovery_emitted = 0
+        self.recovery_dropped = 0
+        self.current_node: str | None = None
+        self.failed_node: str | None = None
+
+    def on_task_start(self, chunk: dict[str, Any]) -> str | None:
+        """Registra el inicio de una tarea; devuelve el nodo hoja que empieza, o None."""
+        name = chunk.get("name", "")
+        if not is_leaf_node(name):
+            return None
+        self._started[chunk["id"]] = self._clock()
+        self.current_node = name
+        return name
+
+    def on_task_end(self, namespace: Sequence[str], chunk: dict[str, Any]) -> list[RunEvent]:
+        """Eventos que genera el fin de una tarea."""
+        name = chunk.get("name", "")
+        node = handled_node(name)
+        if node is not None:
+            if chunk.get("error"):
+                return []
+            started = self._failing.pop(node, None)
+            if self.failed_node == node:
+                self.failed_node = None
+            return self._node_events(node, namespace, started, chunk.get("result"))
+
+        if not is_leaf_node(name):
+            return []
+        started = self._started.pop(chunk.get("id"), None)
+        if chunk.get("error"):
+            self.failed_node = name
+            self._failing[name] = started if started is not None else self._clock()
+            return []
+        if chunk.get("interrupts"):
+            return []
+        return self._node_events(name, namespace, started, chunk.get("result"))
+
+    def closing_events(self) -> list[RunEvent]:
+        """El aviso de eventos de recuperación omitidos por el tope, si hubo."""
+        if not self.recovery_dropped:
+            return []
+        return [(RunEventType.LOG, {
+            "level": "WARNING",
+            "message": f"Se omitieron {self.recovery_dropped} eventos de recuperación de este tramo.",
+        })]
+
+    def _node_events(self, name: str, namespace: Sequence[str], started: float | None, result: Any) -> list[RunEvent]:
+        now = self._clock()
+        duration_ms = int((now - (started if started is not None else now)) * 1000)
+        events: list[RunEvent] = [(RunEventType.PROGRESS, progress_payload(
+            name=name, namespace=namespace, duration_ms=duration_ms, result=result, step_names=self._step_names,
+        ))]
+        for payload in recovery_payloads(result, namespace=namespace, seen_ids=self._seen_ids):
+            if self._recovery_emitted >= self._max_recovery:
+                self.recovery_dropped += 1
+                continue
+            self._recovery_emitted += 1
+            events.append((RunEventType.RECOVERY, payload))
+        return events
