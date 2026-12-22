@@ -110,10 +110,8 @@ services:
       CROSSWALK_API_URL: ${PIPELINE_CROSSWALK_API_URL:-http://host.docker.internal:8000}
       MINIO_ENDPOINT: ${PIPELINE_MINIO_ENDPOINT:-host.docker.internal:9003}
       METADATA_EXTRACTOR_API_URL: ${PIPELINE_METADATA_EXTRACTOR_API_URL:-${METADATA_EXTRACTOR_API_URL:-}}
-      # Estado persistente del pipeline dentro del volumen compartido
-      EPISODIC_MEMORY_DIR: /data/shared/episodic_memory
+      # Regex de separadores aprobados, persistentes en el volumen compartido
       CUSTOM_REGEX_FILE: /data/shared/custom_regexes.json
-      HF_HOME: /data/cache/huggingface
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
