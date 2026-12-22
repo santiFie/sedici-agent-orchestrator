@@ -73,7 +73,7 @@ class TestCurateMetadataNode:
         }
         res = await curate_metadata_node(state)
         assert os.path.isfile(res["curated_csv_path"])
-        assert res["pending_to_review_csv_path"] is None
+        assert "pending_to_review_csv_path" not in res
         assert res["curation_stats"]["total"] == 0
 
     @pytest.mark.asyncio
@@ -110,7 +110,7 @@ class TestCurateMetadataNode:
             mock_build_agent.assert_not_called()
             assert res["curation_stats"]["limpias"] == 1
             assert res["curation_stats"]["sospechosas_detectadas"] == 0
-            assert res["pending_to_review_csv_path"] is None
+            assert "pending_to_review_csv_path" not in res
             assert os.path.isfile(res["curated_csv_path"])
 
     @pytest.mark.asyncio
@@ -152,6 +152,28 @@ class TestCurateMetadataNode:
         assert len(df_pending) == 1
         assert df_pending.iloc[0]["id"] == "empty_item"
 
+    @pytest.mark.asyncio
+    async def test_pending_quarantine_respects_path_from_state(self, tmp_path):
+        """Si el estado define pending_to_review_csv_path, la cuarentena se escribe ahí y no en el workspace."""
+        source_csv = tmp_path / "quarantine_source.csv"
+        CsvHandler.write([{"id": "empty_item", "title": "", "author": ""}], str(source_csv))
+        work_dir = tmp_path / "work"
+        artifacts_dir = tmp_path / "artifacts"
+        work_dir.mkdir()
+        artifacts_dir.mkdir()
+        configured_pending = artifacts_dir / "pending_to_review.csv"
+
+        state = {
+            "source_csv_path": str(source_csv),
+            "workspace_dir": str(work_dir),
+            "pending_to_review_csv_path": str(configured_pending),
+        }
+
+        res = await curate_metadata_node(state)
+
+        assert res["pending_to_review_csv_path"] == str(configured_pending)
+        assert configured_pending.is_file()
+        assert not (work_dir / "pending_to_review.csv").exists()
 
 class TestAgentFailures:
     """D21 de H6: un registro que falla va a revisión; sin LLM disponible falla el nodo."""

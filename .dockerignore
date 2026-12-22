@@ -1,0 +1,16 @@
+.venv
+venv
+.git
+**/__pycache__
+**/*.pyc
+.env
+runs
+data
+site
+tests
+docs
+.langgraph_api
+**/node_modules
+.env.*
+!.env.pipeline.example
+sedici_bulk_platform.egg-info

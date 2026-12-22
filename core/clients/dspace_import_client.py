@@ -27,8 +27,6 @@ logger = logging.getLogger(__name__)
 # .env de la raíz del proyecto (el mismo que carga langgraph.json)
 _ENV_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".env"))
 
-_DEFAULT_BASE_URL = "http://localhost:8080/server"
-
 # Parámetros del script de importación de DSpace
 _PARAM_ADD                = {"name": "-a", "value": ""}
 _PARAM_VALIDATE_ONLY      = {"name": "-v", "value": ""}
@@ -92,7 +90,7 @@ class ImportRun:
 
 
 class MissingCredentialsError(PermissionError):
-    """DSPACE_EMAIL o DSPACE_PASSWORD no están definidos."""
+    """DSPACE_BASE_URL, DSPACE_EMAIL o DSPACE_PASSWORD no están definidos."""
 
 
 # ---------------------------------------------------------------------------
@@ -114,9 +112,8 @@ def read_dspace_credentials(env_path: Optional[str] = None) -> DSpaceCredentials
     def _get(key: str, default: str = "") -> str:
         return (file_values.get(key) or os.environ.get(key) or default).strip()
 
-    base_url = _get("DSPACE_BASE_URL", _DEFAULT_BASE_URL).rstrip("/")
     return DSpaceCredentials(
-        base_url=base_url.replace("host.docker.internal", "localhost"),
+        base_url=_get("DSPACE_BASE_URL").rstrip("/"),
         email=_get("DSPACE_EMAIL"),
         password=_get("DSPACE_PASSWORD"),
     )
@@ -127,15 +124,15 @@ def connect_dspace(credentials: DSpaceCredentials):
     Crea un DSpaceClient autenticado.
 
     Raises:
-        MissingCredentialsError: si faltan el email o la contraseña.
+        MissingCredentialsError: si faltan la URL, el email o la contraseña.
         PermissionError: si DSpace rechaza el login (401).
         requests.RequestException: errores HTTP o de conexión.
     """
     from mcps.dspace_mcp.src.dspace_client import DSpaceClient
 
-    if not credentials.email or not credentials.password:
+    if not credentials.base_url or not credentials.email or not credentials.password:
         raise MissingCredentialsError(
-            "DSPACE_EMAIL y DSPACE_PASSWORD deben estar definidos en el archivo .env."
+            "DSPACE_BASE_URL, DSPACE_EMAIL y DSPACE_PASSWORD deben estar definidos en el entorno."
         )
     client = DSpaceClient(credentials.base_url, credentials.email, credentials.password)
     client.login()

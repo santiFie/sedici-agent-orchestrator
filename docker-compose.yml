@@ -12,7 +12,9 @@ services:
     env_file:
       - .env
     environment:
-      DSPACE_BASE_URL: ${DSPACE_BASE_URL:-http://host.docker.internal:8080/server}
+      # El MCP corre en un contenedor: llega a DSpace por el host. DSPACE_BASE_URL
+      # del .env es para los procesos del host (langgraph dev), con localhost.
+      DSPACE_BASE_URL: ${DSPACE_MCP_BASE_URL:-http://host.docker.internal:8080/server}
       DSPACE_EMAIL: ${DSPACE_EMAIL}
       DSPACE_PASSWORD: ${DSPACE_PASSWORD}
     extra_hosts:

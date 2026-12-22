@@ -7,6 +7,9 @@ import os
 from dotenv import load_dotenv
 from typing import Optional
 
+# Raíz del repositorio (core/utils/config.py → ../..)
+PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+
 # Cargar variables de entorno
 load_dotenv()
 
@@ -59,20 +62,15 @@ class Config:
     DEFAULT_GITHUB_REPO: str = os.getenv("DEFAULT_GITHUB_REPO", "santiFie/LangGraph")
     
     # Filesystem MCP
-    WORKSPACE_PATH: str = os.getenv("WORKSPACE_PATH", "/home/santi/Documentos/LangGraph/Modulo-Marta/")
+    WORKSPACE_PATH: str = os.getenv("WORKSPACE_PATH", PROJECT_ROOT)
 
     # Bots MCP (RAFA)
-    BOTS_MCP_URL: str = (
-        "http://localhost:9002/sse"
-    )
+    BOTS_MCP_URL: str = os.getenv("BOTS_MCP_URL", "")
 
     # DSpace MCP
-    DSPACE_MCP_URL: str = (
-        os.getenv("DSPACE_MCP_URL") 
-        or "http://mcp:5000/sse"
-    )
+    DSPACE_MCP_URL: str = os.getenv("DSPACE_MCP_URL", "")
 
-    MINIO_MCP_URL = "http://localhost:9005/sse"
+    MINIO_MCP_URL: str = os.getenv("MINIO_MCP_URL", "")
 
     # ==================== METADATA EXTRACTOR ====================
     METADATA_EXTRACTOR_API_URL: str = os.getenv("METADATA_EXTRACTOR_API_URL", "")
@@ -136,7 +134,7 @@ class Config:
     DOWNLOADS_DIR: str = os.path.join(MINIO_MCP_DIR, "Downloads")
     MINIO_ROOT_USER: str = os.getenv("MINIO_ROOT_USER", "admin")
     MINIO_ROOT_PASSWORD: str = os.getenv("MINIO_ROOT_PASSWORD", "admin123456")
-    MINIO_ENDPOINT: str = os.getenv("MINIO_ENDPOINT", "localhost:9003")  # host:puerto de la API S3 de MinIO
+    MINIO_ENDPOINT: str = os.getenv("MINIO_ENDPOINT", "")  # host:puerto de la API S3 de MinIO; se define en el .env (D10)
     MINIO_SECURE: bool = os.getenv("MINIO_SECURE", "false").lower() in ("1", "true", "yes")
     # Timeouts del cliente (H5). El SDK trae 300 s de conexión y de lectura, con 5 reintentos
     MINIO_CONNECT_TIMEOUT: float = float(os.getenv("MINIO_CONNECT_TIMEOUT", "5"))
@@ -146,7 +144,7 @@ class Config:
     # ==================== CROSSWALK CONFIG ====================
     CROSSWALK_API_USERNAME: str = os.getenv("CROSSWALK_API_USERNAME", "")
     CROSSWALK_API_PASSWORD: str = os.getenv("CROSSWALK_API_PASSWORD", "")
-    CROSSWALK_API_URL: str = os.getenv("CROSSWALK_API_URL", "http://localhost:8000")
+    CROSSWALK_API_URL: str = os.getenv("CROSSWALK_API_URL", "")
 
     @classmethod
     def validate(cls) -> bool:

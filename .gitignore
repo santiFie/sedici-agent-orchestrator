@@ -20,3 +20,7 @@ site/
 docs/architecture/*
 docs/manejo_errores/*
 docs/investigacion/*
+# Empaquetado (pip install -e .)
+*.egg-info/
+# Archivos de los runs de la plataforma fuera de Docker (APP_DATA_DIR)
+data/platform/

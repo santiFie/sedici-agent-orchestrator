@@ -1,0 +1,1 @@
+"""Auditoría de acciones sensibles."""

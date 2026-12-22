@@ -465,6 +465,35 @@ async def test_exclude_bitstreams_defaults_to_true_but_respects_false(fake_dspac
     assert fake_dspace.configs[-1].exclude_bitstreams is expected
 
 
+@pytest.mark.parametrize("missing", ["DSPACE_BASE_URL", "DSPACE_EMAIL", "DSPACE_PASSWORD"])
+def test_missing_dspace_setting_raises_missing_credentials(tmp_path, monkeypatch, missing):
+    """Sin URL por defecto (D10): si falta cualquiera de las tres variables, no se intenta conectar."""
+    values = {
+        "DSPACE_BASE_URL": "http://dspace.test/server",
+        "DSPACE_EMAIL": "admin@test",
+        "DSPACE_PASSWORD": GOOD_PASSWORD,
+    }
+    del values[missing]
+    env_path = tmp_path / ".env"
+    env_path.write_text("".join(f"{key}={value}\n" for key, value in values.items()))
+    monkeypatch.delenv(missing, raising=False)
+
+    credentials = client_module.read_dspace_credentials(str(env_path))
+
+    with pytest.raises(client_module.MissingCredentialsError, match=missing):
+        client_module.connect_dspace(credentials)
+
+
+def test_dspace_url_is_used_as_is(tmp_path, monkeypatch):
+    """La URL no se reescribe: host.docker.internal solo sirve dentro de un contenedor y localhost solo en el host."""
+    env_path = tmp_path / ".env"
+    env_path.write_text("DSPACE_BASE_URL=http://host.docker.internal:8080/server/\n")
+
+    credentials = client_module.read_dspace_credentials(str(env_path))
+
+    assert credentials.base_url == "http://host.docker.internal:8080/server"
+
+
 # ---------------------------------------------------------------------------
 # H7: la importación definitiva no se lanza dos veces
 # ---------------------------------------------------------------------------

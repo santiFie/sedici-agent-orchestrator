@@ -1,0 +1,20 @@
+{% if runs %}
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Tipo</th><th>Estado</th><th>Creado</th><th>Finalizado</th><th></th></tr></thead>
+  <tbody>
+  {% for run in runs %}
+    <tr>
+      <td>{{ run.kind }}{% if run.input and run.input.params %} <span class="muted small">{{ run.input.params.source_name }}</span>{% endif %}</td>
+      <td>{% with status=run.status %}{% include "partials/run_status.html" %}{% endwith %}</td>
+      <td>{{ run.created_at | dt }}</td>
+      <td>{{ run.finished_at | dt }}</td>
+      <td><a href="/runs/{{ run.id }}">Ver</a></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="muted">Todavía no hay ejecuciones.</p>
+{% endif %}

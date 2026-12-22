@@ -1,0 +1,29 @@
+{# Un bloque de evidencia de un HitlRequest (core/utils/hitl.py). Un caso por tipo. #}
+<section class="evidence evidence-{{ block.type }}">
+  <h3>{{ block.title }}</h3>
+  {% if block.type == 'text' %}
+    <div>{{ block.text | md }}</div>
+  {% elif block.type == 'key_value' %}
+    <dl class="meta">
+      {% for key, value in block['items'].items() %}<dt>{{ key }}</dt><dd>{{ '—' if value is none else value }}</dd>{% endfor %}
+    </dl>
+  {% elif block.type == 'table' %}
+    <div class="table-wrap">
+    <table>
+      <thead><tr>{% for col in block.columns %}<th>{{ col }}</th>{% endfor %}</tr></thead>
+      <tbody>
+      {% for row in block.rows %}<tr>{% for cell in row %}<td>{{ '—' if cell is none else cell }}</td>{% endfor %}</tr>{% endfor %}
+      </tbody>
+    </table>
+    </div>
+  {% elif block.type == 'code' %}
+    <pre class="code"><code>{{ block.code }}</code></pre>
+  {% elif block.type == 'diff' %}
+    <div class="diff">
+      <div><p class="muted small">Antes</p><pre class="code">{{ block.before }}</pre></div>
+      <div><p class="muted small">Después</p><pre class="code">{{ block.after }}</pre></div>
+    </div>
+  {% else %}
+    <pre class="code">{{ block | tojson(indent=2) }}</pre>
+  {% endif %}
+</section>

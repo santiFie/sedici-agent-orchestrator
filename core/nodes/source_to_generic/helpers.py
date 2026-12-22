@@ -247,7 +247,12 @@ _REGEX_STRATEGIES: list[tuple] = [
     # Autores separados por punto+espacio+mayúscula: "Doe J. Smith A."
     (re.compile(r"\.\s+(?=[A-Z])"), "regex", r"\.\s+(?=[A-Z])"),
 ]
-CUSTOM_REGEX_FILE = Path(__file__).parent / "custom_regexes.json"
+# Archivo de regex aprobados por humanos: CUSTOM_REGEX_FILE (en Docker, en el
+# volumen compartido /data/shared/) o, si no está definida, junto a este módulo.
+CUSTOM_REGEX_FILE = Path(
+    os.getenv("CUSTOM_REGEX_FILE")
+    or Path(__file__).parent / "custom_regexes.json"
+)
 
 def _load_custom_regexes() -> list[dict[str, str]]:
     """
@@ -307,6 +312,7 @@ def save_custom_regex(pattern: str) -> None:
     customs = _load_custom_regexes()
     customs.append({"pattern": pattern})
 
+    CUSTOM_REGEX_FILE.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(dir=CUSTOM_REGEX_FILE.parent, prefix=".custom_regexes.", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:

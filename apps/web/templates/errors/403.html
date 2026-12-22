@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Sin permiso{% endblock %}
+{% block main_class %}narrow{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>No tenés permiso para ver esta página</h1>
+  <p class="muted">{{ message or 'Si creés que deberías tener acceso, pedíselo a un administrador.' }}</p>
+  <a href="/">Volver al inicio</a>
+</section>
+{% endblock %}

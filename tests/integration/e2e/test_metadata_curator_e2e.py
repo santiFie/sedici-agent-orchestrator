@@ -93,7 +93,7 @@ def _cargar_csv_jaio() -> list[dict]:
         "node_errors": {},
     }
 
-    result = asyncio.run(pdf_ingest_node(state))
+    result = pdf_ingest_node(state)
     csv_path = result.get("source_csv_path", "")
 
     if not csv_path or not os.path.isfile(csv_path):

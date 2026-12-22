@@ -1,4 +1,6 @@
-.PHONY: up down build logs build-openalex
+.PHONY: up down build logs build-openalex \
+        platform-up platform-down platform-logs platform-migrate platform-create-admin \
+        platform-create-admin-dev platform-psql platform-test
 
 PROJECT_ROOT := $(shell pwd)
 COMPOSE := docker compose -f "$(PROJECT_ROOT)/docker-compose.yml"
@@ -62,3 +64,48 @@ logs:
 # ─── Reiniciar solo los MCPs ──────────────────────────────────────────────────
 restart:
 	$(COMPOSE) restart
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Plataforma web (api + worker + PostgreSQL) — ver docs/platform/desarrollo.md
+# Independiente de `make up`: no levanta DSpace, MCPs ni `langgraph dev`.
+# ═════════════════════════════════════════════════════════════════════════════
+PLATFORM_COMPOSE := docker compose -f "$(PROJECT_ROOT)/docker-compose.platform.yml"
+ADMIN_EMAIL ?=
+ADMIN_NAME ?= Administrador
+
+# Construye la imagen, aplica migraciones y levanta postgres, api y worker.
+platform-up:
+	$(PLATFORM_COMPOSE) up -d --build
+	@echo "▶  Plataforma en http://localhost:8010  (Postgres en localhost:5433)"
+
+platform-down:
+	$(PLATFORM_COMPOSE) down
+
+platform-logs:
+	$(PLATFORM_COMPOSE) logs -f api worker worker-pipeline
+
+# Aplica migraciones pendientes (también corren solas en cada platform-up).
+platform-migrate:
+	$(PLATFORM_COMPOSE) run --rm migrate
+
+# Crea un administrador pidiendo la contraseña por prompt.
+# Uso: make platform-create-admin ADMIN_EMAIL=persona@unlp.edu.ar ADMIN_NAME="Nombre Apellido"
+platform-create-admin:
+	@test -n "$(ADMIN_EMAIL)" || (echo "Falta ADMIN_EMAIL=..."; exit 1)
+	$(PLATFORM_COMPOSE) exec api python -m apps.api.cli create-admin --email "$(ADMIN_EMAIL)" --name "$(ADMIN_NAME)"
+
+# Crea el admin de DESARROLLO con las credenciales de .env.example (solo local).
+platform-create-admin-dev:
+	@set -a; . ./.env.example; set +a; \
+	$(PLATFORM_COMPOSE) exec -T -e APP_ADMIN_PASSWORD="$$APP_DEV_ADMIN_PASSWORD" api \
+		python -m apps.api.cli create-admin --email "$$APP_DEV_ADMIN_EMAIL" --name "Admin Desarrollo" --reset-password
+
+# Consola psql dentro del contenedor de Postgres.
+platform-psql:
+	$(PLATFORM_COMPOSE) exec postgres psql -U platform -d platform
+
+# Tests de la plataforma: unitarios (offline) + integración (requiere platform-up).
+platform-test:
+	pytest tests/unit/platform -q
+	pytest tests/integration/platform -q -m integration
+	pytest tests/integration/imports -q -m integration

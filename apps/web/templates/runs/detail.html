@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}Ejecución {{ run.kind }}{% endblock %}
+{% block content %}
+<p><a href="/runs">← Ejecuciones</a></p>
+
+{#
+  Si el run no terminó, este contenedor abre el stream SSE. `after` es el id
+  del último evento ya renderizado: el servidor solo manda los posteriores.
+  Cada hijo con `sse-swap` recibe los mensajes con ese nombre de evento.
+  `data-sse-after` lo usa app.js para descartar duplicados si HTMX reconecta.
+#}
+<div {% if not is_terminal %}hx-ext="sse" sse-connect="/runs/{{ run.id }}/stream?after={{ last_event_id }}" sse-close="close"{% endif %}>
+  <div class="card">
+    <div class="card-header">
+      <h1>{% if is_import %}Importación {{ run.input.params.source_name if run.input.params else '' }}{% else %}Ejecución: {{ run.kind }}{% endif %}</h1>
+      <span sse-swap="run-status" hx-swap="innerHTML" data-sse-after="{{ last_event_id }}">
+        {% with status=run.status %}{% include "partials/run_status.html" %}{% endwith %}
+      </span>
+    </div>
+    <dl class="meta">
+      <dt>Id</dt><dd><code>{{ run.id }}</code></dd>
+      <dt>Creado</dt><dd>{{ run.created_at | dt }}</dd>
+      <dt>Iniciado</dt><dd>{{ run.started_at | dt }}</dd>
+      <dt>Finalizado</dt><dd>{{ run.finished_at | dt }}</dd>
+      {% if is_import and run.input.params %}
+        {% set params = run.input.params %}
+        <dt>Fuente</dt><dd>{{ 'CSV' if params.input_source_type == 'csv' else 'PDFs en MinIO (' ~ params.minio_bucket ~ ')' }}
+          {% if run.input.original_names %}<span class="muted small">· {{ run.input.original_names.values() | join(', ') }}</span>{% endif %}</dd>
+        <dt>Colección</dt><dd><code>{{ params.dspace_collection }}</code></dd>
+        <dt>Opciones</dt><dd>umbrales {{ params.umbral_seguro }} % / {{ params.umbral_revision }} %
+          · enriquecimiento {{ 'sí' if params.enrichment_enabled else 'no' }}
+          · bitstreams {{ 'no' if params.import_exclude_bitstreams else 'sí' }}</dd>
+        {% if run.current_node %}<dt>Último nodo</dt><dd><code>{{ run.current_node }}</code></dd>{% endif %}
+      {% else %}
+        <dt>Parámetros</dt><dd><code>{{ run.input | tojson }}</code></dd>
+      {% endif %}
+      {% if run.error %}<dt>Error</dt><dd class="text-error pre-line">{{ run.error }}</dd>{% endif %}
+    </dl>
+    <div sse-swap="run-progress" hx-swap="innerHTML" data-sse-after="{{ last_event_id }}">
+      {% include "partials/run_progress.html" %}
+    </div>
+    {% if not is_terminal %}
+    <p class="muted small live-indicator">Actualizando en vivo. Si recargás la página no se pierde nada.</p>
+    {% endif %}
+
+    {% if is_import and current_user.has_permission(P.WORKFLOW_BULK_IMPORT_RUN) %}
+    <div class="actions">
+      {% if run.status == 'waiting_approval' %}
+      <form method="post" action="/runs/{{ run.id }}/cancel"
+            onsubmit="return confirm('¿Cancelar la importación? No se puede deshacer.')">
+        <button type="submit" class="btn btn-danger">Cancelar importación</button>
+      </form>
+      {% endif %}
+      {% if run.status in ('failed', 'interrupted') and run.resumable %}
+      <form method="post" action="/runs/{{ run.id }}/resume">
+        <button type="submit" class="btn btn-primary">Retomar desde el último paso</button>
+      </form>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+
+  {% if is_import %}
+  <section class="card">
+    <h2>Revisiones pendientes</h2>
+    <ul class="approvals" sse-swap="run-approval" hx-swap="beforeend" data-sse-after="{{ last_event_id }}">
+      {% for approval in pending_approvals %}
+        {% with approval_id=approval.id, title=approval.title %}{% include "partials/run_approval.html" %}{% endwith %}
+      {% endfor %}
+    </ul>
+    {% if not pending_approvals %}<p class="muted small">Cuando el pipeline necesite una decisión, aparece acá.</p>{% endif %}
+  </section>
+
+  <section class="card">
+    <h2>Archivos</h2>
+    {% if artifacts %}
+    <ul class="artifacts">
+      {% for info in artifacts %}
+      <li><a href="/api/runs/{{ run.id }}/artifacts/{{ info.spec.key }}" download>{{ info.spec.label }}</a>
+        <span class="muted small">{{ info.download_name }} · {{ info.size | filesize }}</span></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="muted small">Todavía no hay archivos para descargar. Se generan a medida que avanza el pipeline.</p>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  <section class="card">
+    <h2>Eventos</h2>
+    <ol class="events" sse-swap="run-event" hx-swap="beforeend" data-sse-after="{{ last_event_id }}">
+      {% for event in events %}{% include "partials/run_event.html" %}{% endfor %}
+    </ol>
+  </section>
+</div>
+{% endblock %}

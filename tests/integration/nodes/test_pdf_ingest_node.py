@@ -19,7 +19,6 @@ Si los servicios externos no están disponibles, el test se marca como
 skip en lugar de fallar, para no ensuciar la suite en entornos sin infra.
 """
 
-import asyncio
 import csv
 import os
 import socket
@@ -112,7 +111,7 @@ class TestPdfIngestNodeIntegracionReal:
             "node_errors": {},
         }
 
-        resultado = asyncio.run(pdf_ingest_node(state))
+        resultado = pdf_ingest_node(state)
 
         # 1. Retorno del nodo
         assert isinstance(resultado, dict), "El nodo debe retornar un dict de actualización de estado."
@@ -152,4 +151,4 @@ class TestPdfIngestNodeIntegracionReal:
         }
 
         with pytest.raises(ValueError, match="minio_bucket"):
-            asyncio.run(pdf_ingest_node(state))
+            pdf_ingest_node(state)

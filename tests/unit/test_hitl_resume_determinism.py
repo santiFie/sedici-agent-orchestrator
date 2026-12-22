@@ -105,6 +105,14 @@ async def test_rejected_csv_review_offers_manual_csv_without_an_agent(dedup_revi
 
 
 @pytest.mark.asyncio
+async def test_manual_csv_field_is_marked_as_file(dedup_review_flow):
+    """`csv_path` lleva format "file-path" para que la web lo muestre como subida de archivo (D9)."""
+    payload = _interrupt(await dedup_review_flow(dedup_review_flow.state()))
+    manual = next(o for o in payload["options"] if o["id"] == "provide_manual_csv")
+    assert manual["fields_schema"]["properties"]["csv_path"]["format"] == "file-path"
+
+
+@pytest.mark.asyncio
 async def test_abort_is_never_discarded(dedup_review_flow):
     await dedup_review_flow(dedup_review_flow.state())
 
@@ -272,3 +280,13 @@ async def test_rejected_regex_falls_back_to_literal_separator(regex_flow):
 async def test_finalize_without_draft_is_a_no_op():
     """Sin borrador (el config ya se generó en el paso anterior), FinalizeSourceCrosswalkConfig no hace nada."""
     assert await finalize_source_crosswalk_config({"source_crosswalk_config": "/tmp/config.json"}) == {}
+
+
+def test_save_custom_regex_creates_parent_directory(monkeypatch, tmp_path):
+    """Con CUSTOM_REGEX_FILE apuntando a un volumen nuevo, se crea la carpeta padre antes de escribir."""
+    target = tmp_path / "shared" / "custom_regexes.json"
+    monkeypatch.setattr(source_helpers, "CUSTOM_REGEX_FILE", target)
+    source_helpers.save_custom_regex(r"\s*;\s*")
+    assert target.is_file()
+    with open(target, encoding="utf-8") as fh:
+        assert [entry["pattern"] for entry in json.load(fh)] == [r"\s*;\s*"]

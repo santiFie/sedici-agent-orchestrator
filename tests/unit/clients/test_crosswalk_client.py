@@ -20,6 +20,7 @@ import httpx
 
 from core.clients.base_client import JwtRestClient
 from core.clients.crosswalk_client import CrosswalkApiError, CrosswalkClient
+from core.utils.config import config
 
 
 # Garantizar compatibilidad si el método de polling es referenciado como _poll_for_result
@@ -35,13 +36,21 @@ class TestCrosswalkClientInitialization:
         assert isinstance(client, JwtRestClient)
         assert client.error_class is CrosswalkApiError
 
-    def test_default_configuration_values(self):
+    def test_default_configuration_values(self, monkeypatch):
+        monkeypatch.setattr(config, "CROSSWALK_API_URL", "http://crosswalk.test:8000/")
         client = CrosswalkClient()
         assert client.poll_interval == 2.0
         assert client.poll_timeout == 300.0
-        assert client.base_url.startswith("http")
+        assert client.base_url == "http://crosswalk.test:8000"
         assert client._authenticated is False
         assert isinstance(client._session, httpx.AsyncClient)
+
+    def test_missing_base_url_raises_domain_error_on_first_request(self, monkeypatch):
+        """Sin URL por defecto (D10): el error aparece al armar la primera URL, no al construir el cliente."""
+        monkeypatch.setattr(config, "CROSSWALK_API_URL", "")
+        client = CrosswalkClient()
+        with pytest.raises(CrosswalkApiError, match="CROSSWALK_API_URL"):
+            client._url("/api/tool/crosswalk/")
 
     def test_custom_configuration_values(self):
         client = CrosswalkClient(

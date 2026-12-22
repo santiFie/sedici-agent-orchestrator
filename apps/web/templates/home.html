@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}Inicio{% endblock %}
+{% block content %}
+<h1>Hola, {{ current_user.full_name }}</h1>
+<p class="muted">{{ 'Ejecuciones de todo el equipo.' if scope_all else 'Tus ejecuciones.' }}</p>
+
+<section class="stats" aria-label="Ejecuciones por estado">
+  {% for status in statuses %}
+  <div class="stat">
+    <span class="stat-value">{{ counts.get(status.value, 0) }}</span>
+    <span class="stat-label">{{ status.value | status_label }}</span>
+  </div>
+  {% endfor %}
+</section>
+
+<section class="card">
+  <div class="card-header">
+    <h2>Últimas ejecuciones</h2>
+    <a href="/runs">Ver todas</a>
+  </div>
+  {% with runs=recent_runs %}{% include "partials/runs_table.html" %}{% endwith %}
+</section>
+{% endblock %}

@@ -470,7 +470,7 @@ class TestCuracionDesdeExtraccion:
         }
 
         # Paso 1: extracción de PDFs
-        state_post_ingest = asyncio.run(pdf_ingest_node(state))
+        state_post_ingest = pdf_ingest_node(state)
         state.update(state_post_ingest)
 
         assert "source_csv_path" in state

@@ -1,0 +1,33 @@
+{# Un formulario por opción del HITL. Los campos salen de `fields_schema` (apps/web/hitl_forms.py). #}
+{% set fields = form_fields(option.fields_schema) %}
+{% set has_file = fields | selectattr('widget', 'equalto', 'file') | list | length > 0 %}
+<form method="post" action="/approvals/{{ approval.id }}" class="form hitl-option"
+      {% if has_file %}enctype="multipart/form-data"{% endif %}>
+  <input type="hidden" name="option_id" value="{{ option.id }}">
+  {% if option.description %}<p class="muted small">{{ option.description }}</p>{% endif %}
+  {% for f in fields %}
+    {% if f.widget == 'checkbox' %}
+    <label class="checkbox"><input type="checkbox" name="{{ f.name }}" value="true"> {{ f.label }}</label>
+    {% elif f.widget == 'select' %}
+    <label>{{ f.label }}
+      <select name="{{ f.name }}" {% if f.required %}required{% endif %}>
+        {% for choice in f.choices %}<option value="{{ choice }}">{{ choice }}</option>{% endfor %}
+      </select>
+    </label>
+    {% elif f.widget == 'file' %}
+    <label>{{ f.label }}
+      <input type="file" name="{{ f.name }}" accept=".csv,text/csv" {% if f.required %}required{% endif %}>
+    </label>
+    {% else %}
+    <label>{{ f.label }}
+      <input type="{{ 'number' if f.widget == 'number' else 'text' }}" name="{{ f.name }}"
+             {% if f.required %}required{% endif %}
+             {% for attr, value in f.attrs.items() %}{{ attr }}="{{ value }}" {% endfor %}>
+    </label>
+    {% endif %}
+    {% if f.description %}<p class="muted small">{{ f.description }}</p>{% endif %}
+  {% endfor %}
+  <button type="submit" class="btn {{ 'btn-primary' if option.intent == 'primary' else ('btn-danger' if option.intent == 'destructive' else '') }}">
+    {{ option.label }}
+  </button>
+</form>

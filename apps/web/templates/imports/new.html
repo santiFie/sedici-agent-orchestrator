@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block title %}Nueva importación{% endblock %}
+{% block content %}
+<p><a href="/runs">← Ejecuciones</a></p>
+<h1>Nueva importación a SEDICI</h1>
+{% include "partials/flash.html" %}
+
+<form method="post" action="/imports" enctype="multipart/form-data" class="card form">
+  <div class="form-row">
+    <label>Nombre de la fuente
+      <input type="text" name="source_name" value="{{ form.source_name or '' }}" required maxlength="80"
+             pattern="[A-Za-z0-9_\-]+" placeholder="ej. unlp_doaj">
+    </label>
+    <p class="muted small">Solo letras, números, guiones y guiones bajos. Identifica el lote.</p>
+  </div>
+
+  <div class="form-row">
+    <label>Colección destino en DSpace (UUID)
+      <input type="text" name="dspace_collection" value="{{ form.dspace_collection or '' }}" required
+             pattern="[0-9a-fA-F]{8}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{4}-?[0-9a-fA-F]{12}"
+             placeholder="556c4151-fbb8-4b3a-84b5-d2a8eb12a19f">
+    </label>
+  </div>
+
+  <div class="form-row">
+    <label>Tipo de fuente
+      <select name="input_source_type" id="input_source_type">
+        <option value="csv" {% if form.input_source_type == 'csv' %}selected{% endif %}>CSV</option>
+        <option value="pdf_minio" {% if form.input_source_type == 'pdf_minio' %}selected{% endif %}>PDFs en MinIO</option>
+      </select>
+    </label>
+  </div>
+
+  {# Los dos bloques se muestran siempre: sin JS el formulario sigue funcionando y la api valida cuál corresponde. #}
+  <fieldset class="source-csv">
+    <legend>Fuente CSV</legend>
+    <label>CSV de origen
+      <input type="file" name="source_csv" accept=".csv,text/csv">
+    </label>
+    <p class="muted small">Obligatorio si el tipo de fuente es CSV.</p>
+  </fieldset>
+
+  <fieldset class="source-minio">
+    <legend>Fuente MinIO</legend>
+    <label>Bucket
+      <input type="text" name="minio_bucket" value="{{ form.minio_bucket or '' }}">
+    </label>
+    <label>Prefijo (carpeta)
+      <input type="text" name="minio_prefix" value="{{ form.minio_prefix or '' }}">
+    </label>
+    <p class="muted small">El bucket es obligatorio si el tipo de fuente es PDFs en MinIO.</p>
+  </fieldset>
+
+  <div class="form-row">
+    <label>CSV exportado de SEDICI
+      <input type="file" name="repository_csv" accept=".csv,text/csv" required>
+    </label>
+    <p class="muted small">Los ítems contra los que se deduplica. Puede ser solo una parte del repositorio.</p>
+  </div>
+
+  <fieldset>
+    <legend>Opciones</legend>
+    <label class="checkbox">
+      <input type="checkbox" name="enrichment_enabled" value="true" {% if form.enrichment_enabled %}checked{% endif %}>
+      Enriquecer metadatos (Crossref, OpenAlex) antes de deduplicar
+    </label>
+    <label class="checkbox">
+      <input type="checkbox" name="include_bitstreams" value="true" {% if form.include_bitstreams %}checked{% endif %}>
+      Importar también los archivos (bitstreams)
+    </label>
+    <div class="form-inline">
+      <label>Umbral seguro (%)
+        <input type="number" name="umbral_seguro" value="{{ form.umbral_seguro }}" min="0" max="100" required>
+      </label>
+      <label>Umbral de revisión (%)
+        <input type="number" name="umbral_revision" value="{{ form.umbral_revision }}" min="0" max="100" required>
+      </label>
+    </div>
+  </fieldset>
+
+  <div>
+    <button type="submit" class="btn btn-primary">Lanzar importación</button>
+  </div>
+</form>
+{% endblock %}

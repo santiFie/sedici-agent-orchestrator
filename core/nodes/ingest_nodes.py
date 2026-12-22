@@ -79,7 +79,13 @@ def _build_minio_client() -> Minio:
     El SDK trae por defecto 300 s de timeout de conexión y de lectura y 5
     reintentos: con MinIO caído, un solo `bucket_exists` tardaría minutos.
     Se arma el mismo `PoolManager` del SDK con valores de `config`.
+
+    Raises:
+        ValueError: si `MINIO_ENDPOINT` no está definido en el entorno (D10: no
+            hay endpoint por defecto en el código; se define en el `.env`).
     """
+    if not config.MINIO_ENDPOINT:
+        raise ValueError("[PDFIngest] MINIO_ENDPOINT no está definido en el entorno (ej. 'localhost:9003').")
     http_client = urllib3.PoolManager(
         timeout=urllib3.Timeout(connect=config.MINIO_CONNECT_TIMEOUT, read=config.MINIO_READ_TIMEOUT),
         maxsize=10,

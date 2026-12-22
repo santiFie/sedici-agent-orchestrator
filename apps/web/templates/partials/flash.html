@@ -1,0 +1,4 @@
+{# Mensajes de la página: error (rojo), notice (informativo) y success (verde). #}
+{% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+{% if notice %}<div class="alert alert-info" role="status">{{ notice }}</div>{% endif %}
+{% if success %}<div class="alert alert-success" role="status">{{ success if success is string else 'Cambios guardados.' }}</div>{% endif %}

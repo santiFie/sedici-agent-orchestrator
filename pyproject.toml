@@ -1,0 +1,52 @@
+# Empaquetado del monorepo.
+#
+# - `apps/`     → puntos de entrada (api HTTP + web Jinja, worker de Procrastinate).
+# - `packages/` → código compartido (plataforma: db, auth, rbac, runs, cola).
+# - `core/`     → pipeline de importación (sus dependencias siguen en requirements.txt
+#                 hasta que se empaquete como `packages/bulk_import`).
+#
+# Instalación en desarrollo (dentro del .venv):  pip install -e ".[platform,dev]"
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sedici-bulk-platform"
+version = "0.1.0"
+description = "Plataforma agéntica para la importación masiva a SEDICI / DSpace"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+platform = [
+    "fastapi==0.141.1",
+    "uvicorn[standard]==0.52.4",
+    "jinja2==3.1.6",
+    "python-multipart==0.0.32",
+    "sqlalchemy[asyncio]==2.0.49",
+    "alembic==1.20.1",
+    "psycopg[binary,pool]==3.3.9",
+    "procrastinate==3.11.0",
+    "pwdlib[argon2]==0.4.2",
+    "pydantic==2.13.3",
+    "pydantic-settings==2.15.0",
+    "watchfiles==1.2.0",
+    # Fase 2: checkpointer de LangGraph (la migración 0004 crea sus tablas)
+    "langgraph-checkpoint-postgres==3.2.1",
+    # Fase 2: render de HITL (markdown sin HTML) y validación de sus formularios
+    "markdown-it-py==4.2.0",
+    "jsonschema==4.26.0",
+]
+dev = [
+    "pytest==9.1.1",
+    "pytest-asyncio==1.4.0",
+    "httpx==0.28.1",
+]
+
+[tool.setuptools.packages.find]
+include = ["apps*", "packages*", "core*"]
+
+[tool.setuptools.package-data]
+"apps.web" = ["templates/**/*", "static/**/*"]
+"packages.platform.db" = ["migrations/**/*"]

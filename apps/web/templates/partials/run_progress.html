@@ -1,0 +1,9 @@
+{% if progress and progress.step is not none %}
+{% set pct = ((progress.step / progress.total) * 100) | round | int if progress.total else 0 %}
+<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="{{ progress.total }}" aria-valuenow="{{ progress.step }}">
+  <div class="progress-bar" style="width: {{ pct }}%"></div>
+</div>
+<p class="muted">{{ progress.message or '' }} ({{ pct }} %)</p>
+{% else %}
+<p class="muted">Sin progreso informado todavía.</p>
+{% endif %}

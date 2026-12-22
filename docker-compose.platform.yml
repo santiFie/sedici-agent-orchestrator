@@ -1,0 +1,147 @@
+# Plataforma web (api + workers + PostgreSQL) en desarrollo.
+#
+# Está separado de docker-compose.yml (MCPs) para que `make up` no cambie.
+# Uso: `make platform-up` (ver docs/platform/desarrollo.md).
+#
+#   postgres         →  localhost:5433  (5432 suele estar ocupado por el Postgres de DSpace)
+#   api              →  http://localhost:8010  (8000 es del deduplicador)
+#   worker           →  imagen 1; colas `runs` y `maintenance` (diagnóstico, huérfanos)
+#   worker-pipeline  →  imagen 2; cola `bulk_import` (pipeline de importación)
+#
+# Infraestructura compartida entre las dos imágenes: PostgreSQL y el volumen /data.
+
+name: sedici-platform
+
+x-app-env: &app-env
+  APP_DATABASE_URL: postgresql+psycopg://platform:platform@postgres:5432/platform
+  # Origen público: se arma con el puerto publicado de la api
+  APP_ALLOWED_ORIGIN: ${APP_ALLOWED_ORIGIN:-http://localhost:${APP_PORT:-8010}}
+  APP_SESSION_COOKIE_SECURE: "false"
+  # En desarrollo el límite por IP es más alto: todas las requests llegan
+  # desde la misma IP (el gateway de Docker) y los tests de integración
+  # inician muchas sesiones. En producción queda el default (5).
+  APP_LOGIN_MAX_ATTEMPTS_PER_IP_PER_MINUTE: ${APP_LOGIN_MAX_ATTEMPTS_PER_IP_PER_MINUTE:-120}
+  APP_DATA_DIR: /data
+  PYTHONPATH: /app
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: deploy/docker/app.Dockerfile
+    target: platform
+  image: sedici-platform-app:dev
+  environment:
+    <<: *app-env
+  # Bind-mount del código: los cambios se ven sin reconstruir la imagen.
+  volumes:
+    - ./apps:/app/apps
+    - ./packages:/app/packages
+    - ./alembic.ini:/app/alembic.ini:ro
+    - platform-data:/data
+
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: platform
+      POSTGRES_PASSWORD: platform
+      POSTGRES_DB: platform
+    ports:
+      - "5433:5432"
+    volumes:
+      - platform-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U platform -d platform"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # Aplica las migraciones y termina. api y worker esperan a que salga con 0.
+  migrate:
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  api:
+    <<: *app
+    command: ["uvicorn", "apps.api.main:app", "--host", "0.0.0.0", "--port", "8010",
+              "--reload", "--reload-dir", "apps", "--reload-dir", "packages"]
+    ports:
+      - "${APP_PORT:-8010}:8010"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  worker:
+    <<: *app
+    # watchfiles reinicia el worker cuando cambia el código (solo en desarrollo).
+    command: ["watchfiles", "--filter", "python",
+              "procrastinate --app=apps.worker.main.app worker --queues=runs,maintenance --concurrency=2",
+              "apps", "packages"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Imagen 2: ejecuta el pipeline de importación (core/). Concurrencia 1: un
+  # tramo de pipeline a la vez (los HITL pendientes no ocupan el worker).
+  worker-pipeline:
+    build:
+      context: .
+      dockerfile: deploy/docker/app.Dockerfile
+      target: pipeline
+    image: sedici-platform-pipeline:dev
+    # Claves de LLM, credenciales de DSpace, del deduplicador y de MinIO.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      <<: *app-env
+      # URLs de los servicios que levanta `make up`, vistas desde el contenedor.
+      # Se configuran con estas variables (ver .env.pipeline.example); el .env
+      # usa localhost porque lo lee langgraph dev en el host.
+      DSPACE_BASE_URL: ${PIPELINE_DSPACE_BASE_URL:-http://host.docker.internal:8080/server}
+      CROSSWALK_API_URL: ${PIPELINE_CROSSWALK_API_URL:-http://host.docker.internal:8000}
+      MINIO_ENDPOINT: ${PIPELINE_MINIO_ENDPOINT:-host.docker.internal:9003}
+      METADATA_EXTRACTOR_API_URL: ${PIPELINE_METADATA_EXTRACTOR_API_URL:-${METADATA_EXTRACTOR_API_URL:-}}
+      # Regex de separadores aprobados, persistentes en el volumen compartido
+      CUSTOM_REGEX_FILE: /data/shared/custom_regexes.json
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./apps:/app/apps
+      - ./packages:/app/packages
+      - ./core:/app/core
+      - ./mcps:/app/mcps
+      - ./agent_prompts:/app/agent_prompts
+      - platform-data:/data
+    # watchfiles reinicia el worker cuando cambia el código. Un reinicio en medio
+    # de un run lo deja huérfano: el worker liviano lo marca `interrupted`.
+    command: ["watchfiles", "--filter", "python",
+              "procrastinate --app=apps.worker.pipeline_main.app worker --queues=bulk_import --concurrency=1",
+              "apps", "packages", "core"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+volumes:
+  platform-pgdata:
+  # /data: entradas, workspaces y artefactos de cada run, más la memoria
+  # episódica y la caché de modelos. Lo montan la api y los dos workers.
+  platform-data:
+
+# Subred explícita: con muchos proyectos de Docker en la misma máquina, los
+# pools por defecto se agotan ("all predefined address pools have been fully
+# subnetted"). Si choca con otra red, cambiala con APP_DOCKER_SUBNET.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${APP_DOCKER_SUBNET:-10.61.0.0/24}

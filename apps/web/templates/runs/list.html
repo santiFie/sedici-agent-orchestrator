@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Ejecuciones{% endblock %}
+{% block content %}
+<div class="card-header">
+  <h1>Ejecuciones</h1>
+  {% if current_user.has_permission(P.WORKFLOW_BULK_IMPORT_RUN) %}
+  <a href="/imports/new" class="btn btn-primary">Nueva importación</a>
+  {% endif %}
+</div>
+{% include "partials/flash.html" %}
+
+{% if current_user.has_permission(P.RUNS_DIAGNOSTIC_RUN) %}
+<section class="card">
+  <h2>Run de diagnóstico</h2>
+  <p class="muted">Encola un job que emite un evento por segundo. Sirve para verificar la cola, el worker y el progreso en vivo.</p>
+  <form method="post" action="/runs/diagnostic" class="form form-inline">
+    <label>Pasos
+      <input type="number" name="steps" value="5" min="1" max="{{ max_steps }}" required>
+    </label>
+    <label class="checkbox">
+      <input type="checkbox" name="fail" value="true"> Simular una falla
+    </label>
+    <button type="submit" class="btn btn-primary">Ejecutar</button>
+  </form>
+</section>
+{% endif %}
+
+<section class="card">
+  <h2>Historial</h2>
+  {% include "partials/runs_table.html" %}
+</section>
+{% endblock %}

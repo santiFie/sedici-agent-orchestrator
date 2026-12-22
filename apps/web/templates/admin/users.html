@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}Usuarios{% endblock %}
+{% block content %}
+<h1>Usuarios</h1>
+{% include "partials/flash.html" %}
+
+{% if invite %}
+<div class="alert alert-success" role="status">
+  <p>Link para que <strong>{{ invite.email }}</strong> defina su contraseña (un solo uso, vence en 48 h).
+     Entregalo por un canal interno: no se envía por mail.</p>
+  <div class="copy-row">
+    <input type="text" readonly value="{{ invite.url }}" id="invite-url" aria-label="Link de invitación">
+    <button type="button" class="btn" data-copy="#invite-url">Copiar</button>
+  </div>
+</div>
+{% endif %}
+
+<section class="card">
+  <h2>Invitar usuario</h2>
+  <form method="post" action="/admin/users" class="form">
+    <div class="form-row">
+      <label>Email <input type="email" name="email" required></label>
+      <label>Nombre completo <input type="text" name="full_name" required></label>
+    </div>
+    <fieldset>
+      <legend>Roles</legend>
+      {% for role in roles %}
+      <label class="checkbox" title="{{ role.permissions | map(attribute='code') | join(', ') }}">
+        <input type="checkbox" name="role_ids" value="{{ role.id }}"> {{ role.name }}
+        <span class="muted small">— {{ role.description }}</span>
+      </label>
+      {% endfor %}
+    </fieldset>
+    <button type="submit" class="btn btn-primary">Crear e invitar</button>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Usuarios registrados</h2>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Usuario</th><th>Estado</th><th>Roles</th><th>Acciones</th></tr></thead>
+    <tbody>
+    {% for user in users %}
+      {% set user_role_ids = user.roles | map(attribute='id') | list %}
+      <tr>
+        <td><strong>{{ user.full_name }}</strong><br><span class="muted small">{{ user.email }}</span></td>
+        <td>{% if user.is_active %}<span class="badge badge-succeeded">Activo</span>{% else %}<span class="badge badge-failed">Inactivo</span>{% endif %}</td>
+        <td>
+          <form method="post" action="/admin/users/{{ user.id }}/roles" class="roles-form">
+            {% for role in roles %}
+            <label class="checkbox">
+              <input type="checkbox" name="role_ids" value="{{ role.id }}" {% if role.id in user_role_ids %}checked{% endif %}> {{ role.name }}
+            </label>
+            {% endfor %}
+            <button type="submit" class="btn btn-small">Guardar roles</button>
+          </form>
+        </td>
+        <td class="actions">
+          <form method="post" action="/admin/users/{{ user.id }}/invite">
+            <button type="submit" class="btn btn-small" title="Genera un link nuevo para definir la contraseña">Nuevo link</button>
+          </form>
+          {% if user.id != current_user.id %}
+            {% if user.is_active %}
+            <form method="post" action="/admin/users/{{ user.id }}/deactivate">
+              <button type="submit" class="btn btn-small btn-danger">Desactivar</button>
+            </form>
+            {% else %}
+            <form method="post" action="/admin/users/{{ user.id }}/activate">
+              <button type="submit" class="btn btn-small">Activar</button>
+            </form>
+            {% endif %}
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</section>
+{% endblock %}

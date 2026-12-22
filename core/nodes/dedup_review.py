@@ -67,7 +67,11 @@ def manual_csv_fields(
     class ManualCsvFields(BaseModel):
         model_config = ConfigDict(extra="forbid")
 
-        csv_path: str = Field(min_length=1, title="Ruta del CSV corregido")
+        # format "file-path": la plataforma web lo muestra como subida de archivo,
+        # guarda el CSV en el workspace del run y responde con su ruta (D9)
+        csv_path: str = Field(
+            min_length=1, title="Ruta del CSV corregido", json_schema_extra={"format": "file-path"},
+        )
         target: Literal["csv_file1", "csv_file2"] = Field(
             default=default_target, title="Archivo que reemplaza (csv_file1 = SEDICI, csv_file2 = ítems a importar)",
         )

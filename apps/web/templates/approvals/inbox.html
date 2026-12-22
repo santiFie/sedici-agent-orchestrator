@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Bandeja{% endblock %}
+{% block content %}
+<h1>Bandeja de revisiones</h1>
+<p class="muted">Pausas de las importaciones que esperan una decisión y que podés resolver.</p>
+
+<section class="card">
+{% if items %}
+<div class="table-wrap">
+<table>
+  <thead><tr><th>Solicitud</th><th>Importación</th><th>Nodo</th><th>Desde</th><th></th></tr></thead>
+  <tbody>
+  {% for approval, run in items %}
+    <tr>
+      <td>{{ approval.title }}</td>
+      <td>{{ run.input.params.source_name if run.input.params else run.kind }}</td>
+      <td><code>{{ approval.node }}</code></td>
+      <td>{{ approval.created_at | dt }}</td>
+      <td><a href="/approvals/{{ approval.id }}" class="btn btn-small btn-primary">Revisar</a></td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<p class="muted">No hay nada pendiente.</p>
+{% endif %}
+</section>
+{% endblock %}

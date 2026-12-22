@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}{{ approval.title }}{% endblock %}
+{% block content %}
+{% set req = request_payload %}
+<p><a href="/runs/{{ run.id }}">← Importación {{ run.input.params.source_name if run.input.params else '' }}</a></p>
+
+<div class="card hitl severity-{{ req.severity }}">
+  <div class="card-header">
+    <h1>{{ req.title }}</h1>
+    <span class="badge badge-approval-{{ approval.status }}">{{ approval.status | approval_status_label }}</span>
+  </div>
+  <div class="hitl-summary">{{ req.summary | md }}</div>
+  {% if req.feedback %}
+  <div class="alert alert-error" role="alert">La respuesta anterior no era válida: {{ req.feedback }}</div>
+  {% endif %}
+  {% include "partials/flash.html" %}
+
+  {% for block in req.evidence %}
+    {% include "partials/hitl_evidence.html" %}
+  {% endfor %}
+</div>
+
+{% if can_resolve %}
+<section class="card">
+  <h2>Opciones</h2>
+  <div class="hitl-options">
+  {% for option in req.options %}
+    {% include "partials/hitl_option_form.html" %}
+  {% endfor %}
+  </div>
+</section>
+{% elif approval.status == 'pending' and not current_user.has_permission(approval.required_permission) %}
+<p class="muted">No tenés el permiso <code>{{ approval.required_permission }}</code> para resolver esta solicitud.</p>
+{% elif approval.status == 'pending' %}
+<p class="muted">Esta solicitud no se puede resolver ahora porque la ejecución no está esperando aprobación (estado actual: {{ run.status | status_label }}).</p>
+{% else %}
+<section class="card">
+  <h2>Respuesta</h2>
+  {% if approval.response %}
+  <p>Opción elegida: <strong>{{ approval.response.option_id }}</strong> · {{ approval.resolved_at | dt }}</p>
+  {% if approval.response['values'] %}<pre class="code">{{ approval.response['values'] | tojson(indent=2) }}</pre>{% endif %}
+  {% else %}
+  <p class="muted">Esta solicitud ya no se puede responder.</p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

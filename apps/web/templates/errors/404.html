@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}No encontrado{% endblock %}
+{% block main_class %}narrow{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>No encontramos lo que buscabas</h1>
+  <p class="muted">{{ message or 'La página no existe o no tenés acceso.' }}</p>
+  <a href="/">Volver al inicio</a>
+</section>
+{% endblock %}

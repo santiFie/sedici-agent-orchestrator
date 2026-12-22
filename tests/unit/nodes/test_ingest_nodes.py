@@ -19,6 +19,7 @@ from urllib3.exceptions import ProtocolError
 from core.clients.metadata_extractor_client import MetadataExtractorError
 from core.nodes.ingest_nodes import pdf_ingest_node, route_input_source
 from core.state import State
+from core.utils.config import config
 from core.subgraphs.ingest import build_ingest_subgraph
 
 
@@ -26,6 +27,12 @@ from core.subgraphs.ingest import build_ingest_subgraph
 def _no_retry_wait(monkeypatch):
     """El reintento por PDF (D-A1) no espera de verdad en los tests."""
     monkeypatch.setattr("core.nodes.ingest_nodes._PDF_RETRY_WAIT", wait_none())
+
+
+@pytest.fixture(autouse=True)
+def _minio_endpoint(monkeypatch):
+    """El endpoint de MinIO viene del entorno, sin default en el código (D10): los tests no dependen del .env."""
+    monkeypatch.setattr(config, "MINIO_ENDPOINT", "minio.test:9003")
 
 
 def _http_error(status: int) -> httpx.HTTPStatusError:
@@ -210,6 +217,16 @@ class TestPdfIngestNode:
         assert client._base_url.host == "minio.test:9000"
         assert (pool.connection_pool_kw["timeout"].connect_timeout, pool.connection_pool_kw["timeout"].read_timeout) == (5.0, 60.0)
         assert pool.connection_pool_kw["retries"].total == 2
+
+    def test_missing_minio_endpoint_raises_value_error(self, monkeypatch):
+        """D10: sin `MINIO_ENDPOINT` en el entorno no se arma el cliente, y el error nombra la variable."""
+        from core.nodes.ingest_nodes import _build_minio_client
+
+        monkeypatch.setattr(config, "MINIO_ENDPOINT", "")
+        with patch("core.nodes.ingest_nodes.Minio") as mock_minio_cls:
+            with pytest.raises(ValueError, match="MINIO_ENDPOINT"):
+                _build_minio_client()
+        mock_minio_cls.assert_not_called()
 
     @staticmethod
     def _minio_with(objects: list[str]) -> MagicMock:
