@@ -104,6 +104,6 @@ JSON rechaza rutas en ese campo (422).
 
 ## Assumptions
 
-- Estado al documentar (después del merge de `develop`): los tipos `dedup_error_review` y
-  `dspace_target_review` se reemplazaron por el `error_review` genérico, que todavía no tiene
-  permiso. Se resuelve en la spec 015.
+- Después del merge de `develop`, los tipos `dedup_error_review` y `dspace_target_review` se
+  reemplazaron por el `error_review` genérico. La spec 015 le dio el permiso `hitl:error_review`
+  y retiró `hitl:dedup_review` y `hitl:dspace_target` (migración `0006`).

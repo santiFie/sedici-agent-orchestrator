@@ -89,19 +89,18 @@ make platform-create-admin-dev                                                  
 | `runs:view_all` | Ver runs de todos los usuarios (sin él, solo los propios) |
 | `workflow:bulk_import.run` | Lanzar, cancelar y retomar importaciones |
 | `hitl:validate_regex` | Revisar el regex del separador del crosswalk |
-| `hitl:dedup_review` | Resolver errores de la deduplicación |
-| `hitl:dspace_target` | Revisar el destino en DSpace (credenciales o colección) |
+| `hitl:error_review` | Resolver las revisiones de errores del pipeline (reintentar, corregir o cancelar). Reemplaza a `hitl:dedup_review` y `hitl:dspace_target` (migración `0006`, spec 015) |
 | `hitl:approve_import` | Aprobar la importación definitiva |
 
 Taxonomía para los permisos que vienen: `tool:*`, tools del agente, por ejemplo `tool:dspace.create_item` (fase 4). Los permisos `hitl:*` y su relación con cada HITL están en [hitl.md](hitl.md).
 
-### Roles de sistema (creados por las migraciones `0003` y `0005`)
+### Roles de sistema (creados por las migraciones `0003` y `0005`, ajustados por la `0006`)
 
 | Rol | Permisos |
 |---|---|
 | `admin` | todos |
-| `catalogador` | `runs:diagnostic.run`, `workflow:bulk_import.run` y los cuatro `hitl:*` |
-| `revisor` | `runs:view_all` y los cuatro `hitl:*` |
+| `catalogador` | `runs:diagnostic.run`, `workflow:bulk_import.run` y los tres `hitl:*` |
+| `revisor` | `runs:view_all` y los tres `hitl:*` |
 
 Un catalogador puede resolver los HITL de sus propias importaciones, incluida la aprobación final. Si la institución quiere separación de funciones (quien lanza no aprueba), basta con quitarle `hitl:approve_import` al rol.
 

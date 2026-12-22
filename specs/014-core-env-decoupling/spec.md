@@ -86,7 +86,8 @@ escriben ahí y no borran la ruta.
 
 ## Assumptions
 
-- Estado al documentar (después del merge de `develop`): FR-003 está cumplido solo en parte; el
-  catálogo de errores tiene cinco textos que mencionan el `.env` (spec 015). Además,
-  `.env.pipeline.example` deja vacías algunas URLs obligatorias y conserva `EPISODIC_MEMORY_DIR`,
-  que quedó obsoleta.
+- FR-003 se cumple: ningún texto de un HITL pide editar el `.env`. El catálogo de errores tiene
+  cinco descripciones que lo mencionan (`*_AUTH_REJECTED`), pero son de errores fatales sin
+  revisión y no llegan al operador; la spec 015 decidió mantenerlas.
+- La spec 015 completó `.env.pipeline.example`: sin variables de la memoria episódica, con las
+  variables de ajuste que lee el pipeline y con valor en las URLs del extractor de metadatos.

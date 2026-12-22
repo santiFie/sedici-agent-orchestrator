@@ -129,7 +129,8 @@ El worker recorre `graph.astream(..., stream_mode=["updates", "tasks"], subgraph
 
 | Evento | Cuándo | Payload |
 |---|---|---|
-| `progress` | Termina un nodo | `node`, `phase`, `duration_ms`, `step`/`total` (posición en `PIPELINE_STEPS`, o `null` para nodos HITL y de ingesta), `node_error` si el nodo lo dejó |
+| `progress` | Termina un nodo | `node`, `phase`, `duration_ms`, `step`/`total` (posición en `PIPELINE_STEPS`, o `null` para nodos HITL y de ingesta), `node_error` = `{code, category, message}` del `ErrorContract` si el nodo lo dejó (los eventos anteriores a la spec 015 lo tienen como texto) |
+| `recovery` | Una tarea dejó pasos de recuperación (`State.recovery_events`) | `node`, `phase`, `level` (0 reintento automático, 1 agente, 2 operador, 3 fatal o sin resolver), `outcome`, `code`, `count`, `attempts`, `duration_s`, `message`. Sin los `reported` (ya están en el `progress`), agrupados por nivel, resultado y code, sin repetir ids y con un máximo de 200 por tramo |
 | `log` | Un logger de `core` o `mcps` emite `WARNING` o más | `level`, `logger`, `message` (máx. 200 por tramo) |
 | `approval` | El grafo se pausó | `approval_id`, `kind`, `title` |
 | `status`, `result`, `error` | Igual que en la fase 1 | — |
@@ -137,6 +138,8 @@ El worker recorre `graph.astream(..., stream_mode=["updates", "tasks"], subgraph
 **Nunca** se guarda el estado del grafo en un evento: tiene rutas del servidor y, a veces, datos voluminosos. Los nodos que no están en `PIPELINE_STEPS` no mueven la barra de progreso.
 
 Además, el worker guarda en `runs.current_node` el último nodo que empezó: lo usan la detección de huérfanos y la regla de N4.
+
+**Errores manejados por el `error_handler`.** Cuando un nodo lanza una excepción y su `error_handler` la traduce a un `ErrorContract`, LangGraph ejecuta el handler como otra tarea, `__error_handler__<nodo>`. El error y los pasos de recuperación vienen en esa tarea, no en la del nodo (que termina con `error`). `SegmentTracker` (`apps/worker/pipeline_events.py`) la informa como el fin de `<nodo>`: emite su `progress` con la duración desde que empezó el nodo y sus `recovery`. El runner solo persiste lo que el tracker devuelve.
 
 ## 7. Retomar y runs huérfanos
 
@@ -158,7 +161,7 @@ Tomadas el 2026-12-01.
 | D3 | Checkpointer | `AsyncPostgresSaver` en el schema `langgraph`; tablas creadas por la migración `0004` fuera de transacción. `thread_id = str(run.id)`, sin FKs entre schemas |
 | D4 | Pausas HITL | El job termina en cada pausa; reanudar es otro job |
 | D5 | Registro de HITL | Tabla `approval_requests` |
-| D6 | Permisos de HITL | Uno por tipo de HITL |
+| D6 | Permisos de HITL | Uno por tipo de HITL. Desde la spec 015: `hitl:validate_regex`, `hitl:error_review`, `hitl:approve_import` |
 | D7 | Vista de HITL | `markdown-it-py` sin HTML, macro Jinja propia, validación en la api antes de reanudar |
 | D8 | Archivos | `/data/shared/` (insumos, solo lectura), `{run}/work/` (efímeros), `{run}/inputs/` y `{run}/artifacts/` (persistentes, descargables) |
 | D8.1 | Exportación de SEDICI | Se sube en cada run y se valida igual que el CSV de origen |
@@ -167,7 +170,7 @@ Tomadas el 2026-12-01.
 | D10 | Configuración | Sin URLs ni rutas fijas: variables de entorno o rutas relativas |
 | D10.1 | Credenciales de DSpace | ~~Solo admin~~: reemplazada por N6 |
 | D11 | Red y colas | Servicios por HTTP con URLs en `.env`; la api cambia de puerto; cola `bulk_import` con servicio `worker-pipeline` propio |
-| D12 | Eventos | Progreso nodo por nodo; solo nodo, fase, duración, paso `n/16` y `node_errors`; logs `WARNING`+ a `run_events`; tipo de evento `approval` |
+| D12 | Eventos | Progreso nodo por nodo; solo nodo, fase, duración, paso `n/16` y `node_errors`; logs `WARNING`+ a `run_events`; tipo de evento `approval`. Desde la spec 015, también `recovery` |
 | D13 | Estados | Nuevo estado `cancelled`; solo se cancelan runs en pausa |
 | D14 | Worker caído | Botón «Retomar» |
 | D15 | Formulario | Tipo de fuente `csv` (archivo obligatorio) o `pdf_minio` (bucket obligatorio); umbrales con defaults; colección por UUID |
@@ -184,7 +187,7 @@ Tomadas el 2026-12-01.
 | N3 | Artefactos durante una pausa | Rutas de artefactos explícitas en el input del run. `curate_metadata_node` respeta `pending_to_review_csv_path` del estado (corregido) |
 | N4 | Retomar dentro de `ImportToDspace` | Bloqueado: el run pasa a `failed` con aviso de verificar en DSpace. Partir el nodo en lanzar + esperar queda para más adelante |
 | N5 | Imagen del pipeline | torch para CPU y volumen para la caché de modelos de HuggingFace |
-| N6 | `dspace_target_review` | **No** queda solo para admin: se resuelve con el permiso `hitl:dspace_target`, asignable a cualquier rol (reemplaza a D10.1) |
+| N6 | `dspace_target_review` | **No** queda solo para admin: se resuelve con el permiso `hitl:dspace_target`, asignable a cualquier rol (reemplaza a D10.1). Desde la spec 015 la revisión del destino es un `error_review` y el permiso es `hitl:error_review` |
 | N7 | Detalles | Api en el puerto `8010`; botón «Retomar» + detección de huérfanos con estado `interrupted`; `work/` se borra al cerrar el run en `succeeded`/`cancelled`, el resto de la limpieza queda para más adelante; los nodos fuera de `PIPELINE_STEPS` se informan sin `n/16` |
 | N8 | Cuarentena de la ingesta de PDFs | La curación no borra la ruta configurada cuando no hay pendientes, y el sanitizer agrega sus filas al archivo en lugar de pisarlo |
 

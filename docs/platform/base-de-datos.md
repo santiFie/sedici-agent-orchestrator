@@ -44,6 +44,7 @@ En desarrollo, la base corre en `localhost:5433` con usuario, contraseña y nomb
 | `0003` | Seed idempotente del catálogo de permisos y de los roles de sistema |
 | `0004` | Schema `langgraph` y tablas del checkpointer (`PostgresSaver.setup()`, fuera de transacción) |
 | `0005` | `approval_requests`, `runs.current_node`, `runs.resumable` y seed de `workflow:bulk_import.run` y `hitl:*` |
+| `0006` | `hitl:error_review` para la revisión genérica de errores; retira `hitl:dedup_review` y `hitl:dspace_target` (sus roles reciben el nuevo) y cierra como `failed` los runs en pausa en esos HITL (spec 015) |
 
 ### Crear una migración
 

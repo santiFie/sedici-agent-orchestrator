@@ -9,9 +9,12 @@ Cuando el pipeline necesita una decisión humana, un nodo llama a `ask_human(Hit
 | `kind` | Nodo | Pregunta | Permiso |
 |---|---|---|---|
 | `validate_regex` | `SeparatorRegexReview` | ¿El regex propuesto separa bien los valores múltiples? | `hitl:validate_regex` |
-| `dedup_error_review` | `DedupHumanReview` | El deduplicador rechazó el lote: ¿aplicar la propuesta, subir un CSV corregido o cancelar? | `hitl:dedup_review` |
-| `dspace_target_review` | `DspaceTargetReview` | Credenciales o colección de DSpace inválidas: ¿reintentar, cambiar la colección o cancelar? | `hitl:dspace_target` |
+| `error_review` | `ErrorReview[<nodo>]` | Un nodo dejó un error que un humano puede resolver: ¿reintentar, corregir (p. ej. cambiar la colección o subir un CSV) o cancelar el lote? | `hitl:error_review` |
 | `approve_import` | `ApproveImport` | El dry-run terminó bien: ¿importar definitivamente? | `hitl:approve_import` |
+
+`error_review` es la revisión genérica del contrato de errores (`core/errors/review.py`). La tienen los nodos con `review=True` en `core/errors/profiles.py`: PDFIngest, GenerateSourceCrosswalkConfig, FinalizeSourceCrosswalkConfig, MapSourceToGeneric, MapSediciToGeneric, Deduplicate, MapToSediciFormat, ValidateDspaceTarget y DryRunImport. El título, las opciones y la evidencia salen del catálogo de errores (`core/errors/catalog.py`), según el `code` del error.
+
+Hasta la spec 015 existían `dedup_error_review` y `dspace_target_review`, con los permisos `hitl:dedup_review` y `hitl:dspace_target`. La migración `0006` los retiró: dio `hitl:error_review` a los roles que tenían alguno de ellos, pasó a ese permiso las `error_review` pendientes que se habían guardado con el permiso de respaldo `admin:roles.manage`, y cerró como `failed` (no retomables) los runs que habían quedado en pausa en esos HITL, porque el nodo donde se pausaron ya no existe.
 
 El mapeo `kind` → permiso vive en la plataforma (`packages/platform/approvals/models.py::KIND_PERMISSIONS`), no en `core`: el pipeline no sabe de usuarios. Un `kind` nuevo sin mapear queda reservado a quien tiene `admin:roles.manage` y se registra un warning. El test `tests/unit/platform/test_hitl_forms.py` recorre `core` buscando `HitlRequest(kind=...)` y falla si alguno no está mapeado.
 
@@ -20,7 +23,7 @@ El mapeo `kind` → permiso vive en la plataforma (`packages/platform/approvals/
 - **Ver** una solicitud: quien puede ver el run (su creador, o quien tiene `runs:view_all`). Si no, 404.
 - **Resolver**: además, tener el permiso del `kind` y que el run esté en `waiting_approval`.
 - La **Bandeja** (`/approvals`) lista las pendientes que el usuario puede resolver.
-- Roles de sistema por defecto: `catalogador` y `revisor` tienen los cuatro permisos `hitl:*`; `admin`, todo. Se pueden cambiar desde la administración de roles.
+- Roles de sistema por defecto: `catalogador` y `revisor` tienen los tres permisos `hitl:*`; `admin`, todo. Se pueden cambiar desde la administración de roles.
 
 ## 3. Ciclo de una solicitud
 
@@ -64,7 +67,7 @@ Una sola vista para todos los HITL (`apps/web/templates/approvals/detail.html`):
 
 ## 6. Campos de archivo (`format: file-path`)
 
-`dedup_error_review` → opción `provide_manual_csv` pide `csv_path`, una ruta del servidor. En `core` el campo está marcado con `json_schema_extra={"format": "file-path"}`. La web lo muestra como subida de archivo; la api guarda el archivo en `inputs/hitl_<id>_csv_path.csv` del run y responde al grafo con esa ruta, que el worker-pipeline ve en el mismo volumen `/data`. El contrato del HITL no cambia: el nodo sigue recibiendo un string.
+`error_review` de `Deduplicate` (code `DEDUP_DATA_REJECTED`) → opción `provide_manual_csv` pide `csv_path`, una ruta del servidor. En `core` el campo está marcado con `json_schema_extra={"format": "file-path"}`. La web lo muestra como subida de archivo; la api guarda el archivo en `inputs/hitl_<id>_csv_path.csv` del run y responde al grafo con esa ruta, que el worker-pipeline ve en el mismo volumen `/data`. El contrato del HITL no cambia: el nodo sigue recibiendo un string.
 
 Por la API JSON (`POST /api/approvals/{id}/resolve`) no se aceptan rutas del servidor en campos `format: file-path` (devuelve `422`); las opciones con archivo se resuelven desde la web.
 
