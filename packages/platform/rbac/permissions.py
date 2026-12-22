@@ -22,11 +22,12 @@ RUNS_DIAGNOSTIC_RUN = "runs:diagnostic.run"
 RUNS_VIEW_ALL = "runs:view_all"
 WORKFLOW_BULK_IMPORT_RUN = "workflow:bulk_import.run"
 HITL_VALIDATE_REGEX = "hitl:validate_regex"
-HITL_DEDUP_REVIEW = "hitl:dedup_review"
-HITL_DSPACE_TARGET = "hitl:dspace_target"
+# Revisión de un error del pipeline (`ErrorReview` de core): reemplaza a los permisos de
+# los HITL de deduplicación y de destino en DSpace que eliminó el contrato de errores (spec 015).
+HITL_ERROR_REVIEW = "hitl:error_review"
 HITL_APPROVE_IMPORT = "hitl:approve_import"
 
-HITL_PERMISSIONS = [HITL_VALIDATE_REGEX, HITL_DEDUP_REVIEW, HITL_DSPACE_TARGET, HITL_APPROVE_IMPORT]
+HITL_PERMISSIONS = [HITL_VALIDATE_REGEX, HITL_ERROR_REVIEW, HITL_APPROVE_IMPORT]
 
 PERMISSIONS: dict[str, str] = {
     ADMIN_USERS_MANAGE: "Crear, invitar, desactivar usuarios y asignarles roles",
@@ -36,8 +37,7 @@ PERMISSIONS: dict[str, str] = {
     RUNS_VIEW_ALL: "Ver los runs de todos los usuarios (no solo los propios)",
     WORKFLOW_BULK_IMPORT_RUN: "Lanzar importaciones masivas a SEDICI",
     HITL_VALIDATE_REGEX: "Revisar el regex del separador del crosswalk de origen",
-    HITL_DEDUP_REVIEW: "Resolver errores de la deduplicación (propuesta o CSV corregido)",
-    HITL_DSPACE_TARGET: "Revisar el destino en DSpace (credenciales o colección)",
+    HITL_ERROR_REVIEW: "Resolver las revisiones de errores del pipeline (reintentar, corregir o cancelar)",
     HITL_APPROVE_IMPORT: "Aprobar la importación definitiva a DSpace",
 }
 

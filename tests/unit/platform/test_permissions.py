@@ -7,7 +7,8 @@ from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
 from packages.platform.auth.dependencies import get_optional_user, require_permission
-from packages.platform.rbac.permissions import PERMISSIONS, SYSTEM_ROLES
+from packages.platform.approvals.models import KIND_PERMISSIONS, UNMAPPED_KIND_PERMISSION, required_permission
+from packages.platform.rbac.permissions import HITL_PERMISSIONS, PERMISSIONS, SYSTEM_ROLES
 
 pytestmark = pytest.mark.unit
 
@@ -50,3 +51,23 @@ def test_require_permission_without_the_permission_returns_403(guarded_app, make
 def test_require_permission_with_the_permission_passes(guarded_app, make_user):
     guarded_app.dependency_overrides[get_optional_user] = lambda: make_user("runs:view_all")
     assert TestClient(guarded_app).get("/guarded").status_code == 200
+
+
+def test_hitl_catalog_after_the_error_contract():
+    """Spec 015: `hitl:error_review` reemplaza a los permisos de los HITL que eliminó develop."""
+    assert HITL_PERMISSIONS == ["hitl:validate_regex", "hitl:error_review", "hitl:approve_import"]
+    assert "hitl:dedup_review" not in PERMISSIONS
+    assert "hitl:dspace_target" not in PERMISSIONS
+    for role in ("catalogador", "revisor"):
+        assert set(HITL_PERMISSIONS) <= set(SYSTEM_ROLES[role][1]), role
+
+
+def test_every_hitl_kind_maps_to_its_permission():
+    assert KIND_PERMISSIONS == {
+        "validate_regex": "hitl:validate_regex",
+        "error_review": "hitl:error_review",
+        "approve_import": "hitl:approve_import",
+    }
+    # Los kinds retirados ya no tienen permiso propio: quedan reservados a administradores
+    for legacy in ("dedup_error_review", "dspace_target_review"):
+        assert required_permission(legacy) == UNMAPPED_KIND_PERMISSION

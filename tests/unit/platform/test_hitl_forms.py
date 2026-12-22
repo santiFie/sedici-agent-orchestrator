@@ -47,11 +47,6 @@ def test_widgets_of_the_current_fields():
     assert file_fields(_schema(ManualCsvFields)) == ["csv_path"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="develop reemplazó dedup_error_review y dspace_target_review por el error_review genérico; "
-    "su permiso se define en la spec 015 (adaptar la plataforma al contrato de errores)",
-)
 def test_every_hitl_kind_in_core_has_a_permission():
     """Recorre el código de core buscando `HitlRequest(kind=...)`: todo kind tiene que estar mapeado."""
     pattern = re.compile(r"HitlRequest\(\s*kind=\"([a-z_]+)\"", re.S)

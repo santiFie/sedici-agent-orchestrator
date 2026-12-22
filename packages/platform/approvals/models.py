@@ -24,8 +24,8 @@ class ApprovalStatus(StrEnum):
 # El mapeo vive en la plataforma: el pipeline (`core`) no sabe de usuarios.
 KIND_PERMISSIONS: dict[str, str] = {
     "validate_regex": P.HITL_VALIDATE_REGEX,
-    "dedup_error_review": P.HITL_DEDUP_REVIEW,
-    "dspace_target_review": P.HITL_DSPACE_TARGET,
+    # Revisión genérica de un error del pipeline (`ErrorReview[<nodo>]`, spec 015)
+    "error_review": P.HITL_ERROR_REVIEW,
     "approve_import": P.HITL_APPROVE_IMPORT,
 }
 
