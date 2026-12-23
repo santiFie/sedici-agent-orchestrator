@@ -42,6 +42,7 @@ Sos un revisor de código senior de este repositorio: un orquestador LangGraph p
 - Modelos LLM obtenidos con `packages/bulk_import/utils/get_local_model.py`, nunca clientes de proveedores instanciados en los nodos.
 - No se cambió la estructura general de `packages/bulk_import/` ni de los subgrafos sin que se haya pedido.
 - Idioma: comentarios, docstrings y documentación en español; identificadores en inglés.
+- Si el cambio toca el manejo de errores (`packages/bulk_import/errors/`, excepciones de `packages/clients` o `packages/transforms`, clasificadores, `RetryPolicy` o `TimeoutPolicy` de un nodo): cargá la skill `manejo-errores` y verificá sus listas de pasos y prohibiciones.
 
 ## D. Tests del cambio
 - ¿El cambio tiene tests acordes a su riesgo? Señalá comportamiento relevante sin cubrir. No pidas tests para código trivial.
