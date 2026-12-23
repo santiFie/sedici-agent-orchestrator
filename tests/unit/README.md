@@ -34,6 +34,7 @@ La suite unitaria abarca los siguientes dominios arquitectónicos:
   - **[agent/](agent/README.md):** Helpers y parsing del agente curador de metadatos y su arnés con tools simuladas (`test_metadata_curator_harness.py`).
   - **[enrichers/](enrichers/README.md):** Clientes de consulta a APIs bibliográficas con payloads emulados (Crossref, OpenAlex, OpenLibrary).
   - **[errors/](errors/README.md):** Contrato de error unificado (H4): catálogo de codes, escalamiento, `error_handler`, migración de los nodos y `ErrorReview`.
+  - `test_package_boundaries.py` (raíz, spec 017): `packages/clients` y `packages/transforms` se importan sin cargar LangGraph, LangChain, `packages.bulk_import`, `packages.platform` ni `apps`.
   - `test_async_blocking_calls.py` (raíz): ningún `async def` de `packages/bulk_import/` hace I/O bloqueante (MinIO, `httpx`, `requests`, `time.sleep`) fuera de un `await`, porque congelaría el event loop del worker.
   - **[platform/](platform/README.md):** Plataforma web (API FastAPI, vistas Jinja, auth, permisos, CSRF y SSE) sin base de datos ni red.
 

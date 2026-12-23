@@ -33,7 +33,11 @@ Estas pruebas aseguran que los clientes mantengan **resiliencia de red**, gestio
    - Cuántos jobs recibe un backend simulado que conserva su estado: un `503` después del envío no genera un segundo job.
    - Cuándo se descarta un job: entradas distintas, job fallido, cancelado, borrado o ajeno, y esperas abandonadas.
    - Los nodos reales con su `RetryPolicy`: tres intentos, un solo envío.
-5. **Serialización y Deserialización de Payloads:**
+5. **Excepciones de negocio de `packages/clients` (spec 017):** `test_service_errors.py`
+   - Los atributos que lee el `context` del `ErrorContract` (`service`, `http_status`, `job_id`, `detail`).
+   - La marca `transient` de cada clase: solo `ServiceUnavailable` y `ServiceTimeout` se reintentan.
+   - `is_transient` de `packages.clients` conserva el criterio para los errores de `requests`, `httpx`, `urllib3` y MinIO, y el adaptador del grafo suma `JwtRestClientError` hasta la spec 018.
+6. **Serialización y Deserialización de Payloads:**
    - Envío de archivos en formato `multipart/form-data` (CSVs de entrada y configuraciones JSON).
    - Parseo seguro de respuestas en streaming o binarias (CSVs reconciliados devueltos por el backend).
 
