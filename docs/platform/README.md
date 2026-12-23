@@ -31,7 +31,7 @@ packages/
               runs (estado + eventos), aprobaciones HITL, artefactos,
               checkpointer, importaciones, auditoría, cola
   csv_rules/  Reglas de los CSV de entrada (las usan la api y el pipeline)
-core/         Pipeline de importación
+packages/bulk_import/         Pipeline de importación
 ```
 
 `apps/web` no es un proceso aparte: el proceso `api` monta sus vistas y sirve sus estáticos.
@@ -43,9 +43,8 @@ La planificación de la fase 2 (opciones analizadas y decisiones) está en [plan
 | Fase | Contenido | Estado |
 |---|---|---|
 | 1. Plataforma base | Postgres, auth + RBAC, API, worker, web Jinja/HTMX, runs con SSE | ✅ |
-| 2. Pipeline como run | worker-pipeline, checkpointer Postgres, bandeja HITL, artefactos | ✅ esta rama |
-| 3. Capa de dominio | Funciones puras (crosswalk, dedup, enriquecimiento, SAF) separadas de los nodos | Pendiente |
-| 4. Agente | Supervisor + subagentes, MCP propio, registro de tools con permisos, chat | Pendiente |
-| 5. Consolidación | `core` → `packages/bulk_import`, `mcps` → `services/mcps`, S3 | Pendiente |
+| 2. Pipeline como run | worker-pipeline, checkpointer Postgres, bandeja HITL, artefactos | ✅ |
+| 3. Servicios desacoplados y reorganización | `core` → `packages/bulk_import` (spec 016), `packages/clients` y `packages/transforms`, nodos como adaptadores, `mcps` → `services/mcps` | En curso |
+| 4. Agente | Supervisor + subagentes, registro de tools con permisos, chat | Pendiente |
 
-La justificación de este orden está en [ADR 0001](../adr/0001-monorepo-incremental.md).
+El detalle por spec está en el [roadmap](../../specs/ROADMAP.md). La justificación de este orden está en [ADR 0001](../adr/0001-monorepo-incremental.md).

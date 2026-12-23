@@ -6,7 +6,7 @@
 
 ## 🎯 Propósito y Finalidad
 
-El directorio `tests/unit/utils/` aloja las pruebas para las funciones auxiliares de bajo nivel, correctores programáticos deterministas, detectores heurísticos de anomalías textuales y validadores tempranos de integridad estructural (`core/utils/` y `core/nodes/validation_node.py`).
+El directorio `tests/unit/utils/` aloja las pruebas para las funciones auxiliares de bajo nivel, correctores programáticos deterministas, detectores heurísticos de anomalías textuales y validadores tempranos de integridad estructural (`packages/bulk_import/utils/` y `packages/bulk_import/nodes/validation_node.py`).
 
 Garantiza que el sistema detecte inconsistencias de entrada lo antes posible (principio *Fail-Fast*) y corrija automáticamente defectos sistemáticos producidos durante la extracción óptica de caracteres (OCR) y parsing de PDFs sin requerir costosas llamadas a modelos LLM.
 
@@ -17,7 +17,7 @@ Garantiza que el sistema detecte inconsistencias de entrada lo antes posible (pr
 Se organizan en cuatro suites principales de testeo:
 
 ### 1. Correctores Deterministas de Texto (`test_text_fixers.py`)
-Evalúa los algoritmos de saneamiento textual en `core/utils/text_fixers.py`:
+Evalúa los algoritmos de saneamiento textual en `packages/bulk_import/utils/text_fixers.py`:
 - `fix_spaced_chars`: Reparación de palabras desarticuladas por exceso de espacios inter-carácter (e.g. `"U N L P"` → `"UNLP"`).
 - `remove_cid_artifacts`: Eliminación de caracteres CID corruptos generados por fuentes no mapeadas en PDFs (e.g. `"(cid:123)"`).
 - `deduplicate_cyclic_text`: Detección y supresión de frases duplicadas de forma cíclica por errores de layout.
@@ -26,7 +26,7 @@ Evalúa los algoritmos de saneamiento textual en `core/utils/text_fixers.py`:
 - `aplicar_correctores_programaticos`: Pipeline encadenado de limpieza sobre diccionarios y filas de metadatos.
 
 ### 2. Detectores Heurísticos de Anomalías (`test_heuristic_detectors.py`)
-Evalúa los componentes de análisis cuantitativo en `core/utils/heuristic_detectors.py`:
+Evalúa los componentes de análisis cuantitativo en `packages/bulk_import/utils/heuristic_detectors.py`:
 - Métricas individuales de anomalía: ratio de caracteres dispersos, frecuencia de artefactos CID, repetición de n-gramas, caracteres de control no imprimibles y longitudes desproporcionadas.
 - `calcular_score_anomalia`: Fusión ponderada de métricas en un score normalizado \([0.0, 1.0]\).
 - `triar_registros`: Clasificación de registros en tres grupos operativos:
@@ -42,7 +42,7 @@ Evalúa el nodo `validate_input_csvs_node`:
 - **Esquema SEDICI:** Validación estricta de columnas requeridas en el archivo exportado del repositorio local.
 
 ### 4. Contrato único de HITL (`test_hitl_contract.py`)
-Evalúa `core/utils/hitl.py`, el formato común de todas las pausas para revisión humana:
+Evalúa `packages/bulk_import/utils/hitl.py`, el formato común de todas las pausas para revisión humana:
 - **Payload autodescriptivo:** la pregunta (`HitlRequest`) es JSON-serializable y trae el JSON Schema de los campos de cada opción.
 - **Validación de la respuesta:** se rechazan las respuestas fuera de esquema (opción inexistente, campos faltantes, inválidos o fuera de la lista blanca).
 - **Nueva pregunta con feedback:** `ask_human` vuelve a pausar con el motivo del rechazo en lugar de romper el grafo (H8).

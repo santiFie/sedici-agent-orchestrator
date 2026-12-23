@@ -438,4 +438,4 @@ state = {
 
 ---
 
-*Documento generado para el pipeline en `core/graph.py` y `core/nodes/pipeline_nodes.py`.*
+*Documento generado para el pipeline en `packages/bulk_import/graph.py` y `packages/bulk_import/nodes/pipeline_nodes.py`.*

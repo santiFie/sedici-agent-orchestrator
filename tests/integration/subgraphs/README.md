@@ -6,7 +6,7 @@
 
 ## 🎯 Propósito y Finalidad
 
-El directorio `tests/integration/subgraphs/` contiene las pruebas de integración para los tres subgrafos modulares que componen la arquitectura de LangGraph en `core/subgraphs/`:
+El directorio `tests/integration/subgraphs/` contiene las pruebas de integración para los tres subgrafos modulares que componen la arquitectura de LangGraph en `packages/bulk_import/subgraphs/`:
 1. **`IngestSubgraph` (`test_ingest_subgraph.py`):** Normalización de la fuente de entrada y bifurcación entre CSVs planos e ingesta de documentos PDF desde MinIO.
 2. **`CrosswalkDedupSubgraph` (`test_crosswalk_dedup_subgraph.py`, `test_crosswalk_dedup_sanitizer_e2e.py` y `test_crosswalk_dedup_error_review.py`):** Mapeo conceptual al esquema genérico, saneamiento previo a la deduplicación, deduplicación contra el repositorio local, reconciliación de atributos y revisión humana (`ErrorReview[Deduplicate]`) de los errores que no se pueden resolver solos.
 3. **`ExportSubgraph` (`test_export_subgraph.py`):** Mapeo al esquema SEDICI, saneamiento institucional, empaquetado en Simple Archive Format (SAF) e importación en DSpace.

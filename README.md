@@ -20,7 +20,7 @@ El sistema aborda desafíos críticos en la gestión de repositorios académicos
 
 ## 🏗️ Arquitectura del Sistema
 
-El pipeline principal (`ImportPipelineGraph` en `core/graph.py`) está estructurado como una máquina de estados determinista y modular compuesta por **subgrafos secuenciales (`StateGraph`)**:
+El pipeline principal (`ImportPipelineGraph` en `packages/bulk_import/graph.py`) está estructurado como una máquina de estados determinista y modular compuesta por **subgrafos secuenciales (`StateGraph`)**:
 
 ```mermaid
 graph TD
@@ -68,22 +68,22 @@ graph TD
 1. **`SetupWorkspace`**:
    - Inicializa el entorno de ejecución creando un directorio de trabajo específico (`runs/{source_name}_{timestamp}_{cant}`) donde se preservan todos los artefactos intermedios generados.
 
-2. **`IngestSubgraph` (`core/subgraphs/ingest.py`)**:
+2. **`IngestSubgraph` (`packages/bulk_import/subgraphs/ingest.py`)**:
    - **Flujo CSV**: Si la entrada es un archivo tabular provisto por el usuario, omite el procesamiento de archivos y pasa directo a la siguiente fase.
    - **Flujo PDF en MinIO**: Descarga los archivos PDF desde buckets S3/MinIO, ejecuta el servicio de extracción de metadatos y aplica curación automática (`CurateMetadata` / `MetadataCuratorAgent`), detectando anomalías o campos truncados y separando los ítems en:
      - `curated_csv_path`: Registros aprobados listos para importar.
      - `pending_to_review_csv_path`: Registros dudosos enviados a cuarentena para auditoría manual.
 
-3. **`CrosswalkDedupSubgraph` (`core/subgraphs/crosswalk_dedup.py`)**:
+3. **`CrosswalkDedupSubgraph` (`packages/bulk_import/subgraphs/crosswalk_dedup.py`)**:
    - **Generación de Crosswalk**: Si el origen es un CSV externo con columnas desconocidas, el agente `crosswalk_agent` analiza las cabeceras, tipos y separadores para construir un archivo de mapeo semántico hacia las columnas genéricas unificadas.
-   - **`EnrichmentSubgraph` (`core/subgraphs/enrichment.py`)**: Si `enrichment_enabled=True`, evalúa cada ítem según su identificador disponible:
+   - **`EnrichmentSubgraph` (`packages/bulk_import/subgraphs/enrichment.py`)**: Si `enrichment_enabled=True`, evalúa cada ítem según su identificador disponible:
      - Con **DOI** $\rightarrow$ Consulta autoritativa a Crossref (con fallback a DOI Content Negotiation).
      - Sin DOI pero con **ISSN** o **Título** $\rightarrow$ Consulta a OpenAlex.
      - Libros con **ISBN** $\rightarrow$ Consulta a OpenLibrary.
    - **Deduplicación**: Cruza los metadatos genéricos del lote contra la base exportada de SEDICI mediante el microservicio deduplicador. Aplica umbrales seguros (por debajo del 10% de similitud) y de revisión (por encima del 30%).
    - **Reconciliación**: Realiza el cruce (*join*) reteniendo únicamente los ítems no duplicados y preservando la integridad de los metadatos originales.
 
-4. **`ExportSubgraph` (`core/subgraphs/export.py`)**:
+4. **`ExportSubgraph` (`packages/bulk_import/subgraphs/export.py`)**:
    - **Mapeo a Esquema SEDICI**: Traduce las columnas genéricas reconciliadas al esquema final de metadatos calificados de SEDICI.
    - **Correcciones Programáticas**: Aplica filtros de limpieza institucional, normalización de autores, fechas y tipologías documentales.
    - **Generación de SAF**: Estructura las carpetas de ítems con sus respectivos archivos `dublin_core.xml`, `metadata_sedici.xml`, archivos `contents` y bitstreams asociados.
@@ -134,7 +134,7 @@ Modulo-Marta/
 │   ├── metadata_curator_agent.md
 │   ├── metadata_extractor_agent.md
 │   └── ...
-├── core/                      # Código fuente principal del orquestador
+├── packages/bulk_import/                      # Código fuente principal del orquestador
 │   ├── graph.py               # Ensamblador del pipeline principal (ImportPipelineGraph)
 │   ├── state.py               # Definición del TypedDict State centralizado
 │   ├── agent/                 # Agentes especializados (curador, extractor, dspace, minio, etc.)

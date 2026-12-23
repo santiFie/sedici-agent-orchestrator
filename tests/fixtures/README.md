@@ -24,7 +24,7 @@ Su propósito arquitectónico es:
    - Emulación de `CrosswalkClient`: Respuestas prefabricadas de transformaciones exitosas, errores de parseo de sintaxis JSON y caídas con códigos HTTP 500.
    - Emulación de `DeduplicatorClient`: Respuestas inmediatas o demoradas de tareas de deduplicación con matrices de similitud sintéticas.
 3. **Estados Sintéticos de LangGraph (`State`):**
-   - Diccionarios base con valores por defecto validados según la definición tipada en `core/state.py`.
+   - Diccionarios base con valores por defecto validados según la definición tipada en `packages/bulk_import/state.py`.
    - Modificadores fluidos para inyectar errores controlados en campos como `node_errors`, `input_source_type` o `dspace_collection`.
 4. **Emulación de Respuestas de Enriquecimiento:**
    - Payloads JSON congelados de las APIs de Crossref, OpenAlex y OpenLibrary para casos canónicos de prueba (artículos con DOI, libros con ISBN).

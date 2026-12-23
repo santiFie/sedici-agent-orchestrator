@@ -2,7 +2,7 @@
 
 > **Context:** This document captures two alternative approaches to handling complex/irregular
 > author-field separators in source CSVs. The currently implemented approach (Solution 3 — LLM
-> generates and tests a regex via a tool loop) is in `core/graph.py` and `core/scripts/crosswalk/`.
+> generates and tests a regex via a tool loop) is in `packages/bulk_import/graph.py` and `packages/bulk_import/scripts/crosswalk/`.
 > The alternatives below were intentionally deferred but documented for future reference.
 
 ---
@@ -33,7 +33,7 @@ written by a developer and committed to the codebase — never generated at runt
 ### Catalog (example)
 
 ```python
-# core/scripts/crosswalk/author_normalizer.py
+# packages/bulk_import/scripts/crosswalk/author_normalizer.py
 
 NORMALIZATION_STRATEGIES = {
     "standard_literal": {
@@ -81,7 +81,7 @@ def set_author_normalization_strategy(strategy_name: str, column: str) -> str:
     Returns:
         A preview of how the strategy would split the sample values.
     """
-    from core.scripts.crosswalk.author_normalizer import NORMALIZATION_STRATEGIES
+    from packages.bulk_import.scripts.crosswalk.author_normalizer import NORMALIZATION_STRATEGIES
     ...
 ```
 

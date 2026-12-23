@@ -2,7 +2,7 @@
 
 [← Índice](README.md)
 
-Un usuario con el permiso `workflow:bulk_import.run` lanza desde la web una importación a SEDICI. El pipeline de `core/` corre en el **worker-pipeline**, guarda su estado en PostgreSQL (checkpointer de LangGraph) y, cuando necesita una decisión humana, **se pausa sin ocupar el worker** hasta que alguien la resuelve desde la bandeja. Las decisiones de diseño están al final; el análisis de las opciones, en [plan-fase-2.md](plan-fase-2.md).
+Un usuario con el permiso `workflow:bulk_import.run` lanza desde la web una importación a SEDICI. El pipeline de `packages/bulk_import/` corre en el **worker-pipeline**, guarda su estado en PostgreSQL (checkpointer de LangGraph) y, cuando necesita una decisión humana, **se pausa sin ocupar el worker** hasta que alguien la resuelve desde la bandeja. Las decisiones de diseño están al final; el análisis de las opciones, en [plan-fase-2.md](plan-fase-2.md).
 
 ## 1. Recorrido completo
 
@@ -12,7 +12,7 @@ sequenceDiagram
   participant A as api (imagen 1)
   participant PG as PostgreSQL
   participant W as worker-pipeline (imagen 2)
-  participant G as Grafo (core)
+  participant G as Grafo (bulk_import)
   U->>A: POST /imports (formulario + CSV)
   A->>A: valida parámetros y CSV (packages/csv_rules)
   A->>A: guarda los CSV en /data/runs/{id}/inputs
@@ -49,10 +49,10 @@ Un run de importación son **varios jobs**: uno para empezar y uno por cada rean
 | Checkpointer | `packages/platform/checkpoint/` | 1 (migración) y 2 |
 | Ejecución de un tramo | `apps/worker/pipeline_runner.py` | 2 |
 | Traducción del stream a eventos | `apps/worker/pipeline_events.py` | 2 |
-| Tareas `bulk_import_start` / `bulk_import_resume` | `apps/worker/pipeline_tasks.py` (importa `core`) | **solo 2** |
+| Tareas `bulk_import_start` / `bulk_import_resume` | `apps/worker/pipeline_tasks.py` (importa `packages/bulk_import`) | **solo 2** |
 | Detección de runs huérfanos | `apps/worker/tasks.py::detect_orphan_runs` | 1 |
 
-La imagen 1 nunca importa `core` ni `pipeline_tasks.py`: lo verifica `tests/unit/platform/test_image_boundary.py`. La api encola las tareas del pipeline **por nombre** (`BULK_IMPORT_START_TASK`, `BULK_IMPORT_RESUME_TASK` en `packages/platform/queue.py`).
+La imagen 1 nunca importa `packages/bulk_import` ni `pipeline_tasks.py`: lo verifica `tests/unit/platform/test_image_boundary.py`. La api encola las tareas del pipeline **por nombre** (`BULK_IMPORT_START_TASK`, `BULK_IMPORT_RESUME_TASK` en `packages/platform/queue.py`).
 
 ## 3. Lanzar una importación
 
@@ -78,7 +78,7 @@ La imagen 1 nunca importa `core` ni `pipeline_tasks.py`: lo verifica `tests/unit
  "original_names": {"source_csv": "export_doaj.csv", "repository_csv": "sedici_2026.csv"}}
 ```
 
-El worker arma el estado inicial del grafo con `build_graph_input()`: `workspace_dir` apunta a `work/` y las rutas de los artefactos (`dedup_output_csv_path`, `sedici_ready_csv_path`, `saf_output_path`, `import_mapfile_path`, `pending_to_review_csv_path`) a `artifacts/`. `SetupWorkspace` respeta las rutas que vienen en el input, así que `core` no necesita saber nada de la plataforma.
+El worker arma el estado inicial del grafo con `build_graph_input()`: `workspace_dir` apunta a `work/` y las rutas de los artefactos (`dedup_output_csv_path`, `sedici_ready_csv_path`, `saf_output_path`, `import_mapfile_path`, `pending_to_review_csv_path`) a `artifacts/`. `SetupWorkspace` respeta las rutas que vienen en el input, así que `packages/bulk_import` no necesita saber nada de la plataforma.
 
 ## 4. Archivos de un run
 
@@ -131,7 +131,7 @@ El worker recorre `graph.astream(..., stream_mode=["updates", "tasks"], subgraph
 |---|---|---|
 | `progress` | Termina un nodo | `node`, `phase`, `duration_ms`, `step`/`total` (posición en `PIPELINE_STEPS`, o `null` para nodos HITL y de ingesta), `node_error` = `{code, category, message}` del `ErrorContract` si el nodo lo dejó (los eventos anteriores a la spec 015 lo tienen como texto) |
 | `recovery` | Una tarea dejó pasos de recuperación (`State.recovery_events`) | `node`, `phase`, `level` (0 reintento automático, 1 agente, 2 operador, 3 fatal o sin resolver), `outcome`, `code`, `count`, `attempts`, `duration_s`, `message`. Sin los `reported` (ya están en el `progress`), agrupados por nivel, resultado y code, sin repetir ids y con un máximo de 200 por tramo |
-| `log` | Un logger de `core` o `mcps` emite `WARNING` o más | `level`, `logger`, `message` (máx. 200 por tramo) |
+| `log` | Un logger de `packages/bulk_import` o `mcps` emite `WARNING` o más | `level`, `logger`, `message` (máx. 200 por tramo) |
 | `approval` | El grafo se pausó | `approval_id`, `kind`, `title` |
 | `status`, `result`, `error` | Igual que en la fase 1 | — |
 
@@ -157,7 +157,7 @@ Tomadas el 2026-12-01.
 | # | Tema | Decisión |
 |---|---|---|
 | D1 | Ejecución del grafo | En proceso, dentro del worker. Sin LangGraph Server: agrandaría el stack (Redis + su propio Postgres) y tiene condiciones de licencia propias |
-| D2 | Imágenes | Imagen 1 (sin `core`): `api` y `worker` liviano (limpieza, retención, detección de runs huérfanos). Imagen 2: `worker-pipeline` (`apps`, `packages/platform`, `core`, `mcps`). Comparten PostgreSQL y el volumen `/data` |
+| D2 | Imágenes | Imagen 1 (sin `packages/bulk_import`): `api` y `worker` liviano (limpieza, retención, detección de runs huérfanos). Imagen 2: `worker-pipeline` (`apps`, `packages`, `mcps`). Comparten PostgreSQL y el volumen `/data` |
 | D3 | Checkpointer | `AsyncPostgresSaver` en el schema `langgraph`; tablas creadas por la migración `0004` fuera de transacción. `thread_id = str(run.id)`, sin FKs entre schemas |
 | D4 | Pausas HITL | El job termina en cada pausa; reanudar es otro job |
 | D5 | Registro de HITL | Tabla `approval_requests` |

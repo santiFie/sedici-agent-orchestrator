@@ -22,9 +22,9 @@ Verifican la plataforma web (`apps/` + `packages/platform/` + `packages/csv_rule
 | `test_imports_contract.py` | Parámetros de una importación, input del grafo (rutas de `work/` y `artifacts/`) y traducción del estado final a `succeeded`/`cancelled`/`failed` |
 | `test_csv_rules.py` | Reglas compartidas de los CSV de entrada (título/DOI, título e identificador SEDICI, archivos vacíos o no UTF-8) |
 | `test_artifacts.py` | `ArtifactStore`: subida por bloques con límite, nombres seguros, lista de artefactos, SAF comprimido y borrado de `work/` |
-| `test_hitl_forms.py` | Formularios de los HITL **reales** de `core` (falla si un campo no tiene widget), mapeo de cada `kind` a su permiso, conversión y validación de respuestas, markdown sin HTML |
+| `test_hitl_forms.py` | Formularios de los HITL **reales** de `packages/bulk_import` (falla si un campo no tiene widget), mapeo de cada `kind` a su permiso, conversión y validación de respuestas, markdown sin HTML |
 | `test_import_pages.py` | Formulario de importación, navegación de Importar/Bandeja y vista genérica de un HITL (evidencia, un formulario por opción, subida de archivo) |
-| `test_image_boundary.py` | La api y el worker liviano (imagen 1) no importan `core` ni las tareas del pipeline |
+| `test_image_boundary.py` | La api y el worker liviano (imagen 1) no importan `packages/bulk_import` ni las tareas del pipeline |
 | `test_migrations.py` | Estructura de las migraciones `0005` y `0006` (sin base): cadena de revisiones y códigos de permisos y kinds literales, sin depender del catálogo vivo |
 
 ## 🧩 Fixtures (`conftest.py`)

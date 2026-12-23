@@ -6,7 +6,7 @@
 
 ## 🎯 Propósito y Finalidad
 
-El directorio `tests/integration/e2e/` aloja las pruebas de integración de extremo a extremo (End-to-End / E2E) para el pipeline completo de importación masiva coordinado en `core/graph.py`.
+El directorio `tests/integration/e2e/` aloja las pruebas de integración de extremo a extremo (End-to-End / E2E) para el pipeline completo de importación masiva coordinado en `packages/bulk_import/graph.py`.
 
 Estas pruebas representan el máximo nivel de validación antes del pase a producción o despliegue institucional: orquestan los cuatro subgrafos en secuencia continua sobre conjuntos de datos representativos, validando que el flujo opere de forma ininterrumpida desde la ingesta de los archivos de entrada hasta la persistencia física en el repositorio DSpace institucional y la generación del archivo de trazabilidad `mapfile.txt`.
 

@@ -67,7 +67,7 @@ stateDiagram-v2
 | `error` | `{"message": "..."}` | Error terminal (antes del `status: failed`) |
 | `approval` | `{"approval_id", "kind", "title"}` | El grafo se pausó en un HITL (la página del run muestra el enlace a la solicitud) |
 
-Los `progress` de una importación agregan `node`, `phase` y `duration_ms` (y `node_error` si corresponde); `step` es `null` para los nodos que no están en `PIPELINE_STEPS`, que no mueven la barra de progreso. Los `log` copiados de `core` agregan `level` y `logger`.
+Los `progress` de una importación agregan `node`, `phase` y `duration_ms` (y `node_error` si corresponde); `step` es `null` para los nodos que no están en `PIPELINE_STEPS`, que no mueven la barra de progreso. Los `log` copiados de `packages/bulk_import` agregan `level` y `logger`.
 
 ## 2. Escritura: `packages/platform/runs/service.py`
 

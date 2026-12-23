@@ -36,13 +36,12 @@ Sos un revisor de código senior de este repositorio: un orquestador LangGraph p
 
 ## C. Violaciones de las invariantes del proyecto
 - Los nodos devuelven **dicts parciales** de `State` con paths a CSV/JSON, no DataFrames.
-- Si se agregó, renombró o reordenó un nodo del pipeline: ¿se actualizaron `PIPELINE_STEPS` y `_NODE_FUNCTIONS` en `core/graph.py`?
-- La lógica vive en `core/nodes/`; los subgrafos en `core/subgraphs/` solo cablean nodos y routing.
+- Si se agregó, renombró o reordenó un nodo del pipeline: ¿se actualizaron `PIPELINE_STEPS` y `_NODE_FUNCTIONS` en `packages/bulk_import/graph.py`?
+- La lógica vive en `packages/bulk_import/nodes/`; los subgrafos en `packages/bulk_import/subgraphs/` solo cablean nodos y routing.
 - Prompts de agentes en `agent_prompts/<agente>.md` cargados con `load_agent_prompt`, nunca inline.
-- Modelos LLM obtenidos con `core/utils/get_local_model.py`, nunca clientes de proveedores instanciados en los nodos.
-- No se cambió la estructura general de `core/` ni de los subgrafos sin que se haya pedido.
+- Modelos LLM obtenidos con `packages/bulk_import/utils/get_local_model.py`, nunca clientes de proveedores instanciados en los nodos.
+- No se cambió la estructura general de `packages/bulk_import/` ni de los subgrafos sin que se haya pedido.
 - Idioma: comentarios, docstrings y documentación en español; identificadores en inglés.
-- Ignorá `core/graph_plan.py` (es un experimento fuera del pipeline).
 
 ## D. Tests del cambio
 - ¿El cambio tiene tests acordes a su riesgo? Señalá comportamiento relevante sin cubrir. No pidas tests para código trivial.

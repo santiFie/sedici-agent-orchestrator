@@ -7,8 +7,8 @@
 
 Capa: **B** backend, **F** frontend (vistas Jinja/HTMX), **B+F** ambas.
 
-**Ramas:** la fase 2 se cierra en `feature/platform-base`. Desde la fase 3, una rama por fase
-desde `develop`, con commits atómicos (cada uno deja los tests en verde y se revisa por separado).
+**Ramas:** la fase 2 se cerró en `feature/platform-base` (PR #61). Desde la fase 3, una rama
+por fase desde `develop` (la F3 va en `feature/f3-service-packages`), con commits atómicos (cada uno deja los tests en verde y se revisa por separado).
 
 ## Implementadas (as-built)
 
@@ -61,7 +61,7 @@ MCP de DSpace y la app pasan a ser adaptadores. Incluye lo que antes era la fase
 
 | # | Spec | Capa | Depende de | Alcance |
 |---|---|---|---|---|
-| 016 | Renombre de `core` a `packages/bulk_import` | B | 015 | Commit mecánico: imports, `patch("core.…")`, `langgraph.json`, imágenes Docker y docs. Sin cambios de comportamiento |
+| 016 | [Renombre de `core` a `packages/bulk_import`](016-bulk-import-package-rename/spec.md) ✅ | B | 015 | Commit mecánico: imports, `patch("core.…")`, `langgraph.json`, imágenes Docker y docs. Sin cambios de comportamiento. Se eliminó `graph_plan.py` |
 | 017 | Base de los paquetes de servicios | B | 016 | Esqueleto de `packages/clients` y `packages/transforms`; jerarquía de excepciones que conserva la marca de transitoria para la `RetryPolicy`; clasificadores por tipo de excepción; test que exige un código del catálogo para cada excepción pública |
 | 018 | Clientes de crosswalk y deduplicación | B | 017 | Cliente JWT base, `JobRecordStore`, `CrosswalkRunner` y `DeduplicatorClient` en `packages/clients`. La interpretación de los códigos HTTP del servicio sale de los clasificadores del grafo |
 | 019 | Enriquecimiento | B | 017 | Proveedores y orquestación (`enrich_csv`, `enrich_record`) fuera del nodo, incluidos el health check y las estadísticas. **A decidir:** seguir con los enriquecedores propios o usar AIRA, que cubre las mismas fuentes |

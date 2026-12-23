@@ -34,7 +34,7 @@ La suite unitaria abarca los siguientes dominios arquitectónicos:
   - **[agent/](agent/README.md):** Helpers y parsing del agente curador de metadatos y su arnés con tools simuladas (`test_metadata_curator_harness.py`).
   - **[enrichers/](enrichers/README.md):** Clientes de consulta a APIs bibliográficas con payloads emulados (Crossref, OpenAlex, OpenLibrary).
   - **[errors/](errors/README.md):** Contrato de error unificado (H4): catálogo de codes, escalamiento, `error_handler`, migración de los nodos y `ErrorReview`.
-  - `test_async_blocking_calls.py` (raíz): ningún `async def` de `core/` hace I/O bloqueante (MinIO, `httpx`, `requests`, `time.sleep`) fuera de un `await`, porque congelaría el event loop del worker.
+  - `test_async_blocking_calls.py` (raíz): ningún `async def` de `packages/bulk_import/` hace I/O bloqueante (MinIO, `httpx`, `requests`, `time.sleep`) fuera de un `await`, porque congelaría el event loop del worker.
   - **[platform/](platform/README.md):** Plataforma web (API FastAPI, vistas Jinja, auth, permisos, CSRF y SSE) sin base de datos ni red.
 
 ---
@@ -45,8 +45,8 @@ La suite unitaria abarca los siguientes dominios arquitectónicos:
 # Ejecutar todas las pruebas unitarias
 pytest tests/unit/ -v
 
-# Ejecutar con reporte de cobertura sobre el paquete core/
-pytest tests/unit/ --cov=core --cov-report=term-missing
+# Ejecutar con reporte de cobertura sobre el paquete packages/bulk_import/
+pytest tests/unit/ --cov=packages.bulk_import --cov-report=term-missing
 
 # Ejecutar una subcarpeta específica (ej. nodos)
 pytest tests/unit/nodes/ -v

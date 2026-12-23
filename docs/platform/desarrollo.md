@@ -63,7 +63,7 @@ El worker-pipeline necesita los servicios que levanta `make up` (DSpace, dedupli
 | `migrate` | `sedici-platform-app:dev` | — | `alembic upgrade head` (y termina) |
 | `api` | `sedici-platform-app:dev` (imagen 1) | 8010 | `uvicorn apps.api.main:app --reload` |
 | `worker` | `sedici-platform-app:dev` (imagen 1) | — | `watchfiles "procrastinate ... worker --queues=runs,maintenance" apps packages` |
-| `worker-pipeline` | `sedici-platform-pipeline:dev` (imagen 2) | — | `watchfiles "procrastinate --app=apps.worker.pipeline_main.app worker --queues=bulk_import --concurrency=1" apps packages core` |
+| `worker-pipeline` | `sedici-platform-pipeline:dev` (imagen 2) | — | `watchfiles "procrastinate --app=apps.worker.pipeline_main.app worker --queues=bulk_import --concurrency=1" apps packages` |
 
 - **Dos imágenes, un Dockerfile** (`deploy/docker/app.Dockerfile`): el target `platform` para `api`, `worker` y `migrate`, y el target `pipeline` para `worker-pipeline`.
 - **Volumen `/data`** (`sedici-platform_platform-data`): archivos de los runs (`/data/runs/{id}/inputs|work|artifacts`), memoria episódica (`/data/shared/episodic_memory`) y caché de HuggingFace (`/data/cache/huggingface`). Lo montan la api y los dos workers.

@@ -62,7 +62,7 @@ flowchart TD
 
 ## Capa 1: Triaje heurístico
 
-**Módulo:** [`core/utils/heuristic_detectors.py`](../core/utils/heuristic_detectors.py)  
+**Módulo:** [`packages/bulk_import/utils/heuristic_detectors.py`](../packages/bulk_import/utils/heuristic_detectors.py)  
 **Costo:** 0 tokens LLM  
 **Función principal:** `triar_registros(registros, umbral)`
 
@@ -118,7 +118,7 @@ Las filas sospechosas reciben metadatos internos de curación:
 
 ## Capa 2a: Correctores programáticos
 
-**Módulo:** [`core/utils/text_fixers.py`](../core/utils/text_fixers.py)  
+**Módulo:** [`packages/bulk_import/utils/text_fixers.py`](../packages/bulk_import/utils/text_fixers.py)  
 **Costo:** 0 tokens LLM  
 **Función principal:** `aplicar_correctores_programaticos(fila, anomalias_por_campo)`
 
@@ -187,7 +187,7 @@ Elimina autores repetidos en la cadena de autores separada por `|`, preservando 
 
 ### Re-verificación de anomalías residuales
 
-Después de aplicar los correctores, [`_calcular_anomalias_restantes()`](../core/nodes/curation_nodes.py) re-ejecuta los detectores heurísticos sobre los campos corregidos para determinar cuáles anomalías persisten. Solo las filas con anomalías restantes pasan al agente LLM.
+Después de aplicar los correctores, [`_calcular_anomalias_restantes()`](../packages/bulk_import/nodes/curation_nodes.py) re-ejecuta los detectores heurísticos sobre los campos corregidos para determinar cuáles anomalías persisten. Solo las filas con anomalías restantes pasan al agente LLM.
 
 ```python
 # Decisión de routing después de correctores:
@@ -206,7 +206,7 @@ else:
 
 ## Capa 2b: Agente curador LLM
 
-**Módulo:** [`core/agent/metadata_curator_agent.py`](../core/agent/metadata_curator_agent.py)  
+**Módulo:** [`packages/bulk_import/agent/metadata_curator_agent.py`](../packages/bulk_import/agent/metadata_curator_agent.py)  
 **Costo:** tokens selectivos (solo filas con anomalías irresolubles)  
 **Modelo:** fallback automático Groq → Nvidia NIM → OpenRouter
 
@@ -436,9 +436,9 @@ EnelmarcodelfiltradoBayesiano,sepresentaunmodeloen elcualelprocesodemediciónyel
 
 | Archivo | Rol |
 |---------|-----|
-| [`core/nodes/curation_nodes.py`](../core/nodes/curation_nodes.py) | Nodo orquestador; coordina las 3 capas |
-| [`core/utils/heuristic_detectors.py`](../core/utils/heuristic_detectors.py) | Capa 1: detección heurística |
-| [`core/utils/text_fixers.py`](../core/utils/text_fixers.py) | Capa 2a: correctores programáticos |
-| [`core/agent/metadata_curator_agent.py`](../core/agent/metadata_curator_agent.py) | Capa 2b: agente LLM con tools |
+| [`packages/bulk_import/nodes/curation_nodes.py`](../packages/bulk_import/nodes/curation_nodes.py) | Nodo orquestador; coordina las 3 capas |
+| [`packages/bulk_import/utils/heuristic_detectors.py`](../packages/bulk_import/utils/heuristic_detectors.py) | Capa 1: detección heurística |
+| [`packages/bulk_import/utils/text_fixers.py`](../packages/bulk_import/utils/text_fixers.py) | Capa 2a: correctores programáticos |
+| [`packages/bulk_import/agent/metadata_curator_agent.py`](../packages/bulk_import/agent/metadata_curator_agent.py) | Capa 2b: agente LLM con tools |
 | [`agent_prompts/metadata_curator_agent.md`](../agent_prompts/metadata_curator_agent.md) | Prompt del sistema del agente |
 | [`tests/integration/test_metadata_curator_agent.py`](../tests/integration/test_metadata_curator_agent.py) | Tests de integración del agente |

@@ -6,15 +6,15 @@ Los workers son los procesos que ejecutan el **trabajo largo**. No tienen puerto
 
 | Proceso | Imagen | Colas | Tareas |
 |---|---|---|---|
-| `worker` | 1 (sin `core`) | `runs`, `maintenance` | `diagnostic_run`, `detect_orphan_runs` (periódica) |
-| `worker-pipeline` | 2 (con `core`) | `bulk_import` | `bulk_import_start`, `bulk_import_resume` |
+| `worker` | 1 (sin `packages/bulk_import`) | `runs`, `maintenance` | `diagnostic_run`, `detect_orphan_runs` (periódica) |
+| `worker-pipeline` | 2 (con `packages/bulk_import`) | `bulk_import` | `bulk_import_start`, `bulk_import_resume` |
 
 ```
 procrastinate --app=apps.worker.main.app worker --queues=runs,maintenance --concurrency=2
 procrastinate --app=apps.worker.pipeline_main.app worker --queues=bulk_import --concurrency=1
 ```
 
-Los dos usan la misma instancia `queue_app`. Cada uno escucha **solo sus colas**: si el worker liviano escuchara `bulk_import`, tomaría jobs que necesitan `core` y fallaría.
+Los dos usan la misma instancia `queue_app`. Cada uno escucha **solo sus colas**: si el worker liviano escuchara `bulk_import`, tomaría jobs que necesitan `packages/bulk_import` y fallaría.
 
 ## 1. ¿Por qué un proceso aparte?
 
@@ -150,9 +150,9 @@ async def diagnostic_run(run_id: str, user_id: str, steps: int = 5, fail: bool =
 - **Contrato de la sección 3:** el job recibe ids (`run_id`, `user_id` y, al reanudar, `resume = {interrupt_id: respuesta}`); recarga el usuario; cada evento va en su transacción; una excepción deja el run `failed` y se relanza.
 - **Un job por tramo, no por run:** al pausarse en un HITL el job termina (D4). Si el run no está en `queued` cuando el job empieza (por ejemplo, se canceló), el job se descarta.
 - **El grafo se compila en cada job** con un pool chico al schema `langgraph` (`packages/platform/checkpoint.open_checkpointer`). Compilar es barato: no hay llamadas de red.
-- **Importar `core.graph` en un hilo aparte:** `core/graph.py` compila un grafo al importarse (`graph = load_graph()`, para `langgraph.json`) con `run_until_complete`. Procrastinate carga la app dentro de su event loop, que ya está corriendo, y ahí esa llamada falla. En un hilo sin loop funciona (`_import_core_graph()`).
-- **Nodos síncronos vs. `async def`:** LangGraph corre los nodos `def` en un thread pool, así que el event loop sigue libre y el worker sigue mandando heartbeats durante un nodo largo. Un nodo `async def` corre **dentro** del loop: si hace I/O síncrono (MinIO, `httpx.post`, `requests`, `time.sleep`) sin `await`, congela el proceso entero y deja de mandar heartbeats. Ese era el bug de `pdf_ingest_node`, corregido haciéndolo `def`. El test `tests/unit/test_async_blocking_calls.py` falla si un `async def` de `core` vuelve a hacerlo. La revisión general está en el issue [santiFie/Bulk-Importation-Workflow#55](https://github.com/santiFie/Bulk-Importation-Workflow/issues/55).
-- **Logs:** un handler copia los `WARNING`+ de los loggers `core` y `mcps` a `run_events` (máximo 200 por tramo).
+- **Importar `packages.bulk_import.graph` en un hilo aparte:** `packages/bulk_import/graph.py` compila un grafo al importarse (`graph = load_graph()`, para `langgraph.json`) con `run_until_complete`. Procrastinate carga la app dentro de su event loop, que ya está corriendo, y ahí esa llamada falla. En un hilo sin loop funciona (`_import_core_graph()`).
+- **Nodos síncronos vs. `async def`:** LangGraph corre los nodos `def` en un thread pool, así que el event loop sigue libre y el worker sigue mandando heartbeats durante un nodo largo. Un nodo `async def` corre **dentro** del loop: si hace I/O síncrono (MinIO, `httpx.post`, `requests`, `time.sleep`) sin `await`, congela el proceso entero y deja de mandar heartbeats. Ese era el bug de `pdf_ingest_node`, corregido haciéndolo `def`. El test `tests/unit/test_async_blocking_calls.py` falla si un `async def` de `packages/bulk_import` vuelve a hacerlo. La revisión general está en el issue [santiFie/Bulk-Importation-Workflow#55](https://github.com/santiFie/Bulk-Importation-Workflow/issues/55).
+- **Logs:** un handler copia los `WARNING`+ de los loggers `packages/bulk_import` y `mcps` a `run_events` (máximo 200 por tramo).
 
 ### Runs huérfanos
 

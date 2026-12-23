@@ -2,7 +2,7 @@
 
 [← Índice](README.md)
 
-Cuando el pipeline necesita una decisión humana, un nodo llama a `ask_human(HitlRequest)` (`core/utils/hitl.py`) y el grafo se pausa. La plataforma registra la pregunta en `approval_requests`, la muestra en la **Bandeja** a quien puede resolverla y, cuando alguien responde, reanuda el grafo en el worker-pipeline. Cómo detecta el worker la pausa está explicado paso a paso en [importaciones.md §9](importaciones.md#9-cómo-detecta-el-worker-que-el-grafo-se-pausó-en-un-hitl).
+Cuando el pipeline necesita una decisión humana, un nodo llama a `ask_human(HitlRequest)` (`packages/bulk_import/utils/hitl.py`) y el grafo se pausa. La plataforma registra la pregunta en `approval_requests`, la muestra en la **Bandeja** a quien puede resolverla y, cuando alguien responde, reanuda el grafo en el worker-pipeline. Cómo detecta el worker la pausa está explicado paso a paso en [importaciones.md §9](importaciones.md#9-cómo-detecta-el-worker-que-el-grafo-se-pausó-en-un-hitl).
 
 ## 1. Los HITL del pipeline
 
@@ -12,11 +12,11 @@ Cuando el pipeline necesita una decisión humana, un nodo llama a `ask_human(Hit
 | `error_review` | `ErrorReview[<nodo>]` | Un nodo dejó un error que un humano puede resolver: ¿reintentar, corregir (p. ej. cambiar la colección o subir un CSV) o cancelar el lote? | `hitl:error_review` |
 | `approve_import` | `ApproveImport` | El dry-run terminó bien: ¿importar definitivamente? | `hitl:approve_import` |
 
-`error_review` es la revisión genérica del contrato de errores (`core/errors/review.py`). La tienen los nodos con `review=True` en `core/errors/profiles.py`: PDFIngest, GenerateSourceCrosswalkConfig, FinalizeSourceCrosswalkConfig, MapSourceToGeneric, MapSediciToGeneric, Deduplicate, MapToSediciFormat, ValidateDspaceTarget y DryRunImport. El título, las opciones y la evidencia salen del catálogo de errores (`core/errors/catalog.py`), según el `code` del error.
+`error_review` es la revisión genérica del contrato de errores (`packages/bulk_import/errors/review.py`). La tienen los nodos con `review=True` en `packages/bulk_import/errors/profiles.py`: PDFIngest, GenerateSourceCrosswalkConfig, FinalizeSourceCrosswalkConfig, MapSourceToGeneric, MapSediciToGeneric, Deduplicate, MapToSediciFormat, ValidateDspaceTarget y DryRunImport. El título, las opciones y la evidencia salen del catálogo de errores (`packages/bulk_import/errors/catalog.py`), según el `code` del error.
 
 Hasta la spec 015 existían `dedup_error_review` y `dspace_target_review`, con los permisos `hitl:dedup_review` y `hitl:dspace_target`. La migración `0006` los retiró: dio `hitl:error_review` a los roles que tenían alguno de ellos, pasó a ese permiso las `error_review` pendientes que se habían guardado con el permiso de respaldo `admin:roles.manage`, y cerró como `failed` (no retomables) los runs que habían quedado en pausa en esos HITL, porque el nodo donde se pausaron ya no existe.
 
-El mapeo `kind` → permiso vive en la plataforma (`packages/platform/approvals/models.py::KIND_PERMISSIONS`), no en `core`: el pipeline no sabe de usuarios. Un `kind` nuevo sin mapear queda reservado a quien tiene `admin:roles.manage` y se registra un warning. El test `tests/unit/platform/test_hitl_forms.py` recorre `core` buscando `HitlRequest(kind=...)` y falla si alguno no está mapeado.
+El mapeo `kind` → permiso vive en la plataforma (`packages/platform/approvals/models.py::KIND_PERMISSIONS`), no en `packages/bulk_import`: el pipeline no sabe de usuarios. Un `kind` nuevo sin mapear queda reservado a quien tiene `admin:roles.manage` y se registra un warning. El test `tests/unit/platform/test_hitl_forms.py` recorre `packages/bulk_import` buscando `HitlRequest(kind=...)` y falla si alguno no está mapeado.
 
 ## 2. Quién ve y quién resuelve
 
@@ -67,13 +67,13 @@ Una sola vista para todos los HITL (`apps/web/templates/approvals/detail.html`):
 
 ## 6. Campos de archivo (`format: file-path`)
 
-`error_review` de `Deduplicate` (code `DEDUP_DATA_REJECTED`) → opción `provide_manual_csv` pide `csv_path`, una ruta del servidor. En `core` el campo está marcado con `json_schema_extra={"format": "file-path"}`. La web lo muestra como subida de archivo; la api guarda el archivo en `inputs/hitl_<id>_csv_path.csv` del run y responde al grafo con esa ruta, que el worker-pipeline ve en el mismo volumen `/data`. El contrato del HITL no cambia: el nodo sigue recibiendo un string.
+`error_review` de `Deduplicate` (code `DEDUP_DATA_REJECTED`) → opción `provide_manual_csv` pide `csv_path`, una ruta del servidor. En `packages/bulk_import` el campo está marcado con `json_schema_extra={"format": "file-path"}`. La web lo muestra como subida de archivo; la api guarda el archivo en `inputs/hitl_<id>_csv_path.csv` del run y responde al grafo con esa ruta, que el worker-pipeline ve en el mismo volumen `/data`. El contrato del HITL no cambia: el nodo sigue recibiendo un string.
 
 Por la API JSON (`POST /api/approvals/{id}/resolve`) no se aceptan rutas del servidor en campos `format: file-path` (devuelve `422`); las opciones con archivo se resuelven desde la web.
 
 ## 7. Agregar un HITL nuevo al pipeline
 
-1. En el nodo, armar el `HitlRequest` con un `kind` nuevo y llamar a `ask_human()` (ver `core/utils/hitl.py`; el `interrupt()` va en su propio nodo).
+1. En el nodo, armar el `HitlRequest` con un `kind` nuevo y llamar a `ask_human()` (ver `packages/bulk_import/utils/hitl.py`; el `interrupt()` va en su propio nodo).
 2. Agregar el permiso en `packages/platform/rbac/permissions.py`, mapearlo en `KIND_PERMISSIONS` y crear una migración que llame a `seed_permissions()`.
 3. Si un campo usa un tipo de JSON Schema que la tabla de §4 no soporta, extender `form_fields()` y la macro.
 4. Correr `pytest tests/unit/platform/test_hitl_forms.py`.

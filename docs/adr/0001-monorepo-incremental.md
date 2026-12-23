@@ -2,6 +2,9 @@
 
 - **Estado:** Aceptado
 - **Fecha:** 2026-11-30
+- **Actualización (2026-12-22):** el renombre de `core` a `packages/bulk_import` se adelantó a la
+  fase 3 (spec 016), para mover cada archivo una sola vez antes de las extracciones. Las rutas
+  `core/` de este ADR describen el estado en que se escribió.
 
 ## Contexto
 

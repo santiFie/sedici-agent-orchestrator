@@ -6,10 +6,10 @@
 
 ## 🎯 Propósito y Finalidad
 
-El directorio `tests/unit/clients/` concentra las pruebas unitarias para los adaptadores de comunicación HTTP y clientes de microservicios de backend (`core/clients/`):
-- `BaseClient` (`core/clients/base_client.py`): Cliente base con mecanismos de autenticación y reintento.
-- `CrosswalkClient` (`core/clients/crosswalk_client.py`): Cliente del servicio web de crosswalk y mapeo de metadatos.
-- `DeduplicatorClient` (`core/clients/deduplicator_client.py`): Cliente del servicio web de detección de duplicados con polling de tareas asíncronas.
+El directorio `tests/unit/clients/` concentra las pruebas unitarias para los adaptadores de comunicación HTTP y clientes de microservicios de backend (`packages/bulk_import/clients/`):
+- `BaseClient` (`packages/bulk_import/clients/base_client.py`): Cliente base con mecanismos de autenticación y reintento.
+- `CrosswalkClient` (`packages/bulk_import/clients/crosswalk_client.py`): Cliente del servicio web de crosswalk y mapeo de metadatos.
+- `DeduplicatorClient` (`packages/bulk_import/clients/deduplicator_client.py`): Cliente del servicio web de detección de duplicados con polling de tareas asíncronas.
 
 Estas pruebas aseguran que los clientes mantengan **resiliencia de red**, gestionen adecuadamente el ciclo de vida de autenticación JWT y cumplan los contratos de interfaz con los microservicios, sin interactuar con servidores reales.
 

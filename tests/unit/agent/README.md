@@ -6,7 +6,7 @@
 
 ## 🎯 Propósito y Finalidad
 
-El directorio `tests/unit/agent/` contiene las pruebas unitarias del `MetadataCuratorAgent` (`core/agent/metadata_curator_agent.py`), el agente que propone correcciones de metadatos durante la curación.
+El directorio `tests/unit/agent/` contiene las pruebas unitarias del `MetadataCuratorAgent` (`packages/bulk_import/agent/metadata_curator_agent.py`), el agente que propone correcciones de metadatos durante la curación.
 
 > [!NOTE]
 > Hasta diciembre de 2026 este directorio también contenía los tests del agente de recuperación de la deduplicación (`DedupRecoveryNode`) y de su memoria episódica. El agente se eliminó: los `400` del Deduplicador se previenen de forma determinista en el `PreDedupSanitizer` (ver [`tests/unit/nodes/`](../nodes/README.md)) y los que no se pueden prever van directo a `ErrorReview[Deduplicate]`. El análisis está en `docs/manejo_errores/analisis_errores_deduplicador_csv_reales.md`.

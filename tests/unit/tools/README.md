@@ -6,7 +6,7 @@
 
 ## 🎯 Propósito y Finalidad
 
-El directorio `tests/unit/tools/` contiene las pruebas unitarias para las herramientas y motores locales de transformación de datos (`core/scripts/crosswalk/`), incluyendo:
+El directorio `tests/unit/tools/` contiene las pruebas unitarias para las herramientas y motores locales de transformación de datos (`packages/bulk_import/scripts/crosswalk/`), incluyendo:
 - `Crosswalk`: Motor determinista de aplicación de reglas de mapeo semántico basadas en especificaciones JSON.
 - `CsvHandler`: Gestor de bajo nivel para la manipulación, lectura y serialización de archivos CSV con soporte de dialectos heterogéneos.
 - `CrosswalkContext`: Objeto de contexto que transporta el estado y las reglas de transformación en memoria.

@@ -6,7 +6,7 @@
 
 ## 🎯 Propósito y Finalidad
 
-El directorio `tests/unit/nodes/` contiene las pruebas de aislamiento unitario para cada uno de los nodos individuales que componen el grafo principal y los subgrafos de LangGraph (`core/nodes/`).
+El directorio `tests/unit/nodes/` contiene las pruebas de aislamiento unitario para cada uno de los nodos individuales que componen el grafo principal y los subgrafos de LangGraph (`packages/bulk_import/nodes/`).
 
 En la arquitectura de LangGraph, un nodo es una función o ejecutable que recibe el estado del pipeline (`State`) y devuelve un diccionario con las mutaciones que deben aplicarse a dicho estado. Estas pruebas garantizan que cada nodo:
 1. Realice sus operaciones de procesamiento de manera aislada.

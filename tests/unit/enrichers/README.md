@@ -6,7 +6,7 @@
 
 ## 🎯 Propósito y Finalidad
 
-El directorio `tests/unit/enrichers/` comprende las pruebas unitarias para los adaptadores de integración con APIs bibliográficas internacionales y el nodo genérico de enriquecimiento (`core/clients/enrichers/` y `core/nodes/enrichment_nodes.py`):
+El directorio `tests/unit/enrichers/` comprende las pruebas unitarias para los adaptadores de integración con APIs bibliográficas internacionales y el nodo genérico de enriquecimiento (`packages/bulk_import/clients/enrichers/` y `packages/bulk_import/nodes/enrichment_nodes.py`):
 - `CrossrefEnricher`: Resolución de metadatos de publicaciones científicas a partir de DOIs.
 - `OpenAlexEnricher`: Búsqueda de literatura científica abierta mediante ISSN o coincidencia de títulos normalizados.
 - `OpenLibraryEnricher`: Resolución de metadatos bibliográficos de libros a partir de códigos ISBN.

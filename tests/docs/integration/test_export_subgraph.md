@@ -2,7 +2,7 @@
 
 ## 1. Propósito y Alcance
 
-Este documento describe la suite de pruebas de integración para el **subgrafo de exportación e importación** ([core/subgraphs/export.py](file:///home/santi/Documentos/LangGraph/Modulo-Marta/core/subgraphs/export.py)), implementada en [tests/integration/subgraphs/test_export_subgraph.py](file:///home/santi/Documentos/LangGraph/Modulo-Marta/tests/integration/subgraphs/test_export_subgraph.py).
+Este documento describe la suite de pruebas de integración para el **subgrafo de exportación e importación** ([packages/bulk_import/subgraphs/export.py](file:///home/santi/Documentos/LangGraph/Modulo-Marta/core/subgraphs/export.py)), implementada en [tests/integration/subgraphs/test_export_subgraph.py](file:///home/santi/Documentos/LangGraph/Modulo-Marta/tests/integration/subgraphs/test_export_subgraph.py).
 
 El subgrafo encapsula la fase final del pipeline de importación masiva hacia **SEDICI / DSpace 7+**. Recibe como entrada el CSV reconciliado (salida de `CrosswalkDedupSubgraph`, potencialmente enriquecido por `EnrichmentSubgraph`) y ejecuta una secuencia lineal de 5 nodos:
 
@@ -43,7 +43,7 @@ El diseño de las pruebas responde a la necesidad de validar la coherencia integ
   - Autoría (`sedici.creator.person[es]` o institucional).
   - Fecha de emisión (`dc.date.issued`).
   - Tipología documental (`dc.type`).
-- **Cero Alucinaciones de Esquema:** Todo atributo mapeado debe pertenecer estrictamente al catálogo oficial (`core/schemas/sedici_metadata_schema.json`), asegurando que el guardrail de Nivel 3 haya purgado cualquier término no reconocido por el `MetadataRegistry` de DSpace.
+- **Cero Alucinaciones de Esquema:** Todo atributo mapeado debe pertenecer estrictamente al catálogo oficial (`packages/bulk_import/schemas/sedici_metadata_schema.json`), asegurando que el guardrail de Nivel 3 haya purgado cualquier término no reconocido por el `MetadataRegistry` de DSpace.
 
 ### C. Normalización de Formato y Post-Procesamiento
 - **Separadores Multivaluados:** Normalización forzada a `||`, eliminando delimitadores legacy (como `|||` de Scopus) o ambiguos.
@@ -110,13 +110,13 @@ Caused by: java.sql.SQLException: bad_dublin_core schema=Unnamed:#lang#0..null. 
 
 ### Diagnóstico de Causa Raíz
 1. **Origen:** El backend del servicio de Crosswalk (`Backend-Modulo-Nacho`) serializa el DataFrame resultante de pandas conservando el índice numérico, introduciendo una columna sin encabezado: `Unnamed: 0`.
-2. **Propagación:** Ni `MetadataCorrections` ni `GenerateSafToImport` ([core/nodes/saf_node.py](file:///home/santi/Documentos/LangGraph/Modulo-Marta/core/nodes/saf_node.py)) filtraban columnas espurias de índice.
+2. **Propagación:** Ni `MetadataCorrections` ni `GenerateSafToImport` ([packages/bulk_import/nodes/saf_node.py](file:///home/santi/Documentos/LangGraph/Modulo-Marta/core/nodes/saf_node.py)) filtraban columnas espurias de índice.
 3. **Conversión SAF:** El script `dspace-csv-archive` procesa todas las columnas del CSV, interpretando `Unnamed: 0` como un campo de metadatos con prefijo `Unnamed`, generando un XML con `<dcvalue schema="Unnamed" element=" 0">`.
 4. **Comportamiento en DSpace:**
    - En modo dry-run (`-v` / validación), DSpace no abre la transacción de persistencia en PostgreSQL, por lo que el error pasa inadvertido.
    - En **modo real persistente**, DSpace valida contra el `MetadataRegistry` de la base de datos. Al no existir el esquema `Unnamed`, la base de datos lanza `SQLException`, aborta la transacción y no genera el mapfile.
 
-### Solución Verificada para [core/nodes/saf_node.py](file:///home/santi/Documentos/LangGraph/Modulo-Marta/core/nodes/saf_node.py)
+### Solución Verificada para [packages/bulk_import/nodes/saf_node.py](file:///home/santi/Documentos/LangGraph/Modulo-Marta/core/nodes/saf_node.py)
 En la función `_prepare_dataframe`:
 ```python
 def _prepare_dataframe(csv_path: str) -> pd.DataFrame:

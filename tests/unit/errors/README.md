@@ -1,6 +1,6 @@
 # Tests del contrato de error (H4)
 
-Tests unitarios del manejo de errores unificado con `ErrorContract` (`core/errors/`). No requieren Docker ni LLM. El diseño y las decisiones están en `docs/manejo_errores/plan_implementacion_h4.md`.
+Tests unitarios del manejo de errores unificado con `ErrorContract` (`packages/bulk_import/errors/`). No requieren Docker ni LLM. El diseño y las decisiones están en `docs/manejo_errores/plan_implementacion_h4.md`.
 
 - **Contrato y catálogo (`test_error_contract.py`):** el catálogo central de codes y las intenciones de sus opciones, que todo code emitido por el código esté en el catálogo (y viceversa), las etiquetas de LangSmith (D17), `build_error` con el `context` tipado y saneado, `add_context` y `escalate` (escalamiento monótono), `report`, `clear_error` y el reducer de `node_errors`, que un `ErrorContract` sobrevive al checkpointer, y los atributos estructurados de las excepciones de los clientes.
 - **Escalamiento (`test_escalation.py`):** `is_transient`, los clasificadores por dominio, el registro de perfiles de nodo (cobertura de todos los nodos de los subgrafos), `resolve_intent`, el router de escalamiento y el `error_handler` de LangGraph en grafos compilados: transitorio resuelto y agotado, CSV rechazado y job fallido hacia la revisión, credenciales rechazadas como fatal, error sin revisión e inesperado. El mecanismo genérico de agente (N1) se prueba con un perfil de prueba.

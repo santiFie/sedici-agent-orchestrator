@@ -9,11 +9,11 @@ La plataforma es un **monolito modular**: un solo código base del que salen var
 | Proceso | Qué hace | Qué NO hace | Entrada |
 |---|---|---|---|
 | **api** | Atiende HTTP: páginas Jinja, API JSON, streams SSE. Valida sesión y permisos. Encola jobs. | No ejecuta trabajo largo. Un request nunca espera a que termine un run. | `apps/api/main.py` |
-| **worker** (imagen 1) | Tareas de plataforma: el diagnóstico y la detección de runs huérfanos (periódica). | No importa `core`. No atiende HTTP. | `apps/worker/main.py` |
-| **worker-pipeline** (imagen 2) | Ejecuta el pipeline de importación (`core`) por tramos, hasta cada pausa HITL o el final. Escribe estado, eventos, solicitudes HITL y checkpoints. | No atiende HTTP. | `apps/worker/pipeline_main.py` |
+| **worker** (imagen 1) | Tareas de plataforma: el diagnóstico y la detección de runs huérfanos (periódica). | No importa `packages/bulk_import`. No atiende HTTP. | `apps/worker/main.py` |
+| **worker-pipeline** (imagen 2) | Ejecuta el pipeline de importación (`packages/bulk_import`) por tramos, hasta cada pausa HITL o el final. Escribe estado, eventos, solicitudes HITL y checkpoints. | No atiende HTTP. | `apps/worker/pipeline_main.py` |
 | **postgres** | Datos de la app (schema `app`), cola de jobs (`procrastinate`) y checkpoints de LangGraph (`langgraph`). También es el canal de señalización (`LISTEN/NOTIFY`). | — | `docker-compose.platform.yml` |
 
-La imagen 1 (`api`, `worker`, `migrate`) tiene solo `apps/` y `packages/`; la imagen 2 suma `core/`, `mcps/`, `agent_prompts/` y las dependencias del pipeline (ver [ADR 0005](../adr/0005-pipeline-en-worker.md)).
+La imagen 1 (`api`, `worker`, `migrate`) tiene solo `apps/` y `packages/`; la imagen 2 suma `packages/bulk_import/`, `mcps/`, `agent_prompts/` y las dependencias del pipeline (ver [ADR 0005](../adr/0005-pipeline-en-worker.md)).
 
 ```mermaid
 graph LR
@@ -28,7 +28,7 @@ graph LR
     W[diagnostic_run<br/>detect_orphan_runs]
   end
   subgraph "Proceso worker-pipeline (imagen 2)"
-    WP[bulk_import_start<br/>bulk_import_resume<br/>grafo de core]
+    WP[bulk_import_start<br/>bulk_import_resume<br/>grafo de bulk_import]
   end
 
   API -- "INSERT job (defer)" --> PG[(PostgreSQL<br/>app · procrastinate · langgraph)]
@@ -120,12 +120,12 @@ sequenceDiagram
 
 El detalle de cada paso está en [worker.md](worker.md) y [runs-y-eventos.md](runs-y-eventos.md).
 
-## 4. Frontera con el pipeline (`core/`)
+## 4. Frontera con el pipeline (`packages/bulk_import/`)
 
-Solo el **worker-pipeline** importa `core/`. La api y el worker liviano nunca lo hacen (lo verifica `tests/unit/platform/test_image_boundary.py`):
+Solo el **worker-pipeline** importa `packages/bulk_import/`. La api y el worker liviano nunca lo hacen (lo verifica `tests/unit/platform/test_image_boundary.py`):
 
 - La api encola las tareas del pipeline **por nombre** y valida los CSV con `packages/csv_rules`, las mismas reglas que usa el nodo `ValidateInputCSVs`.
-- El worker-pipeline compila `core.graph.create_graph()` con `AsyncPostgresSaver` y traduce su streaming a `run_events` (ver [importaciones.md](importaciones.md)).
+- El worker-pipeline compila `packages.bulk_import.graph.create_graph()` con `AsyncPostgresSaver` y traduce su streaming a `run_events` (ver [importaciones.md](importaciones.md)).
 - Los `interrupt()` del pipeline (contrato `HitlRequest`) dejan el run en `waiting_approval` y crean filas en `approval_requests`. La web los muestra como formularios (ver [hitl.md](hitl.md)).
 - El usuario solo llega al grafo como metadatos del run (`config["metadata"]`), para las trazas de LangSmith. Pasarlo por el *runtime context* (`context_schema`) queda para la fase 4, cuando lo necesiten las tools del agente.
 
