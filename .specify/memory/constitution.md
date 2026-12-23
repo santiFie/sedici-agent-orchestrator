@@ -76,7 +76,13 @@ incorrectos en SEDICI, que es peor que una ejecución detenida.
 - Los modelos MUST obtenerse con `packages/bulk_import/utils/get_local_model.py` (`get_model`, `FallbackLLM`);
   los nodos MUST NOT instanciar clientes de proveedores directamente.
 - DSpace, MinIO, el deduplicador, Crossref, OpenAlex y Springer MUST accederse a través de sus
-  MCP (`mcps/`) o de los clientes de `packages/bulk_import/clients/`.
+  MCP (`mcps/`) o de los clientes de `packages/clients/` (los que todavía no se extrajeron siguen
+  en `packages/bulk_import/clients/`).
+- `packages/clients` (I/O con servicios) y `packages/transforms` (lógica local) MUST NOT importar
+  `langgraph`, `langchain*`, `packages.bulk_import`, `packages.platform` ni `apps`.
+- Los clientes de `packages/clients` MUST reportar sus fallas con excepciones que tengan
+  significado de negocio, no con errores del protocolo del servicio. Cada adaptador (nodo, MCP,
+  app) las traduce a su idioma, y el catálogo de codes es del grafo.
 - La salida de un LLM MUST validarse (esquema, reglas o verificación determinista) antes de
   usarse para transformar datos.
 
@@ -188,4 +194,4 @@ escondido en el código funciona en una máquina y falla en otra sin explicar po
 - Cumplimiento: `/speckit-plan` verifica el Constitution Check antes y después del diseño, y
   `/speckit-analyze` reporta como CRITICAL toda violación de un MUST.
 
-**Version**: 2.0.1 | **Ratified**: 2026-12-16 | **Last Amended**: 2026-12-22
+**Version**: 2.1.0 | **Ratified**: 2026-12-16 | **Last Amended**: 2026-12-23
