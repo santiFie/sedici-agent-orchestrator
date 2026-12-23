@@ -18,13 +18,13 @@ from typing import Any
 
 from minio import Minio
 
-# Asegurar que el directorio raíz esté en sys.path para importar módulos de core
+# Asegurar que el directorio raíz esté en sys.path para importar packages.bulk_import
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from core.agent.metadata_curator_agent import re_extract_with_ocr
-from core.utils.config import config
+from packages.bulk_import.agent.metadata_curator_agent import re_extract_with_ocr
+from packages.bulk_import.utils.config import config
 
 logging.basicConfig(
     level=logging.INFO,

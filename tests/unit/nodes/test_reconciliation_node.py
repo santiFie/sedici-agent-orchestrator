@@ -1,5 +1,5 @@
 """
-Tests unitarios para el nodo MetadataReconciliation y MetadataReconciler (core/nodes/reconciliation_node.py).
+Tests unitarios para el nodo MetadataReconciliation y MetadataReconciler (packages/bulk_import/nodes/reconciliation_node.py).
 """
 
 import json
@@ -7,7 +7,7 @@ import os
 import pandas as pd
 import pytest
 
-from core.nodes.reconciliation_node import (
+from packages.bulk_import.nodes.reconciliation_node import (
     MetadataReconciler,
     load_crosswalk_mappings,
     metadata_reconciliation,
@@ -164,7 +164,7 @@ class TestReconciliationWithSanitizerRowKey:
     """
 
     def test_items_without_doi_keep_empty_doi_and_get_their_corrections(self, tmp_path):
-        from core.nodes.sanitizer_node import pre_dedup_sanitizer
+        from packages.bulk_import.nodes.sanitizer_node import pre_dedup_sanitizer
 
         config = tmp_path / "doaj.json"
         config.write_text(json.dumps([[

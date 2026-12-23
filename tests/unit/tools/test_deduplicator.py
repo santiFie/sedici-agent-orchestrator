@@ -1,5 +1,5 @@
 """
-Tests para el nodo `transform_metadata_csv` definido en core/graph.py.
+Tests para el nodo `transform_metadata_csv` definido en packages/bulk_import/graph.py.
 
 La función toma un `State` con:
   - source_csv_path   : ruta al CSV de entrada
@@ -20,7 +20,7 @@ import pytest
 # Configuración de paths para importar los módulos del proyecto sin instalarlo
 # ---------------------------------------------------------------------------
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-CROSSWALK_MODULE_PATH = os.path.join(PROJECT_ROOT, "core", "scripts", "crosswalk")
+CROSSWALK_MODULE_PATH = os.path.join(PROJECT_ROOT, "packages", "bulk_import", "scripts", "crosswalk")
 DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
 CONFIGS_DIR = os.path.abspath(os.path.join(CROSSWALK_MODULE_PATH, "configs"))
 
@@ -50,9 +50,9 @@ for path in (PROJECT_ROOT, CROSSWALK_MODULE_PATH):
 # Importar las clases del crosswalk directamente (sin depender de graph.py
 # para evitar la inicialización costosa del grafo completo en cada test)
 # ---------------------------------------------------------------------------
-from core.scripts.crosswalk.crosswalk import Crosswalk
-from core.scripts.crosswalk.csv_handler import CsvHandler
-from core.scripts.crosswalk.crosswalk_context import CrosswalkContext
+from packages.bulk_import.scripts.crosswalk.crosswalk import Crosswalk
+from packages.bulk_import.scripts.crosswalk.csv_handler import CsvHandler
+from packages.bulk_import.scripts.crosswalk.crosswalk_context import CrosswalkContext
 
 
 # ---------------------------------------------------------------------------
@@ -109,7 +109,7 @@ def get_config_path_for_source(source_name: str) -> str:
 def transform_metadata_csv(state: dict) -> str:
     """
     Réplica standalone del nodo de grafo para facilitar los tests unitarios.
-    Misma lógica que core/graph.py::transform_metadata_csv.
+    Misma lógica que packages/bulk_import/graph.py::transform_metadata_csv.
     """
     csv_input_path = state["source_csv_path"]
     config_json_path = state["config_json_path"]

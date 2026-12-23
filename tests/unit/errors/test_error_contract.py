@@ -23,12 +23,12 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
-from core.clients.deduplicator_client import DeduplicatorApiError, DeduplicatorClient
-from core.errors.catalog import ERROR_CODES, ErrorCodeSpec, get_spec
-from core.errors.context import MAX_DETAIL_CHARS, sanitize_detail
-from core.errors.contract import CATEGORY_LEVEL, ErrorCategory, ErrorContract
-from core.errors.intent import RETRY, Intent, IntentKind, resume_at
-from core.errors.report import (
+from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError, DeduplicatorClient
+from packages.bulk_import.errors.catalog import ERROR_CODES, ErrorCodeSpec, get_spec
+from packages.bulk_import.errors.context import MAX_DETAIL_CHARS, sanitize_detail
+from packages.bulk_import.errors.contract import CATEGORY_LEVEL, ErrorCategory, ErrorContract
+from packages.bulk_import.errors.intent import RETRY, Intent, IntentKind, resume_at
+from packages.bulk_import.errors.report import (
     add_context,
     build_error,
     clear_error,
@@ -37,7 +37,7 @@ from core.errors.report import (
     merge_node_errors,
     report,
 )
-from core.nodes.termination_node import PHASE_OF
+from packages.bulk_import.nodes.termination_node import PHASE_OF
 
 
 # ---------------------------------------------------------------------------
@@ -364,7 +364,7 @@ class TestClientExceptionAttributes:
 
 def test_report_tags_the_current_trace(monkeypatch):
     run = MagicMock()
-    monkeypatch.setattr("core.errors.report.get_current_run_tree", lambda: run)
+    monkeypatch.setattr("packages.bulk_import.errors.report.get_current_run_tree", lambda: run)
     err = escalate(
         build_error("DEDUP_SERVICE_UNAVAILABLE", "Deduplicate", "x"),
         ErrorCategory.HUMAN_RECOVERABLE, by="error_handler", reason="retries_exhausted",
@@ -379,7 +379,7 @@ def test_report_tags_the_current_trace(monkeypatch):
 
 
 def test_report_without_trace_is_a_no_op(monkeypatch):
-    monkeypatch.setattr("core.errors.report.get_current_run_tree", lambda: None)
+    monkeypatch.setattr("packages.bulk_import.errors.report.get_current_run_tree", lambda: None)
     assert "node_errors" in report(build_error("DEDUP_DATA_REJECTED", "Deduplicate", "x"))
 
 
@@ -387,7 +387,7 @@ def test_report_without_trace_is_a_no_op(monkeypatch):
 # Cobertura del catálogo (§6)
 # ---------------------------------------------------------------------------
 
-_CORE = Path(__file__).resolve().parents[3] / "core"
+_CORE = Path(__file__).resolve().parents[3] / "packages" / "bulk_import"
 # Llamadas que reciben un code como primer argumento literal
 _EMITTERS = re.compile(r'(?:build_error|Classification|_fatal|_fail)\(\s*"([A-Z][A-Z_]+)"')
 # Codes que el catálogo declara pero ningún nodo emite todavía, con el motivo
@@ -395,12 +395,10 @@ _NOT_EMITTED_YET: dict[str, str] = {}
 
 
 def _emitted_codes() -> set[str]:
-    from core.nodes.dspace_target_node import _TARGET_CODES
+    from packages.bulk_import.nodes.dspace_target_node import _TARGET_CODES
 
     codes = set(_TARGET_CODES.values())
     for path in _CORE.rglob("*.py"):
-        if path.name == "graph_plan.py":
-            continue
         codes.update(_EMITTERS.findall(path.read_text(encoding="utf-8")))
     return codes
 

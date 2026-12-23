@@ -17,7 +17,7 @@ import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from core.graph import create_graph, load_graph
+from packages.bulk_import.graph import create_graph, load_graph
 
 
 def _empty_minio() -> MagicMock:
@@ -47,7 +47,7 @@ async def test_parent_graph_pauses_and_resumes_with_a_checkpointer(tmp_path, opt
     graph = await create_graph(InMemorySaver())
     config = {"configurable": {"thread_id": f"h10-{option_id}"}}
 
-    with patch("core.nodes.ingest_nodes.Minio", return_value=_empty_minio()):
+    with patch("packages.bulk_import.nodes.ingest_nodes.Minio", return_value=_empty_minio()):
         paused = await graph.ainvoke(_batch(tmp_path), config)
 
         (interrupt,) = paused["__interrupt__"]
@@ -69,7 +69,7 @@ async def test_without_checkpointer_a_hitl_cannot_be_resumed(tmp_path):
     graph = await create_graph(None)
     config = {"configurable": {"thread_id": "h10-sin-checkpointer"}}
 
-    with patch("core.nodes.ingest_nodes.Minio", return_value=_empty_minio()):
+    with patch("packages.bulk_import.nodes.ingest_nodes.Minio", return_value=_empty_minio()):
         paused = await graph.ainvoke(_batch(tmp_path), config)
         assert paused["__interrupt__"]
         with pytest.raises(RuntimeError, match="checkpointer"):
@@ -79,7 +79,7 @@ async def test_without_checkpointer_a_hitl_cannot_be_resumed(tmp_path):
 def test_load_graph_keeps_the_original_cause():
     """`raise ... from exc`: el error de compilación no se pierde detrás del RuntimeError."""
     boom = ValueError("subgrafo roto")
-    with patch("core.graph._get_graph", side_effect=boom), \
+    with patch("packages.bulk_import.graph._get_graph", side_effect=boom), \
          pytest.raises(RuntimeError, match="subgrafo roto") as info:
         load_graph()
     assert info.value.__cause__ is boom

@@ -26,18 +26,18 @@ from urllib.parse import urlparse
 import pandas as pd
 import pytest
 
-from core.clients.crosswalk_client import CrosswalkClient
-from core.clients.deduplicator_client import DeduplicatorClient
-from core.nodes.dedup_input_rules import validate_file
-from core.nodes.reconciliation_node import metadata_reconciliation
-from core.nodes.sanitizer_node import pre_dedup_sanitizer
-from core.utils.config import config
+from packages.bulk_import.clients.crosswalk_client import CrosswalkClient
+from packages.bulk_import.clients.deduplicator_client import DeduplicatorClient
+from packages.bulk_import.nodes.dedup_input_rules import validate_file
+from packages.bulk_import.nodes.reconciliation_node import metadata_reconciliation
+from packages.bulk_import.nodes.sanitizer_node import pre_dedup_sanitizer
+from packages.bulk_import.utils.config import config
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DATA = PROJECT_ROOT / "tests" / "data" / "crosswalk_dedup"
 CONFIGS = DATA / "configs"
 SEDICI_INPUT = DATA / "repository" / "sedici_input.csv"
-SEDICI_TO_GENERIC_CONFIG = PROJECT_ROOT / "core" / "scripts" / "crosswalk" / "configs" / "export_10915_crosswalkconfig.json"
+SEDICI_TO_GENERIC_CONFIG = PROJECT_ROOT / "packages" / "bulk_import" / "scripts" / "crosswalk" / "configs" / "export_10915_crosswalkconfig.json"
 
 
 def _reachable(url: str) -> bool:

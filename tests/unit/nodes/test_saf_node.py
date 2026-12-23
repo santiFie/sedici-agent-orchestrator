@@ -1,5 +1,5 @@
 """
-Tests unitarios para el nodo GenerateSafToImport (core/nodes/saf_node.py).
+Tests unitarios para el nodo GenerateSafToImport (packages/bulk_import/nodes/saf_node.py).
 """
 
 import os
@@ -7,7 +7,7 @@ import xml.etree.ElementTree as ET
 import pandas as pd
 import pytest
 
-from core.nodes.saf_node import generate_saf_to_import, _prepare_dataframe
+from packages.bulk_import.nodes.saf_node import generate_saf_to_import, _prepare_dataframe
 
 
 class TestSafNode:

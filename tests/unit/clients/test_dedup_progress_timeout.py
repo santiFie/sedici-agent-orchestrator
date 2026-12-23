@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
-from core.clients.deduplicator_client import DeduplicatorApiError, DeduplicatorClient
+from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError, DeduplicatorClient
 
 
 def _job(status: str = "IN_PROGRESS", progress: float = 0.0, **extra) -> MagicMock:

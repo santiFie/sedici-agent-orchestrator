@@ -1,8 +1,9 @@
 # Imágenes de la plataforma: un Dockerfile, dos targets (decisión D2 de la fase 2).
 #
 #   platform  →  imagen 1: `api`, `worker` liviano y `migrate`.
-#                Solo `apps/` y `packages/`: nunca importa `core` ni el pipeline.
-#   pipeline  →  imagen 2: `worker-pipeline`. Suma `core/`, `mcps/`,
+#                Solo `apps/` y los paquetes de la plataforma: nunca lleva
+#                `packages/bulk_import` (el pipeline).
+#   pipeline  →  imagen 2: `worker-pipeline`. Suma `packages/bulk_import/`, `mcps/`,
 #                `agent_prompts/` y las dependencias de requirements.txt.
 #
 # Construir un target:  docker build -f deploy/docker/app.Dockerfile --target pipeline .
@@ -24,15 +25,19 @@ FROM base AS platform
 
 # Primero solo los metadatos, para cachear la capa de dependencias.
 COPY pyproject.toml ./
-RUN mkdir -p apps packages core \
-    && touch apps/__init__.py packages/__init__.py core/__init__.py \
+RUN mkdir -p apps packages \
+    && touch apps/__init__.py packages/__init__.py \
     && pip install ".[platform]" \
     && pip uninstall -y sedici-bulk-platform \
-    && rm -rf apps packages core
+    && rm -rf apps packages
 
 # El código real se monta por bind-mount en desarrollo (ver docker-compose.platform.yml).
+# Paquetes uno por uno: `packages/bulk_import` (el pipeline) no entra en esta imagen
+# (spec 016, D2). Un paquete nuevo de la plataforma se suma acá y en el compose.
 COPY apps ./apps
-COPY packages ./packages
+COPY packages/__init__.py ./packages/__init__.py
+COPY packages/platform ./packages/platform
+COPY packages/csv_rules ./packages/csv_rules
 COPY alembic.ini ./
 
 RUN chown -R app /app
@@ -56,15 +61,14 @@ RUN grep -vE '^(langgraph-cli|pytest)' requirements.txt > /tmp/requirements.work
     && pip install -r /tmp/requirements.worker.txt
 
 COPY pyproject.toml ./
-RUN mkdir -p apps packages core \
-    && touch apps/__init__.py packages/__init__.py core/__init__.py \
+RUN mkdir -p apps packages \
+    && touch apps/__init__.py packages/__init__.py \
     && pip install ".[platform]" \
     && pip uninstall -y sedici-bulk-platform \
-    && rm -rf apps packages core
+    && rm -rf apps packages
 
 COPY apps ./apps
 COPY packages ./packages
-COPY core ./core
 COPY mcps ./mcps
 COPY agent_prompts ./agent_prompts
 

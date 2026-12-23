@@ -7,7 +7,7 @@ from langchain_core.messages import HumanMessage, AIMessage
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.tools import tool
 
-from core.utils.get_local_model import (
+from packages.bulk_import.utils.get_local_model import (
     FallbackLLM,
     FallbackChatLiteLLMRouter,
     DEFAULT_GROQ_MODEL,
@@ -37,7 +37,7 @@ def test_format_model_for_provider():
 
 
 def test_fallback_llm_instantiation():
-    with patch("core.utils.get_local_model.config") as mock_config:
+    with patch("packages.bulk_import.utils.get_local_model.config") as mock_config:
         mock_config.GROQ_API_KEY = "dummy-groq"
         mock_config.NVIDIA_API_KEY = "dummy-nvidia"
         mock_config.OPEN_ROUTER_API_KEY = "dummy-openrouter"
@@ -51,7 +51,7 @@ def test_fallback_llm_instantiation():
 
 
 def test_fallback_llm_without_api_keys_raises_error():
-    with patch("core.utils.get_local_model.config") as mock_config:
+    with patch("packages.bulk_import.utils.get_local_model.config") as mock_config:
         mock_config.GROQ_API_KEY = ""
         mock_config.NVIDIA_API_KEY = ""
         mock_config.OPEN_ROUTER_API_KEY = ""
@@ -61,7 +61,7 @@ def test_fallback_llm_without_api_keys_raises_error():
 
 
 def test_fallback_llm_bind_tools_and_resolve_with_tools():
-    with patch("core.utils.get_local_model.config") as mock_config:
+    with patch("packages.bulk_import.utils.get_local_model.config") as mock_config:
         mock_config.GROQ_API_KEY = "dummy-groq"
         mock_config.NVIDIA_API_KEY = ""
         mock_config.OPEN_ROUTER_API_KEY = ""
@@ -79,7 +79,7 @@ def test_fallback_on_429_rate_limit_synchronous():
     Verifica que si el proveedor primario falla con 429 RateLimitError,
     el Router de LiteLLM conmuta al siguiente proveedor sin lanzar excepción.
     """
-    with patch("core.utils.get_local_model.config") as mock_config:
+    with patch("packages.bulk_import.utils.get_local_model.config") as mock_config:
         mock_config.GROQ_API_KEY = "dummy-groq"
         mock_config.NVIDIA_API_KEY = "dummy-nvidia"
         mock_config.OPEN_ROUTER_API_KEY = ""
@@ -126,7 +126,7 @@ async def test_fallback_on_429_rate_limit_asynchronous():
     """
     Verifica que la conmutación por 429 funcione en llamadas asíncronas (.ainvoke).
     """
-    with patch("core.utils.get_local_model.config") as mock_config:
+    with patch("packages.bulk_import.utils.get_local_model.config") as mock_config:
         mock_config.GROQ_API_KEY = "dummy-groq"
         mock_config.NVIDIA_API_KEY = "dummy-nvidia"
         mock_config.OPEN_ROUTER_API_KEY = ""
@@ -171,7 +171,7 @@ def test_structured_output_with_fallback_model():
     """
     Verifica que with_structured_output retorne el esquema Pydantic parseado.
     """
-    with patch("core.utils.get_local_model.config") as mock_config:
+    with patch("packages.bulk_import.utils.get_local_model.config") as mock_config:
         mock_config.GROQ_API_KEY = "dummy-groq"
         mock_config.NVIDIA_API_KEY = ""
         mock_config.OPEN_ROUTER_API_KEY = ""
@@ -200,7 +200,7 @@ def test_structured_output_with_fallback_model():
 @pytest.fixture
 def openrouter_llm():
     """FallbackLLM con OpenRouter como único proveedor."""
-    with patch("core.utils.get_local_model.config") as mock_config:
+    with patch("packages.bulk_import.utils.get_local_model.config") as mock_config:
         mock_config.GROQ_API_KEY = ""
         mock_config.NVIDIA_API_KEY = ""
         mock_config.OPEN_ROUTER_API_KEY = "dummy-openrouter"

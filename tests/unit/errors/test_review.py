@@ -17,10 +17,10 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
-from core.errors.contract import ErrorCategory, ErrorContract, merge_node_errors
-from core.errors.report import build_error, escalate
-from core.errors.review import OPERATOR_ABORTED, ErrorReview, key_value_presenter
-from core.nodes.dspace_target_node import CHANGE_COLLECTION
+from packages.bulk_import.errors.contract import ErrorCategory, ErrorContract, merge_node_errors
+from packages.bulk_import.errors.report import build_error, escalate
+from packages.bulk_import.errors.review import OPERATOR_ABORTED, ErrorReview, key_value_presenter
+from packages.bulk_import.nodes.dspace_target_node import CHANGE_COLLECTION
 
 
 class _State(TypedDict, total=False):

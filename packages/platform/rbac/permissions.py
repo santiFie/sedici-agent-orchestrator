@@ -22,7 +22,7 @@ RUNS_DIAGNOSTIC_RUN = "runs:diagnostic.run"
 RUNS_VIEW_ALL = "runs:view_all"
 WORKFLOW_BULK_IMPORT_RUN = "workflow:bulk_import.run"
 HITL_VALIDATE_REGEX = "hitl:validate_regex"
-# Revisión de un error del pipeline (`ErrorReview` de core): reemplaza a los permisos de
+# Revisión de un error del pipeline (`ErrorReview` del pipeline): reemplaza a los permisos de
 # los HITL de deduplicación y de destino en DSpace que eliminó el contrato de errores (spec 015).
 HITL_ERROR_REVIEW = "hitl:error_review"
 HITL_APPROVE_IMPORT = "hitl:approve_import"

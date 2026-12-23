@@ -26,11 +26,11 @@ import pandas as pd
 import pytest
 import pytest_asyncio
 
-from core.clients.crosswalk_client import CrosswalkClient
-from core.clients.deduplicator_client import DeduplicatorApiError, DeduplicatorClient
-from core.errors.classifiers import classify_deduplicate
-from core.nodes.ingest_nodes import _build_minio_client, pdf_ingest_node
-from core.utils.config import config
+from packages.bulk_import.clients.crosswalk_client import CrosswalkClient
+from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError, DeduplicatorClient
+from packages.bulk_import.errors.classifiers import classify_deduplicate
+from packages.bulk_import.nodes.ingest_nodes import _build_minio_client, pdf_ingest_node
+from packages.bulk_import.utils.config import config
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DATA = PROJECT_ROOT / "tests" / "data"
@@ -38,7 +38,7 @@ CURATION_PDFS = DATA / "ingest" / "curation"
 SPRINGER_CSV = DATA / "crosswalk_dedup" / "source_inputs" / "springer_sample.csv"
 SPRINGER_CONFIG = DATA / "crosswalk_dedup" / "configs" / "crosswalk_config_springer.json"
 SEDICI_SAMPLE = DATA / "crosswalk_dedup" / "repository" / "sedici_sample.csv"
-SEDICI_TO_GENERIC_CONFIG = PROJECT_ROOT / "core" / "scripts" / "crosswalk" / "configs" / "export_10915_crosswalkconfig.json"
+SEDICI_TO_GENERIC_CONFIG = PROJECT_ROOT / "packages" / "bulk_import" / "scripts" / "crosswalk" / "configs" / "export_10915_crosswalkconfig.json"
 PDF_INGEST_OUTPUT = DATA / "crosswalk_dedup" / "generic_inputs" / "pdf_ingest_output.csv"
 
 
@@ -170,7 +170,7 @@ async def test_pdf_ingest_real_extractor_keeps_bucket_order(temp_bucket, tmp_pat
     """
     bucket, names = temp_bucket
 
-    with patch("core.nodes.ingest_nodes.config.PDF_INGEST_MAX_CONCURRENCY", 3):
+    with patch("packages.bulk_import.nodes.ingest_nodes.config.PDF_INGEST_MAX_CONCURRENCY", 3):
         result = await pdf_ingest_node({"workspace_dir": str(tmp_path), "minio_bucket": bucket, "minio_prefix": ""})
 
     assert "node_errors" not in result and "termination" not in result
@@ -200,7 +200,7 @@ def _internet() -> bool:
 @pytest.mark.skipif(not _internet(), reason="Sin acceso a internet")
 @pytest.mark.asyncio
 async def test_crossref_enricher_real_lookup():
-    from core.clients.enrichers.crossref_enricher import CrossrefEnricher
+    from packages.bulk_import.clients.enrichers.crossref_enricher import CrossrefEnricher
 
     enricher = CrossrefEnricher()
     try:
@@ -215,7 +215,7 @@ async def test_crossref_enricher_real_lookup():
 @pytest.mark.asyncio
 async def test_enrich_metadata_node_real_providers_concurrently(tmp_path):
     """EnrichMetadata contra Crossref real: las filas con DOI se enriquecen en paralelo y el CSV queda completo."""
-    from core.nodes.enrichment_nodes import enrich_metadata_node
+    from packages.bulk_import.nodes.enrichment_nodes import enrich_metadata_node
 
     dois = ["10.1038/nature14539", "10.1126/science.169.3946.635", "10.1007/978-3-642-33715-4_54"]
     csv_path = tmp_path / "generic.csv"
@@ -224,7 +224,7 @@ async def test_enrich_metadata_node_real_providers_concurrently(tmp_path):
         for i, doi in enumerate(dois)
     ]).to_csv(csv_path, index=False)
 
-    with patch("core.nodes.enrichment_nodes.config.ENRICHMENT_MAX_CONCURRENCY", 3):
+    with patch("packages.bulk_import.nodes.enrichment_nodes.config.ENRICHMENT_MAX_CONCURRENCY", 3):
         result = await enrich_metadata_node({"generic_source_csv_path": str(csv_path)})
 
     stats = result["enrichment_stats"]

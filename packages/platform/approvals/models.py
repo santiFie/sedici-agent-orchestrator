@@ -21,7 +21,7 @@ class ApprovalStatus(StrEnum):
 
 
 # `HitlRequest.kind` → permiso que hace falta para responder (decisión D6).
-# El mapeo vive en la plataforma: el pipeline (`core`) no sabe de usuarios.
+# El mapeo vive en la plataforma: el pipeline (`packages.bulk_import`) no sabe de usuarios.
 KIND_PERMISSIONS: dict[str, str] = {
     "validate_regex": P.HITL_VALIDATE_REGEX,
     # Revisión genérica de un error del pipeline (`ErrorReview[<nodo>]`, spec 015)

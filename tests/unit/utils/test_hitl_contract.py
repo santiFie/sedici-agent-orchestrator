@@ -1,5 +1,5 @@
 """
-Tests unitarios del contrato único de HITL (core/utils/hitl.py).
+Tests unitarios del contrato único de HITL (packages/bulk_import/utils/hitl.py).
 
 Verifican que la pregunta (`HitlRequest`) sea JSON-serializable y autodescriptiva,
 que la respuesta (`HitlResponse`) se valide contra el esquema de la opción
@@ -18,12 +18,12 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from core.errors.report import build_error
-from core.errors.review import ErrorReview
-from core.nodes.dspace_target_node import CHANGE_COLLECTION
-from core.nodes.import_node import approve_import
-from core.state import ImportApproval
-from core.utils.hitl import (
+from packages.bulk_import.errors.report import build_error
+from packages.bulk_import.errors.review import ErrorReview
+from packages.bulk_import.nodes.dspace_target_node import CHANGE_COLLECTION
+from packages.bulk_import.nodes.import_node import approve_import
+from packages.bulk_import.state import ImportApproval
+from packages.bulk_import.utils.hitl import (
     HitlOption,
     HitlRequest,
     HitlResponse,

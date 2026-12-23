@@ -1,7 +1,7 @@
 """
 Tests de los eventos y las métricas de recuperación (D-E del plan de cierre, §4.11).
 
-Cubren las funciones puras de `core/errors/metrics.py`, el reducer de
+Cubren las funciones puras de `packages/bulk_import/errors/metrics.py`, el reducer de
 `State.recovery_events`, el cierre en `FinalizePipeline` (eventos `unresolved` y
 `error_metrics.json`) y el script de agregación entre lotes. Los recorridos dentro
 del grafo compilado están en test_escalation_graph.py y test_ingest_nodes.py.
@@ -15,10 +15,10 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from core.errors.metrics import NO_CODE, coverage, summarize
-from core.errors.recovery import RecoveryEvent, merge_recovery_events, with_events
-from core.errors.report import build_error
-from core.nodes.termination_node import build_termination, finalize_pipeline
+from packages.bulk_import.errors.metrics import NO_CODE, coverage, summarize
+from packages.bulk_import.errors.recovery import RecoveryEvent, merge_recovery_events, with_events
+from packages.bulk_import.errors.report import build_error
+from packages.bulk_import.nodes.termination_node import build_termination, finalize_pipeline
 from scripts import error_metrics_report
 
 

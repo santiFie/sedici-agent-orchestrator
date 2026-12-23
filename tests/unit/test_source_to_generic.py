@@ -8,13 +8,13 @@ import tempfile
 from unittest.mock import patch
 import pytest
 
-from core.nodes.crosswalk_base.models import CrosswalkColumnMapping
-from core.nodes.crosswalk_base.helpers import (
+from packages.bulk_import.nodes.crosswalk_base.models import CrosswalkColumnMapping
+from packages.bulk_import.nodes.crosswalk_base.helpers import (
     save_crosswalk_config_json,
     validate_column_mappings_base,
     read_crosswalk_config,
 )
-from core.nodes.source_to_generic.node import (
+from packages.bulk_import.nodes.source_to_generic.node import (
     SourceToGenericCrosswalkGenerator,
     generate_source_crosswalk_config,
     ColumnMapping,
@@ -68,7 +68,7 @@ class TestSourceToGenericGenerator:
     """Verifica la especialización de SourceToGenericCrosswalkGenerator."""
 
     @pytest.mark.asyncio
-    @patch("core.nodes.source_to_generic.helpers._validate_config_deterministic")
+    @patch("packages.bulk_import.nodes.source_to_generic.helpers._validate_config_deterministic")
     async def test_get_existing_config(self, mock_deterministic, tmp_path):
         mock_deterministic.return_value = {"ok": True, "message": "Validación OK."}
         cfg_file = tmp_path / "crosswalk_config_springer.json"

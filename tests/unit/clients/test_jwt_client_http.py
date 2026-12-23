@@ -11,9 +11,9 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from core.clients.base_client import DEFAULT_HTTP_TIMEOUT
-from core.clients.deduplicator_client import DeduplicatorClient
-from core.errors.transient import is_transient
+from packages.bulk_import.clients.base_client import DEFAULT_HTTP_TIMEOUT
+from packages.bulk_import.clients.deduplicator_client import DeduplicatorClient
+from packages.bulk_import.errors.transient import is_transient
 
 
 def _client_with(handler) -> DeduplicatorClient:
@@ -24,8 +24,8 @@ def _client_with(handler) -> DeduplicatorClient:
 
 @pytest.mark.asyncio
 async def test_full_flow_sends_multipart_and_bearer_token(tmp_path, monkeypatch):
-    monkeypatch.setattr("core.clients.base_client.config.CROSSWALK_API_USERNAME", "user", raising=False)
-    monkeypatch.setattr("core.clients.base_client.config.CROSSWALK_API_PASSWORD", "pass", raising=False)
+    monkeypatch.setattr("packages.bulk_import.clients.base_client.config.CROSSWALK_API_USERNAME", "user", raising=False)
+    monkeypatch.setattr("packages.bulk_import.clients.base_client.config.CROSSWALK_API_PASSWORD", "pass", raising=False)
     sedici = tmp_path / "sedici.csv"
     source = tmp_path / "source.csv"
     sedici.write_text("id,title\n1,A\n")

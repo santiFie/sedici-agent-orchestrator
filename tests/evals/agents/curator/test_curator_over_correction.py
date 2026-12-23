@@ -22,18 +22,18 @@ import pandas as pd
 import pytest
 from langsmith import testing as t
 
-from core.nodes.curation_nodes import (
+from packages.bulk_import.nodes.curation_nodes import (
     CurationOrchestrator,
     _calcular_anomalias_restantes,
     curate_metadata_node,
 )
-from core.state import State
-from core.utils.config import config
-from core.utils.heuristic_detectors import (
+from packages.bulk_import.state import State
+from packages.bulk_import.utils.config import config
+from packages.bulk_import.utils.heuristic_detectors import (
     analizar_fila,
     calcular_estadisticas_lote,
 )
-from core.utils.text_fixers import aplicar_correctores_programaticos
+from packages.bulk_import.utils.text_fixers import aplicar_correctores_programaticos
 
 BASELINE_DATASET_PATH = (
     Path(__file__).parent.parent.parent / "datasets" / "curator" / "curator_clean_baseline.json"

@@ -37,7 +37,7 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 from langsmith import Client, aevaluate
 
-from core.nodes.source_to_generic.node import SourceToGenericCrosswalkGenerator
+from packages.bulk_import.nodes.source_to_generic.node import SourceToGenericCrosswalkGenerator
 from tests.evals.metrics.source_to_generic_metrics import SOURCE_MAPPING_EVALUATORS
 
 DATASET_NAME = "Source_To_Generic_Mapping_Cases"

@@ -159,7 +159,7 @@ def test_csv_pipeline_reaches_import_approval(api, tmp_path, enrichment):
 @pytest.mark.skipif(not _reachable("localhost", 8080), reason="DSpace no está levantado")
 def test_pdf_pipeline_reaches_import_approval(api, tmp_path):
     """Pipeline completo desde PDFs de un bucket temporal de MinIO: extractor real, curación, crosswalk, dedup y dry-run."""
-    from core.nodes.ingest_nodes import _build_minio_client
+    from packages.bulk_import.nodes.ingest_nodes import _build_minio_client
 
     minio = _build_minio_client()
     bucket = f"h5-srv-{uuid.uuid4().hex[:8]}"

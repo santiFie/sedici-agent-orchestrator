@@ -1,9 +1,9 @@
 """
 conftest.py de la raíz: hace importable el proyecto y apaga las trazas de LangSmith en los tests.
 
-Imports: pytest agrega este directorio a `sys.path`, así que funciona `from core.graph import ...`.
+Imports: pytest agrega este directorio a `sys.path`, así que funciona `from packages.bulk_import.graph import ...`.
 
-Trazas: el `.env` activa LangSmith y `core.utils.config` lo carga al importarse, así que cada corrida
+Trazas: el `.env` activa LangSmith y `packages.bulk_import.utils.config` lo carga al importarse, así que cada corrida
 de tests consumía la cuota mensual de trazas. Acá se definen las variables en `false` antes de ese
 `load_dotenv()`, que no pisa las que ya existen. Los evals las conservan como estén configuradas,
 porque su medición depende de LangSmith.

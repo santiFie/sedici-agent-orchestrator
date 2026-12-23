@@ -20,19 +20,19 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
-import core.nodes.source_to_generic.helpers as source_helpers
-import core.nodes.source_to_generic.node as source_module
-from core.errors.review import ErrorReview
-from core.nodes.dedup_review import DEDUP_REVIEW_OPTIONS, dedup_rejection_presenter
-from core.nodes.source_to_generic.node import (
+import packages.bulk_import.nodes.source_to_generic.helpers as source_helpers
+import packages.bulk_import.nodes.source_to_generic.node as source_module
+from packages.bulk_import.errors.review import ErrorReview
+from packages.bulk_import.nodes.dedup_review import DEDUP_REVIEW_OPTIONS, dedup_rejection_presenter
+from packages.bulk_import.nodes.source_to_generic.node import (
     SourceToGenericCrosswalkGenerator,
     finalize_source_crosswalk_config,
     generate_source_crosswalk_config,
     review_separator_regex,
 )
-from core.errors.report import build_error
-from core.state import State
-from core.subgraphs.crosswalk_dedup import route_post_source_crosswalk
+from packages.bulk_import.errors.report import build_error
+from packages.bulk_import.state import State
+from packages.bulk_import.subgraphs.crosswalk_dedup import route_post_source_crosswalk
 
 
 def _interrupt(result: dict):

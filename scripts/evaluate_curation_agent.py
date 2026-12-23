@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from langsmith import Client, evaluate
-from core.agent.metadata_curator_agent import build_metadata_curator_agent, construir_mensaje_curacion
+from packages.bulk_import.agent.metadata_curator_agent import build_metadata_curator_agent, construir_mensaje_curacion
 
 DATASET_NAME = "Metadata_Curator_Evaluation"
 DATASET_PATH = Path(__file__).parent.parent / "tests" / "data" / "ingest" / "curation" / "curation_dataset.json"
@@ -60,12 +60,12 @@ async def predict(inputs: dict) -> dict:
 
     import contextlib
     with patch.object(
-        __import__("core.agent.metadata_curator_agent", fromlist=["re_extract_with_ocr"]).re_extract_with_ocr, 
+        __import__("packages.bulk_import.agent.metadata_curator_agent", fromlist=["re_extract_with_ocr"]).re_extract_with_ocr, 
         "func", 
         side_effect=lambda **kwargs: ocr_mock
     ) if ocr_mock else contextlib.nullcontext(), \
          patch.object(
-        __import__("core.agent.metadata_curator_agent", fromlist=["validate_with_enrichers"]).validate_with_enrichers, 
+        __import__("packages.bulk_import.agent.metadata_curator_agent", fromlist=["validate_with_enrichers"]).validate_with_enrichers, 
         "coroutine", 
         new=AsyncMock(side_effect=lambda **kwargs: enricher_mock)
     ) if enricher_mock else contextlib.nullcontext():

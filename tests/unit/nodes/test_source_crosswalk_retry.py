@@ -18,13 +18,13 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import START, StateGraph
 from langgraph.types import Command
 
-import core.nodes.source_to_generic.helpers as helpers
-import core.nodes.source_to_generic.node as node_module
-import core.subgraphs.crosswalk_dedup as subgraph_module
-from core.errors.report import build_error
-from core.nodes.crosswalk_base.helpers import resolve_left, validate_column_mappings_base
-from core.nodes.source_to_generic.node import SourceToGenericCrosswalkGenerator, _phase2b_react_regex
-from core.state import State
+import packages.bulk_import.nodes.source_to_generic.helpers as helpers
+import packages.bulk_import.nodes.source_to_generic.node as node_module
+import packages.bulk_import.subgraphs.crosswalk_dedup as subgraph_module
+from packages.bulk_import.errors.report import build_error
+from packages.bulk_import.nodes.crosswalk_base.helpers import resolve_left, validate_column_mappings_base
+from packages.bulk_import.nodes.source_to_generic.node import SourceToGenericCrosswalkGenerator, _phase2b_react_regex
+from packages.bulk_import.state import State
 
 AUTHORS = ["Pérez, Juan; Gómez, Ana", "López, Eva; Díaz, Leo"]
 
@@ -163,7 +163,7 @@ class TestLlmFailures:
 
     @staticmethod
     def _generator(monkeypatch, respond) -> tuple:
-        import core.nodes.crosswalk_base.base as base
+        import packages.bulk_import.nodes.crosswalk_base.base as base
         llm = SimpleNamespace(bind_tools=lambda tools: RunnableLambda(respond))
         monkeypatch.setattr(base, "FallbackLLM", lambda **_: SimpleNamespace(resolve=lambda: llm))
         generator = SourceToGenericCrosswalkGenerator()

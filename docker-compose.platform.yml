@@ -32,10 +32,15 @@ x-app: &app
   image: sedici-platform-app:dev
   environment:
     <<: *app-env
-  # Bind-mount del código: los cambios se ven sin reconstruir la imagen.
+  # Bind-mount del código: los cambios se ven sin reconstruir la imagen. Solo los
+  # paquetes de la plataforma: el pipeline (packages/bulk_import) no entra en la
+  # imagen 1 (spec 016, D2). Un paquete nuevo de la plataforma se suma acá y en
+  # el target `platform` del Dockerfile.
   volumes:
     - ./apps:/app/apps
-    - ./packages:/app/packages
+    - ./packages/__init__.py:/app/packages/__init__.py:ro
+    - ./packages/platform:/app/packages/platform
+    - ./packages/csv_rules:/app/packages/csv_rules
     - ./alembic.ini:/app/alembic.ini:ro
     - platform-data:/data
 
@@ -89,7 +94,7 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
-  # Imagen 2: ejecuta el pipeline de importación (core/). Concurrencia 1: un
+  # Imagen 2: ejecuta el pipeline de importación (packages/bulk_import/). Concurrencia 1: un
   # tramo de pipeline a la vez (los HITL pendientes no ocupan el worker).
   worker-pipeline:
     build:
@@ -117,7 +122,6 @@ services:
     volumes:
       - ./apps:/app/apps
       - ./packages:/app/packages
-      - ./core:/app/core
       - ./mcps:/app/mcps
       - ./agent_prompts:/app/agent_prompts
       - platform-data:/data
@@ -125,7 +129,7 @@ services:
     # de un run lo deja huérfano: el worker liviano lo marca `interrupted`.
     command: ["watchfiles", "--filter", "python",
               "procrastinate --app=apps.worker.pipeline_main.app worker --queues=bulk_import --concurrency=1",
-              "apps", "packages", "core"]
+              "apps", "packages"]
     depends_on:
       migrate:
         condition: service_completed_successfully

@@ -2,9 +2,9 @@
 Reglas de estructura de los CSV de entrada de una importación.
 
 Las comparten el nodo `ValidateInputCSVs` del pipeline
-(`core/nodes/validation_node.py`) y la api de la plataforma, que valida los
+(`packages/bulk_import/nodes/validation_node.py`) y la api de la plataforma, que valida los
 archivos subidos antes de encolar el run (decisión N2 de la fase 2). Solo usan
-la biblioteca estándar: la imagen de la api no lleva pandas ni `core`.
+la biblioteca estándar: la imagen de la api no lleva pandas ni `packages.bulk_import`.
 
 El nodo sigue siendo la validación completa (lee el CSV entero, verifica que el
 identificador sea único y genera uno sintético si falta). Acá van las reglas

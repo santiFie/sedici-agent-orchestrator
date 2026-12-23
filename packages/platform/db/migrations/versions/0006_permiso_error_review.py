@@ -1,6 +1,6 @@
 """Permiso `hitl:error_review` para la revisión genérica de errores del pipeline (spec 015).
 
-El contrato de errores de `core` reemplazó los HITL `dedup_error_review` y
+El contrato de errores de `packages.bulk_import` reemplazó los HITL `dedup_error_review` y
 `dspace_target_review` por un único `error_review` (`ErrorReview[<nodo>]`). Esta
 migración:
 

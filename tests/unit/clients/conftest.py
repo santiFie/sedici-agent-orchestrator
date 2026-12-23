@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from core.clients.deduplicator_client import DeduplicatorClient
+from packages.bulk_import.clients.deduplicator_client import DeduplicatorClient
 
 
 @pytest.fixture(autouse=True)

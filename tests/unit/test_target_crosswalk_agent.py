@@ -16,7 +16,7 @@ import tempfile
 import pandas as pd
 import pytest
 
-from core.nodes.target_crosswalk_agent.helpers import (
+from packages.bulk_import.nodes.target_crosswalk_agent.helpers import (
     CANONICAL_GENERIC_TO_SEDICI,
     build_and_save_target_config,
     get_valid_sedici_fields,
@@ -25,7 +25,7 @@ from core.nodes.target_crosswalk_agent.helpers import (
     map_generic_to_sedici_level1,
     validate_and_filter_target_mappings,
 )
-from core.nodes.target_crosswalk_agent.node import (
+from packages.bulk_import.nodes.target_crosswalk_agent.node import (
     generate_sedici_target_crosswalk_config,
 )
 
@@ -240,7 +240,7 @@ class TestConfigSerializationAndNode:
     @pytest.mark.asyncio
     async def test_export_subgraph_compilation_and_topology(self):
         """Verifica que ExportSubgraph compile con el nuevo nodo GenerateSediciTargetConfig."""
-        from core.subgraphs.export import build_export_subgraph
+        from packages.bulk_import.subgraphs.export import build_export_subgraph
 
         subgraph = await build_export_subgraph()
         node_names = set(subgraph.nodes.keys())

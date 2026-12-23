@@ -1,7 +1,7 @@
 """
 Tests unitarios para el nodo MapToSediciFormat (Paso 5) y CrosswalkRunner.
 
-Módulo bajo prueba: core/nodes/crosswalk_nodes.py
+Módulo bajo prueba: packages/bulk_import/nodes/crosswalk_nodes.py
 Función principal: map_to_sedici_format
 
 Verifica:
@@ -20,14 +20,14 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 import pandas as pd
 import pytest
 
-from core.clients.crosswalk_client import CrosswalkApiError
-from core.nodes.crosswalk_nodes import (
+from packages.bulk_import.clients.crosswalk_client import CrosswalkApiError
+from packages.bulk_import.nodes.crosswalk_nodes import (
     CrosswalkRunner,
     _run_crosswalk,
     _save_csv,
     map_to_sedici_format,
 )
-from core.nodes.saf_node import _prepare_dataframe
+from packages.bulk_import.nodes.saf_node import _prepare_dataframe
 
 
 @pytest.fixture
@@ -72,7 +72,7 @@ async def test_map_to_sedici_format_success(mock_crosswalk_state):
         b"Mi Articulo,Perez Juan,2024\n"
     )
 
-    with patch("core.nodes.crosswalk_nodes.CrosswalkClient", return_value=AsyncMock()) as mock_client_cls:
+    with patch("packages.bulk_import.nodes.crosswalk_nodes.CrosswalkClient", return_value=AsyncMock()) as mock_client_cls:
         mock_client = AsyncMock()
         mock_client.run_crosswalk.return_value = expected_csv_content
         mock_client_cls.return_value = mock_client
@@ -108,7 +108,7 @@ async def test_crosswalk_runner_creates_parent_directories(tmp_path):
     nested_output = tmp_path / "deeply" / "nested" / "dir" / "result.csv"
     runner = CrosswalkRunner()
 
-    with patch("core.nodes.crosswalk_nodes.CrosswalkClient", return_value=AsyncMock()) as mock_client_cls:
+    with patch("packages.bulk_import.nodes.crosswalk_nodes.CrosswalkClient", return_value=AsyncMock()) as mock_client_cls:
         mock_client = AsyncMock()
         mock_client.run_crosswalk.return_value = b"col1,col2\nval1,val2\n"
         mock_client_cls.return_value = mock_client
@@ -129,7 +129,7 @@ async def test_map_to_sedici_format_propagates_api_error(mock_crosswalk_state):
     Verifica que cuando la API de crosswalk falla arrojando CrosswalkApiError,
     el nodo map_to_sedici_format la propague sin envolver (la clasifica el error_handler).
     """
-    with patch("core.nodes.crosswalk_nodes.CrosswalkClient", return_value=AsyncMock()) as mock_client_cls:
+    with patch("packages.bulk_import.nodes.crosswalk_nodes.CrosswalkClient", return_value=AsyncMock()) as mock_client_cls:
         mock_client = AsyncMock()
         mock_client.run_crosswalk.side_effect = CrosswalkApiError("400 Bad Request: Config inválido")
         mock_client_cls.return_value = mock_client
@@ -144,7 +144,7 @@ async def test_map_to_sedici_format_propagates_unexpected_exception(mock_crosswa
     Verifica que ante errores inesperados (ej. problemas de I/O) el nodo
     map_to_sedici_format propague la excepción original (D7 de H4).
     """
-    with patch("core.nodes.crosswalk_nodes.CrosswalkClient", return_value=AsyncMock()) as mock_client_cls:
+    with patch("packages.bulk_import.nodes.crosswalk_nodes.CrosswalkClient", return_value=AsyncMock()) as mock_client_cls:
         mock_client = AsyncMock()
         mock_client.run_crosswalk.side_effect = IOError("Error de disco simulado")
         mock_client_cls.return_value = mock_client
@@ -160,7 +160,7 @@ async def test_map_to_sedici_format_propagates_unexpected_exception(mock_crosswa
 @pytest.mark.asyncio
 async def test_run_crosswalk_helper_delegates_to_runner():
     """Verifica que _run_crosswalk delegue en la instancia singleton _runner."""
-    with patch("core.nodes.crosswalk_nodes._runner.run") as mock_run:
+    with patch("packages.bulk_import.nodes.crosswalk_nodes._runner.run") as mock_run:
         mock_run.return_value = "Éxito"
         res = await _run_crosswalk("in.csv", "cfg.json", "out.csv")
         mock_run.assert_called_once_with("in.csv", "cfg.json", "out.csv")
@@ -217,7 +217,7 @@ def test_crosswalk_script_delete_absent_cols_handles_none_key():
     """
     from pathlib import Path
     import sys
-    script_dir = str(Path(__file__).resolve().parents[3] / "core" / "scripts" / "crosswalk")
+    script_dir = str(Path(__file__).resolve().parents[3] / "packages" / "bulk_import" / "scripts" / "crosswalk")
     if script_dir not in sys.path:
         sys.path.insert(0, script_dir)
 

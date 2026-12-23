@@ -22,9 +22,9 @@ from typing import Any, Optional
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from core.errors.metrics import LEVELS, summarize  # noqa: E402
-from core.errors.recovery import RecoveryEvent  # noqa: E402
-from core.nodes.termination_node import ERROR_METRICS_FILE  # noqa: E402
+from packages.bulk_import.errors.metrics import LEVELS, summarize  # noqa: E402
+from packages.bulk_import.errors.recovery import RecoveryEvent  # noqa: E402
+from packages.bulk_import.nodes.termination_node import ERROR_METRICS_FILE  # noqa: E402
 
 
 def load_runs(runs_dir: Path) -> list[tuple[str, dict[str, Any], list[RecoveryEvent]]]:

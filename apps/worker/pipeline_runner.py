@@ -10,7 +10,7 @@ desde el último checkpoint hasta que el grafo se pausa, termina o falla.
     └ job bulk_import_resume → tramo 2 → END → run succeeded / failed / cancelled
 
 El grafo no se importa acá: lo construye `graph_factory`. El worker-pipeline
-usa el de `core` (ver `pipeline_tasks.py`) y los tests de integración usan un
+usa el de `packages.bulk_import` (ver `pipeline_tasks.py`) y los tests de integración usan un
 grafo de prueba con un `interrupt()`, sin LLM ni DSpace.
 """
 
@@ -49,7 +49,7 @@ logger = logging.getLogger(__name__)
 GraphFactory = Callable[[Any], Awaitable[Any]]
 
 # Loggers cuyos WARNING+ se copian a la bitácora del run.
-CAPTURED_LOGGERS = ("core", "mcps")
+CAPTURED_LOGGERS = ("packages.bulk_import", "mcps")
 
 
 async def _still_running(session: Any, run: Any, outcome: str) -> bool:

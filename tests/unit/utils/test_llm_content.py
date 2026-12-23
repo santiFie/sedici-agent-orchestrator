@@ -8,7 +8,7 @@ Los casos salen de llamadas reales a Groq, NVIDIA y OpenRouter a través de Lite
 import pytest
 from langchain_core.messages import AIMessage
 
-from core.utils.llm_content import message_text
+from packages.bulk_import.utils.llm_content import message_text
 
 GROQ = "\\s*;\\s*"
 NVIDIA_OR_OPENROUTER = [
@@ -60,7 +60,7 @@ class _FakeLLM:
 @pytest.mark.parametrize("content", [GROQ, NVIDIA_OR_OPENROUTER], ids=["groq", "nvidia_openrouter"])
 async def test_regex_react_agent_accepts_any_provider_format(tmp_path, content):
     """Antes, con NVIDIA/OpenRouter `response.content.strip()` lanzaba AttributeError y rompía el nodo."""
-    from core.nodes.source_to_generic.node import _phase2b_react_regex
+    from packages.bulk_import.nodes.source_to_generic.node import _phase2b_react_regex
 
     csv_path = tmp_path / "source.csv"
     csv_path.write_text('authors\n"Perez, J; Gomez, A"\n"Diaz, L; Ruiz, M"\n', encoding="utf-8")
@@ -74,7 +74,7 @@ async def test_regex_react_agent_accepts_any_provider_format(tmp_path, content):
 @pytest.mark.asyncio
 async def test_detect_separator_reads_the_answer_of_a_block_response():
     """`detect_separator` tragaba el AttributeError y devolvía 'unknown' aunque el LLM hubiera elegido bien."""
-    from core.nodes.source_to_generic.helpers import detect_separator
+    from packages.bulk_import.nodes.source_to_generic.helpers import detect_separator
 
     answer = [{"type": "thinking", "thinking": "..."}, {"type": "text", "text": "<thought>ok</thought><answer>1</answer>"}]
 

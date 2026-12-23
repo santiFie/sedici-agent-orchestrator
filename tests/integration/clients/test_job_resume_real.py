@@ -21,12 +21,12 @@ from pathlib import Path
 import httpx
 import pytest
 
-from core.clients.job_record import JobRecord, JobRecordStore
-from core.nodes.dedup_node import deduplicate
-from core.utils.config import config
+from packages.bulk_import.clients.job_record import JobRecord, JobRecordStore
+from packages.bulk_import.nodes.dedup_node import deduplicate
+from packages.bulk_import.utils.config import config
 
 _ROOT = Path(__file__).resolve().parents[3]
-_RUN_NODE = "import asyncio, json, sys; from core.nodes.dedup_node import deduplicate; asyncio.run(deduplicate(json.loads(sys.argv[1])))"
+_RUN_NODE = "import asyncio, json, sys; from packages.bulk_import.nodes.dedup_node import deduplicate; asyncio.run(deduplicate(json.loads(sys.argv[1])))"
 
 
 def _reachable() -> bool:

@@ -1,7 +1,7 @@
 """
 Formularios y permisos de los HITL reales del pipeline (D6, D7, D9).
 
-Estos tests importan `core` a propósito: si un HITL nuevo usa un tipo de campo
+Estos tests importan `packages.bulk_import` a propósito: si un HITL nuevo usa un tipo de campo
 que la macro de formularios no soporta, o un `kind` sin permiso mapeado, fallan
 antes de que llegue a la web.
 """
@@ -15,17 +15,17 @@ import pytest
 
 from apps.api.import_flows import coerce_form_values, file_fields, validate_values
 from apps.web.hitl_forms import UUID_PATTERN, form_fields, render_markdown
-from core.nodes.dedup_review import manual_csv_fields
-from core.nodes.dspace_target_node import ChangeCollectionFields
-from core.nodes.source_to_generic.node import RegexFields
-from core.utils.hitl import HitlOption
+from packages.bulk_import.nodes.dedup_review import manual_csv_fields
+from packages.bulk_import.nodes.dspace_target_node import ChangeCollectionFields
+from packages.bulk_import.nodes.source_to_generic.node import RegexFields
+from packages.bulk_import.utils.hitl import HitlOption
 from packages.platform.approvals.models import KIND_PERMISSIONS, UNMAPPED_KIND_PERMISSION, required_permission
 
 # Campos de `provide_manual_csv` (el modelo se arma por ejecución; las copias solo las usa su validador)
 ManualCsvFields = manual_csv_fields({"csv_file2": ""}, "csv_file2")
 
 FIELD_MODELS = [ManualCsvFields, ChangeCollectionFields, RegexFields]
-CORE_DIR = Path(__file__).resolve().parents[3] / "core"
+CORE_DIR = Path(__file__).resolve().parents[3] / "packages" / "bulk_import"
 
 
 def _schema(model) -> dict:
@@ -48,9 +48,9 @@ def test_widgets_of_the_current_fields():
 
 
 def test_every_hitl_kind_in_core_has_a_permission():
-    """Recorre el código de core buscando `HitlRequest(kind=...)`: todo kind tiene que estar mapeado."""
+    """Recorre el código del pipeline buscando `HitlRequest(kind=...)`: todo kind tiene que estar mapeado."""
     pattern = re.compile(r"HitlRequest\(\s*kind=\"([a-z_]+)\"", re.S)
-    kinds = {kind for path in CORE_DIR.rglob("*.py") if path.name != "graph_plan.py"
+    kinds = {kind for path in CORE_DIR.rglob("*.py")
              for kind in pattern.findall(path.read_text(encoding="utf-8"))}
     assert kinds == set(KIND_PERMISSIONS)
 

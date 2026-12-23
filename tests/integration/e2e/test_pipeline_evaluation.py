@@ -44,7 +44,7 @@ from langsmith.evaluation import EvaluationResult
 # ---------------------------------------------------------------------------
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
-CROSSWALK_MODULE_PATH = os.path.join(PROJECT_ROOT, "core", "scripts", "crosswalk")
+CROSSWALK_MODULE_PATH = os.path.join(PROJECT_ROOT, "packages", "bulk_import", "scripts", "crosswalk")
 CONFIGS_DIR = os.path.join(CROSSWALK_MODULE_PATH, "configs")
 DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "data"))
 
@@ -63,7 +63,7 @@ shutil.copyfile = lambda src, dst, **kw: None  # type: ignore
 # Mock del HITL (langgraph.types.interrupt)
 # ---------------------------------------------------------------------------
 # Este mock reemplaza `interrupt` en `langgraph.types` ANTES de que
-# `core.graph` (y transitivamente `node.py`) sea importado, de modo que
+# `packages.bulk_import.graph` (y transitivamente `node.py`) sea importado, de modo que
 # cuando `node.py` ejecuta `from langgraph.types import interrupt` obtiene
 # directamente nuestra función simulada.
 #
@@ -94,13 +94,13 @@ def _mock_interrupt(payload: dict) -> dict:
 
 _lg_types.interrupt = _mock_interrupt  # type: ignore
 
-from core.graph import (  # noqa: E402
+from packages.bulk_import.graph import (  # noqa: E402
     run_pipeline_until_step,
     get_step_node_names,
     get_step_label,
     PIPELINE_STEPS,
 )
-from core.utils.config import config  # noqa: E402
+from packages.bulk_import.utils.config import config  # noqa: E402
 
 # Restaurar shutil después de importar
 shutil.copy = _original_copy
@@ -160,7 +160,7 @@ TEST_CASES: list[dict] = [
 ]
 
 # Paso en el que se detiene la ejecución (inclusive).
-# Valores válidos: ver PIPELINE_STEPS en core/graph.py
+# Valores válidos: ver PIPELINE_STEPS en packages/bulk_import/graph.py
 STOP_AFTER_STEP = "ImportToDspace"
 
 # ---------------------------------------------------------------------------

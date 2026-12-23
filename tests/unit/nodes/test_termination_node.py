@@ -1,21 +1,21 @@
 """
 Tests unitarios del nodo de cierre FinalizePipeline y sus helpers
-(core/nodes/termination_node.py). Corresponden a TH1.3 del plan de H1.
+(packages/bulk_import/nodes/termination_node.py). Corresponden a TH1.3 del plan de H1.
 """
 
 import pytest
 
-from core.errors.contract import ErrorCategory
-from core.errors.report import build_error
-from core.nodes.termination_node import (
+from packages.bulk_import.errors.contract import ErrorCategory
+from packages.bulk_import.errors.report import build_error
+from packages.bulk_import.nodes.termination_node import (
     PHASE_OF,
     build_termination,
     finalize_pipeline,
     has_unresolved_errors,
 )
-from core.subgraphs.crosswalk_dedup import build_crosswalk_dedup_subgraph
-from core.subgraphs.export import build_export_subgraph
-from core.subgraphs.ingest import build_ingest_subgraph
+from packages.bulk_import.subgraphs.crosswalk_dedup import build_crosswalk_dedup_subgraph
+from packages.bulk_import.subgraphs.export import build_export_subgraph
+from packages.bulk_import.subgraphs.ingest import build_ingest_subgraph
 
 
 def test_build_termination_rejects_unknown_kind():

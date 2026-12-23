@@ -41,7 +41,7 @@ class ApprovalDetailOut(ApprovalOut):
 
 
 class ResolveIn(BaseModel):
-    """Respuesta al HITL: mismo contrato que `HitlResponse` de core/utils/hitl.py."""
+    """Respuesta al HITL: mismo contrato que `HitlResponse` de packages/bulk_import/utils/hitl.py."""
 
     option_id: str
     values: dict[str, Any] = Field(default_factory=dict)

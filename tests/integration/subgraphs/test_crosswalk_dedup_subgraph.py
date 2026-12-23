@@ -1,7 +1,7 @@
 """
 Tests de integración para el subgrafo de Crosswalk y Deduplicación.
 
-Módulo bajo prueba: core/subgraphs/crosswalk_dedup.py
+Módulo bajo prueba: packages/bulk_import/subgraphs/crosswalk_dedup.py
 Subgrafo: CrosswalkDedupSubgraph
 
 Este test ejercita la topología completa del subgrafo LangGraph conectándose
@@ -16,12 +16,12 @@ import tempfile
 import pandas as pd
 import pytest
 
-from core.subgraphs.crosswalk_dedup import (
+from packages.bulk_import.subgraphs.crosswalk_dedup import (
     build_crosswalk_dedup_subgraph,
     route_source_crosswalk,
     bypass_source_crosswalk,
 )
-from core.state import State
+from packages.bulk_import.state import State
 
 
 # ---------------------------------------------------------------------------
@@ -30,7 +30,7 @@ from core.state import State
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 DATA_DIR = os.path.join(PROJECT_ROOT, "tests", "data")
 CROSSWALK_DEDUP_DIR = os.path.join(DATA_DIR, "crosswalk_dedup")
-CONFIGS_DIR = os.path.join(PROJECT_ROOT, "core", "scripts", "crosswalk", "configs")
+CONFIGS_DIR = os.path.join(PROJECT_ROOT, "packages", "bulk_import", "scripts", "crosswalk", "configs")
 
 # Rutas de datos según el tipo de esquema de entrada al subgrafo
 GENERIC_INPUTS_DIR = os.path.join(CROSSWALK_DEDUP_DIR, "generic_inputs")

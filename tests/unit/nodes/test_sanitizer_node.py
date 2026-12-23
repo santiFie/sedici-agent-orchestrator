@@ -22,8 +22,8 @@ from typing import Any, Optional
 import pandas as pd
 import pytest
 
-from core.nodes.dedup_input_rules import validate_file
-from core.nodes.sanitizer_node import (
+from packages.bulk_import.nodes.dedup_input_rules import validate_file
+from packages.bulk_import.nodes.sanitizer_node import (
     SourceMisalignedError,
     assign_row_keys,
     clean_date_value,
@@ -384,7 +384,7 @@ def test_sedici_without_title_column_is_a_schema_error(tmp_path: Path):
 
 def test_preflight_catches_a_rule_the_sanitizer_missed(tmp_path: Path, monkeypatch):
     """Si el sanitizer y el backend se desincronizan, el error aparece antes de llamar al servicio."""
-    import core.nodes.sanitizer_node as node
+    import packages.bulk_import.nodes.sanitizer_node as node
 
     monkeypatch.setattr(node, "quarantine_reasons", lambda row: [])
     error = _error(_run(_setup(tmp_path, [_row(id="1"), _row(id="2", title="")])))

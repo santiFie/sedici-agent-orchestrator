@@ -11,7 +11,7 @@ import re
 from typing import Any
 from langsmith.schemas import Example, Run
 
-from core.nodes.source_to_generic.helpers import GENERIC_COLUMNS
+from packages.bulk_import.nodes.source_to_generic.helpers import GENERIC_COLUMNS
 
 ALLOWED_GENERIC_FIELDS = set(GENERIC_COLUMNS.keys())
 

@@ -1,5 +1,5 @@
 """
-Tests de `core/nodes/dedup_input_rules.py`: la réplica de la validación del Deduplicador.
+Tests de `packages/bulk_import/nodes/dedup_input_rules.py`: la réplica de la validación del Deduplicador.
 
 Los casos y los errores esperados salen de las pruebas contra el backend real
 (`docs/manejo_errores/analisis_errores_deduplicador_csv_reales.md`, §1 y §4).
@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from core.nodes.dedup_input_rules import (
+from packages.bulk_import.nodes.dedup_input_rules import (
     FIELD_LIMIT,
     SAFE_CELL_LIMIT,
     backend_row_errors,

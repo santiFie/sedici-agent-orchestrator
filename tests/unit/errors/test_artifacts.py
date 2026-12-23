@@ -14,9 +14,9 @@ import pandas as pd
 import pytest
 from langgraph.errors import NodeError
 
-from core.errors.artifacts import ArtifactReadError
-from core.errors.classifiers import classify_artifact
-from core.errors.handler import error_handler
+from packages.bulk_import.errors.artifacts import ArtifactReadError
+from packages.bulk_import.errors.classifiers import classify_artifact
+from packages.bulk_import.errors.handler import error_handler
 
 
 # ---------------------------------------------------------------------------
@@ -51,14 +51,14 @@ def test_unreadable_artifact_ends_the_phase_as_fatal(node):
 
 def test_read_crosswalk_config_without_config_is_empty():
     """Sin config (crosswalk de la fuente salteado) no es un error."""
-    from core.nodes.crosswalk_base.helpers import read_crosswalk_config
+    from packages.bulk_import.nodes.crosswalk_base.helpers import read_crosswalk_config
 
     assert read_crosswalk_config(None) == ([], {})
 
 
 @pytest.mark.parametrize("content", [None, "{no es json", '{"a": 1}'])
 def test_read_crosswalk_config_raises_on_unusable_file(tmp_path, content):
-    from core.nodes.crosswalk_base.helpers import read_crosswalk_config
+    from packages.bulk_import.nodes.crosswalk_base.helpers import read_crosswalk_config
 
     cfg = tmp_path / "cfg.json"
     if content is not None:
@@ -69,7 +69,7 @@ def test_read_crosswalk_config_raises_on_unusable_file(tmp_path, content):
 
 
 def test_load_crosswalk_mappings_raises_on_corrupt_config(tmp_path):
-    from core.nodes.reconciliation_node import load_crosswalk_mappings
+    from packages.bulk_import.nodes.reconciliation_node import load_crosswalk_mappings
 
     cfg = tmp_path / "cfg.json"
     cfg.write_text("[[{", encoding="utf-8")
@@ -79,7 +79,7 @@ def test_load_crosswalk_mappings_raises_on_corrupt_config(tmp_path):
 
 def test_csv_handler_read_raises_instead_of_returning_empty(tmp_path):
     """Antes devolvía [] y CurateMetadata seguía sin curar nada y sin avisar."""
-    from core.nodes.curation_nodes import CsvHandler
+    from packages.bulk_import.nodes.curation_nodes import CsvHandler
 
     with pytest.raises(ArtifactReadError) as exc_info:
         CsvHandler.read(str(tmp_path / "no_existe.csv"))
@@ -87,7 +87,7 @@ def test_csv_handler_read_raises_instead_of_returning_empty(tmp_path):
 
 
 def test_read_csv_head_raises_on_unreadable_csv(tmp_path):
-    from core.nodes.source_to_generic.helpers import _read_csv_head
+    from packages.bulk_import.nodes.source_to_generic.helpers import _read_csv_head
 
     bad = tmp_path / "latin1.csv"
     bad.write_bytes("título\nPérez\n".encode("latin-1"))
@@ -96,7 +96,7 @@ def test_read_csv_head_raises_on_unreadable_csv(tmp_path):
 
 
 def test_remnant_samples_never_send_an_error_text_to_the_prompt(tmp_path):
-    from core.nodes.target_crosswalk_agent.helpers import read_remnant_samples
+    from packages.bulk_import.nodes.target_crosswalk_agent.helpers import read_remnant_samples
 
     with pytest.raises(ArtifactReadError):
         read_remnant_samples(str(tmp_path / "no_existe.csv"), ["Interno"])
@@ -105,7 +105,7 @@ def test_remnant_samples_never_send_an_error_text_to_the_prompt(tmp_path):
 
 def test_missing_target_prompt_raises(monkeypatch):
     """Sin prompt no hay agente: no se usa un prompt de respaldo escrito en el código."""
-    from core.nodes.target_crosswalk_agent import node as target_node
+    from packages.bulk_import.nodes.target_crosswalk_agent import node as target_node
 
     def _missing(*args, **kwargs):
         raise FileNotFoundError("agent_prompts/target_sedici_agent.md")
@@ -124,7 +124,7 @@ def test_missing_target_prompt_raises(monkeypatch):
 
 @pytest.fixture
 def regex_catalog(tmp_path, monkeypatch):
-    from core.nodes.source_to_generic import helpers
+    from packages.bulk_import.nodes.source_to_generic import helpers
 
     path = tmp_path / "custom_regexes.json"
     monkeypatch.setattr(helpers, "CUSTOM_REGEX_FILE", path)
@@ -133,7 +133,7 @@ def regex_catalog(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("content", ["{no es json", '{"pattern": "x"}', '[{"pattern": "("}]'])
 def test_corrupt_regex_catalog_is_never_overwritten(regex_catalog, content):
-    from core.nodes.source_to_generic.helpers import get_all_regex_strategies, save_custom_regex
+    from packages.bulk_import.nodes.source_to_generic.helpers import get_all_regex_strategies, save_custom_regex
 
     regex_catalog.write_text(content, encoding="utf-8")
 
@@ -146,7 +146,7 @@ def test_corrupt_regex_catalog_is_never_overwritten(regex_catalog, content):
 
 
 def test_save_custom_regex_appends_and_leaves_no_temp_files(regex_catalog):
-    from core.nodes.source_to_generic.helpers import is_known_regex, save_custom_regex
+    from packages.bulk_import.nodes.source_to_generic.helpers import is_known_regex, save_custom_regex
 
     regex_catalog.write_text(json.dumps([{"pattern": "a+"}]), encoding="utf-8")
     save_custom_regex("b+")
@@ -157,7 +157,7 @@ def test_save_custom_regex_appends_and_leaves_no_temp_files(regex_catalog):
 
 
 def test_missing_regex_catalog_is_created(regex_catalog):
-    from core.nodes.source_to_generic.helpers import save_custom_regex
+    from packages.bulk_import.nodes.source_to_generic.helpers import save_custom_regex
 
     save_custom_regex("c+")
     assert json.loads(regex_catalog.read_text(encoding="utf-8")) == [{"pattern": "c+"}]
@@ -168,7 +168,7 @@ def test_missing_regex_catalog_is_created(regex_catalog):
 # ---------------------------------------------------------------------------
 
 def test_propagation_rejects_duplicated_ids():
-    from core.nodes.reconciliation_node import MetadataReconciler
+    from packages.bulk_import.nodes.reconciliation_node import MetadataReconciler
 
     reconciled = pd.DataFrame({"id": ["1"], "doi": [""]})
     generic = pd.DataFrame({"id": ["1", "1"], "doi": ["10.1/a", "10.1/b"]})
@@ -177,7 +177,7 @@ def test_propagation_rejects_duplicated_ids():
 
 
 def test_propagation_rejects_generic_without_id():
-    from core.nodes.reconciliation_node import MetadataReconciler
+    from packages.bulk_import.nodes.reconciliation_node import MetadataReconciler
 
     reconciled = pd.DataFrame({"id": ["1"], "doi": [""]})
     with pytest.raises(ValueError, match="columna 'id'"):
@@ -187,7 +187,7 @@ def test_propagation_rejects_generic_without_id():
 @pytest.mark.parametrize("path", [None, "no_existe.csv"])
 def test_enabled_enrichment_requires_the_generic_csv(tmp_path, path):
     """Con el enriquecimiento habilitado, un genérico ausente ya no se saltea en silencio."""
-    from core.nodes.reconciliation_node import _read_generic_csv
+    from packages.bulk_import.nodes.reconciliation_node import _read_generic_csv
 
     with pytest.raises(ArtifactReadError) as exc_info:
         _read_generic_csv(str(tmp_path / path) if path else None)

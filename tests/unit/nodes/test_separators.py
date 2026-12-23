@@ -7,7 +7,7 @@ candidatos, y las tres señales de la heurística, con formatos de autores reale
 
 import pytest
 
-from core.nodes.source_to_generic.separators import (
+from packages.bulk_import.nodes.source_to_generic.separators import (
     apply_separator,
     candidate_literals,
     data_symbols,

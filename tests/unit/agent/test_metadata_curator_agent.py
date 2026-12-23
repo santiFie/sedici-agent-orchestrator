@@ -20,7 +20,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.runnables import RunnableLambda
 from pydantic import ValidationError
 
-from core.agent.metadata_curator_agent import (
+from packages.bulk_import.agent.metadata_curator_agent import (
     CuratedRecord,
     CurationAnswer,
     _parse_answer,
@@ -28,7 +28,7 @@ from core.agent.metadata_curator_agent import (
     construir_mensaje_curacion,
     validate_with_enrichers,
 )
-from core.clients.enrichers.base_enricher import EnricherServiceError
+from packages.bulk_import.clients.enrichers.base_enricher import EnricherServiceError
 
 
 @pytest.mark.unit
@@ -143,7 +143,7 @@ class TestStructuredAnswer:
     @pytest.mark.asyncio
     async def test_agent_returns_the_corrections(self):
         model = _FakeModel(CurationAnswer(records=[CuratedRecord(id="a.pdf", title="Nuevo", correction_notes="n")]))
-        with patch("core.agent.metadata_curator_agent._construir_modelo_curador", return_value=model):
+        with patch("packages.bulk_import.agent.metadata_curator_agent._construir_modelo_curador", return_value=model):
             agent = await build_metadata_curator_agent()
         result = await agent.ainvoke({"messages": [construir_mensaje_curacion([{"id": "a.pdf"}])]})
 
@@ -153,7 +153,7 @@ class TestStructuredAnswer:
 
     @pytest.mark.asyncio
     async def test_missing_structured_answer_is_a_format_error(self):
-        with patch("core.agent.metadata_curator_agent._construir_modelo_curador", return_value=_FakeModel(None)):
+        with patch("packages.bulk_import.agent.metadata_curator_agent._construir_modelo_curador", return_value=_FakeModel(None)):
             agent = await build_metadata_curator_agent()
         with pytest.raises(OutputParserException):
             await agent.ainvoke({"messages": [construir_mensaje_curacion([{"id": "a.pdf"}])]})
@@ -193,7 +193,7 @@ class TestValidateWithEnrichers:
             if isinstance(answer, Exception):
                 raise answer
             return answer
-        monkeypatch.setattr("core.agent.metadata_curator_agent._enrich_with", enrich)
+        monkeypatch.setattr("packages.bulk_import.agent.metadata_curator_agent._enrich_with", enrich)
         return await validate_with_enrichers.ainvoke(args)
 
     @pytest.mark.asyncio

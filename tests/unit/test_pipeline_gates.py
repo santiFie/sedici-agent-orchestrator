@@ -14,13 +14,13 @@ import pytest
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
-import core.graph as graph_module
-import core.subgraphs.crosswalk_dedup as crosswalk_dedup_module
-from core.clients.deduplicator_client import DeduplicatorApiError
-from core.errors.contract import ErrorCategory
-from core.errors.report import build_error
-from core.nodes.termination_node import build_termination
-from core.state import State
+import packages.bulk_import.graph as graph_module
+import packages.bulk_import.subgraphs.crosswalk_dedup as crosswalk_dedup_module
+from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError
+from packages.bulk_import.errors.contract import ErrorCategory
+from packages.bulk_import.errors.report import build_error
+from packages.bulk_import.nodes.termination_node import build_termination
+from packages.bulk_import.state import State
 
 
 # ---------------------------------------------------------------------------
@@ -120,12 +120,12 @@ async def test_crosswalk_dedup_stops_after_unresolved_dedup_error(monkeypatch, t
             calls.append(self.node_name)
             return Command(goto=END)
 
-    monkeypatch.setattr("core.errors.wiring.ErrorReview", UnresolvedReview)
+    monkeypatch.setattr("packages.bulk_import.errors.wiring.ErrorReview", UnresolvedReview)
 
     # Deduplicate real (con su error_handler), con el job fallando en el servidor (DEDUP_JOB_FAILED)
     client = AsyncMock()
     client.detect_duplicates.side_effect = DeduplicatorApiError("deduplicador no disponible")
-    monkeypatch.setattr("core.nodes.dedup_node.DeduplicatorClient", lambda: client)
+    monkeypatch.setattr("packages.bulk_import.nodes.dedup_node.DeduplicatorClient", lambda: client)
 
     dedup_output = tmp_path / "dedup.csv"
     subgraph = await crosswalk_dedup_module.build_crosswalk_dedup_subgraph()

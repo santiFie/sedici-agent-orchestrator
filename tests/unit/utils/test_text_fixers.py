@@ -7,7 +7,7 @@ Verifica cada corrector con ejemplos reales extraídos del CSV de prueba.
 
 import pytest
 
-from core.utils.text_fixers import (
+from packages.bulk_import.utils.text_fixers import (
     aplicar_correctores_programaticos,
     deduplicate_cyclic_text,
     fix_glued_words,

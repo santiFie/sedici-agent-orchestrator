@@ -1,5 +1,5 @@
 """
-Tests unitarios para el nodo Deduplicate (core/nodes/dedup_node.py).
+Tests unitarios para el nodo Deduplicate (packages/bulk_import/nodes/dedup_node.py).
 """
 
 import os
@@ -7,7 +7,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 import pytest
 import httpx
 
-from core.nodes.dedup_node import deduplicate, _log_csv_columns
+from packages.bulk_import.nodes.dedup_node import deduplicate, _log_csv_columns
 
 
 class TestDeduplicateNode:
@@ -33,7 +33,7 @@ class TestDeduplicateNode:
             b"source_1,sedici_1,95.0\n"
         )
 
-        with patch("core.nodes.dedup_node.DeduplicatorClient", return_value=AsyncMock()) as mock_client_cls:
+        with patch("packages.bulk_import.nodes.dedup_node.DeduplicatorClient", return_value=AsyncMock()) as mock_client_cls:
             mock_client = AsyncMock()
             mock_client.detect_duplicates.return_value = expected_bytes
             mock_client_cls.return_value = mock_client
@@ -69,7 +69,7 @@ class TestDeduplicateNode:
             "dedup_source_csv_path": str(paths["dedup_source"]),
             "dedup_output_csv_path": str(tmp_path / "dedup.csv"),
         }
-        with patch("core.nodes.dedup_node.DeduplicatorClient") as mock_client_cls:
+        with patch("packages.bulk_import.nodes.dedup_node.DeduplicatorClient") as mock_client_cls:
             mock_client = AsyncMock()
             mock_client.detect_duplicates.return_value = b"id_document1,id_document2,similarity\n"
             mock_client_cls.return_value = mock_client
@@ -104,7 +104,7 @@ class TestDeduplicateNode:
             "dedup_output_csv_path": str(tmp_path / "out.csv"),
         }
 
-        with patch("core.nodes.dedup_node.DeduplicatorClient", return_value=AsyncMock()) as mock_client_cls:
+        with patch("packages.bulk_import.nodes.dedup_node.DeduplicatorClient", return_value=AsyncMock()) as mock_client_cls:
             mock_client = AsyncMock()
             mock_client.detect_duplicates.side_effect = httpx.ConnectError("Deduplicator backend down")
             mock_client_cls.return_value = mock_client
@@ -120,7 +120,7 @@ class TestDeduplicateNode:
             "generic_source_csv_path": str(tmp_path / "b.csv"),
             "dedup_output_csv_path": str(tmp_path / "out.csv"),
         }
-        with patch("core.nodes.dedup_node.DeduplicatorClient", return_value=AsyncMock()) as mock_client_cls:
+        with patch("packages.bulk_import.nodes.dedup_node.DeduplicatorClient", return_value=AsyncMock()) as mock_client_cls:
             mock_client_cls.return_value.detect_duplicates.side_effect = KeyError("columna")
             with pytest.raises(KeyError):
                 await deduplicate(state)
@@ -133,8 +133,8 @@ class TestDeduplicateNode:
             "generic_source_csv_path": str(tmp_path / "b.csv"),
             "dedup_output_csv_path": str(tmp_path / "out.csv"),
         }
-        with patch("core.nodes.dedup_node.DeduplicatorClient", return_value=AsyncMock()) as mock_client_cls, \
-             patch("core.nodes.dedup_node._save_csv", side_effect=OSError("disco lleno")):
+        with patch("packages.bulk_import.nodes.dedup_node.DeduplicatorClient", return_value=AsyncMock()) as mock_client_cls, \
+             patch("packages.bulk_import.nodes.dedup_node._save_csv", side_effect=OSError("disco lleno")):
             mock_client_cls.return_value.detect_duplicates.return_value = b"id\n"
             result = await deduplicate(state)
         assert result["termination"]["code"] == "DEDUP_OUTPUT_WRITE_FAILED"

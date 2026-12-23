@@ -2,7 +2,7 @@
 Contrato de un run de importación masiva (`kind = "bulk_import"`).
 
 Lo comparten la api (que valida los parámetros y guarda los archivos) y el
-worker-pipeline (que arma el input del grafo). No importa `core`: la api corre
+worker-pipeline (que arma el input del grafo). No importa `packages.bulk_import`: la api corre
 en la imagen 1.
 
 `run.input` guarda los parámetros del formulario y los nombres de los archivos

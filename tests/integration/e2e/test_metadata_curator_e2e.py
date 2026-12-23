@@ -21,12 +21,12 @@ import tempfile
 from typing import Any
 import pytest
 
-from core.agent.metadata_curator_agent import (
+from packages.bulk_import.agent.metadata_curator_agent import (
     construir_mensaje_curacion,
 )
-from core.nodes.curation_nodes import _calcular_anomalias_restantes
-from core.utils.config import config
-from core.utils.text_fixers import aplicar_correctores_programaticos
+from packages.bulk_import.nodes.curation_nodes import _calcular_anomalias_restantes
+from packages.bulk_import.utils.config import config
+from packages.bulk_import.utils.text_fixers import aplicar_correctores_programaticos
 
 
 _CACHE_CSV_JAIO = "/tmp/source_from_pdfs_jaio.csv"
@@ -82,7 +82,7 @@ def _cargar_csv_jaio() -> list[dict]:
     if not _hay_metadata_extractor():
         pytest.skip("Metadata Extractor no disponible en la URL configurada.")
 
-    from core.nodes.ingest_nodes import pdf_ingest_node
+    from packages.bulk_import.nodes.ingest_nodes import pdf_ingest_node
     import shutil
 
     workspace_dir = tempfile.mkdtemp(prefix="test_curator_jaio_")
@@ -112,7 +112,7 @@ def agente_curador_fixture():
     """Construye el agente curador real para las pruebas E2E."""
     if not _tiene_api_key_llm():
         pytest.skip("No hay API key de LLM disponible para pruebas E2E.")
-    from core.agent.metadata_curator_agent import build_metadata_curator_agent
+    from packages.bulk_import.agent.metadata_curator_agent import build_metadata_curator_agent
     return asyncio.run(build_metadata_curator_agent())
 
 

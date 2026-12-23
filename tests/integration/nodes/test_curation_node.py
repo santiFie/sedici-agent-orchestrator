@@ -28,7 +28,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from core.nodes.curation_nodes import curate_metadata_node
+from packages.bulk_import.nodes.curation_nodes import curate_metadata_node
 
 # ---------------------------------------------------------------------------
 # Configuración
@@ -96,7 +96,7 @@ class TestCurationDesdeCsvExistente:
         # Mockear el agente para que devuelva respuesta vacía
         # (verificamos solo el comportamiento de Capa 1 y 2a)
         with patch(
-            "core.nodes.curation_nodes.build_metadata_curator_agent",
+            "packages.bulk_import.nodes.curation_nodes.build_metadata_curator_agent",
             new_callable=AsyncMock,
         ) as mock_build:
             mock_agente = AsyncMock()
@@ -175,7 +175,7 @@ class TestCurationDesdeCsvExistente:
         }
 
         with patch(
-            "core.nodes.curation_nodes.build_metadata_curator_agent",
+            "packages.bulk_import.nodes.curation_nodes.build_metadata_curator_agent",
             new_callable=AsyncMock,
         ) as mock_build:
             mock_agente = AsyncMock()
@@ -218,7 +218,7 @@ class TestCurationDesdeCsvExistente:
         }
 
         with patch(
-            "core.nodes.curation_nodes.build_metadata_curator_agent",
+            "packages.bulk_import.nodes.curation_nodes.build_metadata_curator_agent",
             new_callable=AsyncMock,
         ) as mock_build:
             mock_agente = AsyncMock()
@@ -271,7 +271,7 @@ class TestCurationDesdeCsvSintetico:
         }
 
         with patch(
-            "core.nodes.curation_nodes.build_metadata_curator_agent",
+            "packages.bulk_import.nodes.curation_nodes.build_metadata_curator_agent",
             new_callable=AsyncMock,
         ) as mock_build:
             asyncio.run(curate_metadata_node(state))
@@ -326,7 +326,7 @@ class TestCurationDesdeCsvSintetico:
         }
 
         with patch(
-            "core.nodes.curation_nodes.build_metadata_curator_agent",
+            "packages.bulk_import.nodes.curation_nodes.build_metadata_curator_agent",
             new_callable=AsyncMock,
         ) as mock_build:
             mock_agente = AsyncMock()
@@ -381,7 +381,7 @@ class TestCurationDesdeCsvSintetico:
 
         # El agente devuelve lista vacía → no corrige nada → fila sospechosa queda marcada
         with patch(
-            "core.nodes.curation_nodes.build_metadata_curator_agent",
+            "packages.bulk_import.nodes.curation_nodes.build_metadata_curator_agent",
             new_callable=AsyncMock,
         ) as mock_build:
             mock_agente = AsyncMock()
@@ -437,7 +437,7 @@ class TestCuracionDesdeExtraccion:
 
     @pytest.fixture(scope="class")
     def servicios_activos(self):
-        from core.utils.config import config
+        from packages.bulk_import.utils.config import config
 
         if not _servicio_disponible("localhost", 9003):
             pytest.skip("MinIO no disponible en localhost:9003.")
@@ -459,7 +459,7 @@ class TestCuracionDesdeExtraccion:
         que el CSV curado existe y contiene las correcciones esperadas.
         """
         import tempfile
-        from core.nodes.ingest_nodes import pdf_ingest_node
+        from packages.bulk_import.nodes.ingest_nodes import pdf_ingest_node
 
         workspace_dir = tempfile.mkdtemp(prefix="test_extraccion_curacion_")
         state = {

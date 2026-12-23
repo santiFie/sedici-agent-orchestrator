@@ -28,13 +28,13 @@ import requests
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command, TimeoutPolicy
 
-import core.clients.dspace_import_client as client_module
-import core.errors.profiles as profiles_module
-import core.nodes.dspace_target_node as target_node_module
-import core.nodes.import_node as import_node_module
-import core.subgraphs.export as export_module
-from core.clients.dspace_import_client import ImportRun
-from core.nodes.import_node import import_to_dspace
+import packages.bulk_import.clients.dspace_import_client as client_module
+import packages.bulk_import.errors.profiles as profiles_module
+import packages.bulk_import.nodes.dspace_target_node as target_node_module
+import packages.bulk_import.nodes.import_node as import_node_module
+import packages.bulk_import.subgraphs.export as export_module
+from packages.bulk_import.clients.dspace_import_client import ImportRun
+from packages.bulk_import.nodes.import_node import import_to_dspace
 
 
 VALID_COLLECTION = "556c4151-fbb8-4b3a-84b5-d2a8eb12a19f"

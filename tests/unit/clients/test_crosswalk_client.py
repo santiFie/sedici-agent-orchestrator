@@ -1,5 +1,5 @@
 """
-Tests unitarios para CrosswalkClient (core/clients/crosswalk_client.py).
+Tests unitarios para CrosswalkClient (packages/bulk_import/clients/crosswalk_client.py).
 
 Verifica:
   - Inicialización y herencia de JwtRestClient.
@@ -18,9 +18,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 import httpx
 
-from core.clients.base_client import JwtRestClient
-from core.clients.crosswalk_client import CrosswalkApiError, CrosswalkClient
-from core.utils.config import config
+from packages.bulk_import.clients.base_client import JwtRestClient
+from packages.bulk_import.clients.crosswalk_client import CrosswalkApiError, CrosswalkClient
+from packages.bulk_import.utils.config import config
 
 
 # Garantizar compatibilidad si el método de polling es referenciado como _poll_for_result
@@ -78,7 +78,7 @@ class TestCrosswalkClientAuthentication:
         mock_response.json.return_value = {"access": "jwt-access-token-123", "refresh": "ref-xyz"}
 
         with patch.object(client._session, "post", return_value=mock_response) as mock_post, \
-             patch("core.clients.base_client.config") as mock_config:
+             patch("packages.bulk_import.clients.base_client.config") as mock_config:
             mock_config.CROSSWALK_API_USERNAME = "test_user"
             mock_config.CROSSWALK_API_PASSWORD = "test_password"
 
@@ -98,7 +98,7 @@ class TestCrosswalkClientAuthentication:
     @pytest.mark.asyncio
     async def test_login_missing_credentials_raises_error(self):
         client = CrosswalkClient()
-        with patch("core.clients.base_client.config") as mock_config:
+        with patch("packages.bulk_import.clients.base_client.config") as mock_config:
             mock_config.CROSSWALK_API_USERNAME = None
             mock_config.CROSSWALK_API_PASSWORD = None
 
@@ -114,7 +114,7 @@ class TestCrosswalkClientAuthentication:
         mock_response.text = "Credenciales incorrectas"
 
         with patch.object(client._session, "post", return_value=mock_response), \
-             patch("core.clients.base_client.config") as mock_config:
+             patch("packages.bulk_import.clients.base_client.config") as mock_config:
             mock_config.CROSSWALK_API_USERNAME = "user"
             mock_config.CROSSWALK_API_PASSWORD = "wrong"
 
@@ -299,7 +299,7 @@ class TestCrosswalkClientErrorHandling:
                 raise
 
         with patch.object(client._session, "post", side_effect=post_with_auth_refresh), \
-             patch("core.clients.base_client.config") as mock_config:
+             patch("packages.bulk_import.clients.base_client.config") as mock_config:
             mock_config.CROSSWALK_API_USERNAME = "user"
             mock_config.CROSSWALK_API_PASSWORD = "pass"
 
@@ -367,7 +367,7 @@ class TestCrosswalkClientFullFlow:
 
         with patch.object(client._session, "post", side_effect=mock_post), \
              patch.object(client._session, "get", side_effect=mock_get), \
-             patch("core.clients.base_client.config") as mock_config:
+             patch("packages.bulk_import.clients.base_client.config") as mock_config:
             mock_config.CROSSWALK_API_USERNAME = "user_api"
             mock_config.CROSSWALK_API_PASSWORD = "pass_api"
 

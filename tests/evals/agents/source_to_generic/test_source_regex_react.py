@@ -22,9 +22,9 @@ from typing import Any
 import pytest
 from langsmith import testing as t
 
-from core.nodes.source_to_generic.node import _phase2b_react_regex
-from core.utils.config import config
-from core.utils.get_local_model import FallbackLLM
+from packages.bulk_import.nodes.source_to_generic.node import _phase2b_react_regex
+from packages.bulk_import.utils.config import config
+from packages.bulk_import.utils.get_local_model import FallbackLLM
 from tests.evals.metrics.source_to_generic_metrics import eval_regex_react_quality
 
 CASES_FILE_PATH = (

@@ -22,11 +22,11 @@ import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 
-import core.subgraphs.crosswalk_dedup as crosswalk_dedup_module
-from core.nodes.setup_node import setup_workspace
-from core.nodes.termination_node import finalize_pipeline
-from core.state import State
-from core.utils.config import config
+import packages.bulk_import.subgraphs.crosswalk_dedup as crosswalk_dedup_module
+from packages.bulk_import.nodes.setup_node import setup_workspace
+from packages.bulk_import.nodes.termination_node import finalize_pipeline
+from packages.bulk_import.state import State
+from packages.bulk_import.utils.config import config
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DATA = PROJECT_ROOT / "tests" / "data" / "crosswalk_dedup"

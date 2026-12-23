@@ -10,8 +10,8 @@ from langsmith.evaluation import EvaluationResult
 
 PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 MCP_SRC_PATH = os.path.join(PROJECT_ROOT, "MCPs", "Deduplicator MCP", "src")
-CORE_MODULE_PATH = os.path.join(PROJECT_ROOT, "core")
-CROSSWALK_MODULE_PATH = os.path.join(PROJECT_ROOT, "core", "scripts", "crosswalk")
+CORE_MODULE_PATH = os.path.join(PROJECT_ROOT, "packages", "bulk_import")
+CROSSWALK_MODULE_PATH = os.path.join(PROJECT_ROOT, "packages", "bulk_import", "scripts", "crosswalk")
 CONFIGS_DIR = os.path.join(CROSSWALK_MODULE_PATH, "configs")
 DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "data"))
 
@@ -21,7 +21,7 @@ for _path in (PROJECT_ROOT, MCP_SRC_PATH, CORE_MODULE_PATH, CROSSWALK_MODULE_PAT
     if _path not in sys.path:
         sys.path.insert(0, _path)
 
-from core.graph import generate_source_crosswalk_config
+from packages.bulk_import.graph import generate_source_crosswalk_config
 
 SOURCE_NAME = "springer"
 SOURCE_DATA_PATH = "./data/"

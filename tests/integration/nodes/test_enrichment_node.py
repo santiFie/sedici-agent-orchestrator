@@ -12,8 +12,8 @@ import pandas as pd
 import pytest
 from unittest.mock import MagicMock, patch
 
-from core.nodes.enrichment_nodes import enrich_metadata_node, route_enrichment
-from core.clients.enrichers.base_enricher import BaseEnricher
+from packages.bulk_import.nodes.enrichment_nodes import enrich_metadata_node, route_enrichment
+from packages.bulk_import.clients.enrichers.base_enricher import BaseEnricher
 
 
 def test_route_enrichment():
@@ -57,8 +57,8 @@ async def test_enrich_metadata_node_updates_generic_csv():
             "doi": "10.1000/xyz123",
         }
 
-        with patch("core.nodes.enrichment_nodes.EnricherFactory.create") as mock_factory, \
-             patch("core.nodes.enrichment_nodes._check_provider_health") as mock_health:
+        with patch("packages.bulk_import.nodes.enrichment_nodes.EnricherFactory.create") as mock_factory, \
+             patch("packages.bulk_import.nodes.enrichment_nodes._check_provider_health") as mock_health:
 
             mock_health.return_value = {
                 "crossref": True,

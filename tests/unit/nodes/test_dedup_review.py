@@ -1,5 +1,5 @@
 """
-Tests de `core/nodes/dedup_review.py`: opciones y evidencia de `ErrorReview[Deduplicate]` sin agente.
+Tests de `packages/bulk_import/nodes/dedup_review.py`: opciones y evidencia de `ErrorReview[Deduplicate]` sin agente.
 
 El flujo completo (interrupt, reanudación y reintento) está en
 `tests/unit/test_hitl_resume_determinism.py` y `tests/unit/errors/test_escalation_graph.py`.
@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from core.errors.report import build_error
-from core.nodes.dedup_review import (
+from packages.bulk_import.errors.report import build_error
+from packages.bulk_import.nodes.dedup_review import (
     DEDUP_REVIEW_OPTIONS,
     ManualCsvOption,
     dedup_rejection_presenter,

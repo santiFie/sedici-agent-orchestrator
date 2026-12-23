@@ -8,7 +8,7 @@ triaje completo con datos reales extraídos del CSV de prueba.
 
 import pytest
 
-from core.utils.heuristic_detectors import (
+from packages.bulk_import.utils.heuristic_detectors import (
     analizar_fila,
     calcular_estadisticas_lote,
     calcular_score_anomalia,

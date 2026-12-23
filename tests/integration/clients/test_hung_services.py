@@ -36,18 +36,18 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import TimeoutPolicy
 
-import core.errors.profiles as profiles_module
-import core.subgraphs.export as export_module
+import packages.bulk_import.errors.profiles as profiles_module
+import packages.bulk_import.subgraphs.export as export_module
 import mcps.dspace_mcp.src.dspace_client as dspace_client_module
-from core.clients.base_client import DEFAULT_HTTP_TIMEOUT
-from core.clients.crosswalk_client import CrosswalkClient
-from core.clients.dspace_import_client import DSpaceCredentials, classify_dspace_error
-from core.errors.transient import is_transient
-from core.errors.wiring import add_error_edges, add_node
-from core.nodes.crosswalk_nodes import map_source_to_generic
-from core.nodes.dspace_target_node import validate_dspace_target
-from core.state import State
-from core.utils.config import config
+from packages.bulk_import.clients.base_client import DEFAULT_HTTP_TIMEOUT
+from packages.bulk_import.clients.crosswalk_client import CrosswalkClient
+from packages.bulk_import.clients.dspace_import_client import DSpaceCredentials, classify_dspace_error
+from packages.bulk_import.errors.transient import is_transient
+from packages.bulk_import.errors.wiring import add_error_edges, add_node
+from packages.bulk_import.nodes.crosswalk_nodes import map_source_to_generic
+from packages.bulk_import.nodes.dspace_target_node import validate_dspace_target
+from packages.bulk_import.state import State
+from packages.bulk_import.utils.config import config
 
 pytestmark = pytest.mark.integration
 
@@ -177,7 +177,7 @@ async def test_validate_dspace_target_on_hung_dspace_raises(hung_server, monkeyp
     """`ValidateDspaceTarget` con DSpace colgado libera el hilo y deja escapar el timeout, para su RetryPolicy (H6)."""
     monkeypatch.setattr(dspace_client_module, "DEFAULT_TIMEOUT", (0.5, 0.5))
     monkeypatch.setattr(
-        "core.nodes.dspace_target_node.read_dspace_credentials",
+        "packages.bulk_import.nodes.dspace_target_node.read_dspace_credentials",
         lambda: DSpaceCredentials(base_url=hung_server.url, email="a@b.c", password="x"),
     )
 
@@ -201,7 +201,7 @@ async def test_export_subgraph_node_timeout_on_hung_dspace(hung_server, monkeypa
     )
     monkeypatch.setattr(dspace_client_module, "DEFAULT_TIMEOUT", (2.0, 2.0))  # el hilo termina solo a los 2 s
     monkeypatch.setattr(
-        "core.nodes.dspace_target_node.read_dspace_credentials",
+        "packages.bulk_import.nodes.dspace_target_node.read_dspace_credentials",
         lambda: DSpaceCredentials(base_url=hung_server.url, email="a@b.c", password="x"),
     )
 
@@ -272,7 +272,7 @@ class _ScriptedServer:
 @pytest.mark.asyncio
 async def test_enricher_waits_for_retry_after_then_succeeds():
     """Un 429 con `Retry-After: 1` se espera ~1 s (el backoff fijo anterior esperaba 2 s o más) y el segundo intento responde."""
-    from core.clients.enrichers.crossref_enricher import CrossrefEnricher
+    from packages.bulk_import.clients.enrichers.crossref_enricher import CrossrefEnricher
 
     server = _ScriptedServer([(429, {"Retry-After": "1"}, {}), (200, {}, CROSSREF_BODY)])
     enricher = CrossrefEnricher(email="t@example.org")
@@ -293,8 +293,8 @@ async def test_enricher_waits_for_retry_after_then_succeeds():
 @pytest.mark.asyncio
 async def test_enricher_does_not_retry_permanent_errors():
     """Un 401 no se repite: un solo pedido y se informa como error del servicio."""
-    from core.clients.enrichers.base_enricher import EnricherServiceError
-    from core.clients.enrichers.crossref_enricher import CrossrefEnricher
+    from packages.bulk_import.clients.enrichers.base_enricher import EnricherServiceError
+    from packages.bulk_import.clients.enrichers.crossref_enricher import CrossrefEnricher
 
     server = _ScriptedServer([(401, {}, {})])
     enricher = CrossrefEnricher(email="t@example.org")
@@ -382,7 +382,7 @@ def _csv_files(tmp_path) -> tuple[str, str]:
 @pytest.mark.asyncio
 async def test_dedup_job_that_stops_advancing_fails_and_is_cancelled(tmp_path):
     """El job llega al 20 % y se cuelga: falla a los `stall_timeout`, con el job_id, y se pide cancelarlo."""
-    from core.clients.deduplicator_client import DeduplicatorApiError, DeduplicatorClient
+    from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError, DeduplicatorClient
 
     server = _JobServer([5.0, 10.0, 20.0])
     seen: list[float] = []
@@ -405,7 +405,7 @@ async def test_dedup_job_that_stops_advancing_fails_and_is_cancelled(tmp_path):
 @pytest.mark.asyncio
 async def test_dedup_job_that_keeps_advancing_is_not_cut_off_by_the_stall_timeout(tmp_path):
     """El job dura 1,5 s contra un `stall_timeout` de 0,4 s, pero avanza en cada consulta: termina bien."""
-    from core.clients.deduplicator_client import DeduplicatorClient
+    from packages.bulk_import.clients.deduplicator_client import DeduplicatorClient
 
     server = _JobServer([float(i) for i in range(1, 30)], finish=True)
     try:

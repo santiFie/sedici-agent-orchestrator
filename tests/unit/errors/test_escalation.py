@@ -27,19 +27,19 @@ from litellm.types.router import RouterRateLimitError
 from minio.error import S3Error
 from urllib3.exceptions import ConnectTimeoutError, MaxRetryError, NewConnectionError
 
-from core.clients.crosswalk_client import CrosswalkApiError
-from core.clients.deduplicator_client import DeduplicatorApiError
-from core.errors.catalog import ERROR_CODES
-from core.errors.classifiers import classify_deduplicate, classify_llm, classify_pdf_ingest, crosswalk_classifier
-from core.errors.contract import ErrorCategory, ErrorContract
-from core.errors.escalation import (
+from packages.bulk_import.clients.crosswalk_client import CrosswalkApiError
+from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError
+from packages.bulk_import.errors.catalog import ERROR_CODES
+from packages.bulk_import.errors.classifiers import classify_deduplicate, classify_llm, classify_pdf_ingest, crosswalk_classifier
+from packages.bulk_import.errors.contract import ErrorCategory, ErrorContract
+from packages.bulk_import.errors.escalation import (
     error_destinations,
     escalation_target,
     make_error_router,
 )
-from core.errors.handler import error_handler
-from core.errors.intent import CONTINUE, RETRY, TERMINATE, resume_at
-from core.errors.profiles import (
+from packages.bulk_import.errors.handler import error_handler
+from packages.bulk_import.errors.intent import CONTINUE, RETRY, TERMINATE, resume_at
+from packages.bulk_import.errors.profiles import (
     NODE_PROFILES,
     NodeKind,
     get_profile,
@@ -49,13 +49,13 @@ from core.errors.profiles import (
     review_node_name,
     reviewed_node,
 )
-from core.errors.report import build_error, escalate, merge_node_errors
-from core.errors.transient import is_transient
-from core.utils.llm_errors import LLMNotConfiguredError
-from core.subgraphs.crosswalk_dedup import build_crosswalk_dedup_subgraph
-from core.subgraphs.enrichment import build_enrichment_subgraph
-from core.subgraphs.export import build_export_subgraph
-from core.subgraphs.ingest import build_ingest_subgraph
+from packages.bulk_import.errors.report import build_error, escalate, merge_node_errors
+from packages.bulk_import.errors.transient import is_transient
+from packages.bulk_import.utils.llm_errors import LLMNotConfiguredError
+from packages.bulk_import.subgraphs.crosswalk_dedup import build_crosswalk_dedup_subgraph
+from packages.bulk_import.subgraphs.enrichment import build_enrichment_subgraph
+from packages.bulk_import.subgraphs.export import build_export_subgraph
+from packages.bulk_import.subgraphs.ingest import build_ingest_subgraph
 
 
 def _http_error(status: int) -> requests.HTTPError:
@@ -406,7 +406,7 @@ def dedup_with_agent(monkeypatch):
     """
     import dataclasses
 
-    import core.errors.profiles as profiles
+    import packages.bulk_import.errors.profiles as profiles
 
     profile = dataclasses.replace(profiles._PROFILES["Deduplicate"], agent="RecoveryAgent")
     monkeypatch.setitem(profiles._PROFILES, "Deduplicate", profile)
@@ -418,7 +418,7 @@ def map_source_without_review(monkeypatch):
     """Desde H6 todos los nodos externos tienen ErrorReview: el caso sin revisión se prueba con un perfil de prueba."""
     import dataclasses
 
-    import core.errors.profiles as profiles
+    import packages.bulk_import.errors.profiles as profiles
 
     profile = dataclasses.replace(profiles._PROFILES["MapSourceToGeneric"], review=False)
     monkeypatch.setitem(profiles._PROFILES, "MapSourceToGeneric", profile)

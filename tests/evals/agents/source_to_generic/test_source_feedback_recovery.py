@@ -21,8 +21,8 @@ from typing import Any
 import pytest
 from langsmith import testing as t
 
-from core.nodes.source_to_generic.node import SourceToGenericCrosswalkGenerator
-from core.utils.config import config
+from packages.bulk_import.nodes.source_to_generic.node import SourceToGenericCrosswalkGenerator
+from packages.bulk_import.utils.config import config
 from tests.evals.metrics.source_to_generic_metrics import (
     eval_feedback_recovery,
     eval_header_fidelity,

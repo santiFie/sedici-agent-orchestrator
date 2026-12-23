@@ -1,5 +1,5 @@
 """
-Tests unitarios para el nodo SetupWorkspace (core/nodes/setup_node.py).
+Tests unitarios para el nodo SetupWorkspace (packages/bulk_import/nodes/setup_node.py).
 """
 
 import os
@@ -7,7 +7,7 @@ from datetime import datetime
 from unittest.mock import patch
 import pytest
 
-from core.nodes.setup_node import setup_workspace, _build_workspace_dir
+from packages.bulk_import.nodes.setup_node import setup_workspace, _build_workspace_dir
 
 
 class TestSetupWorkspaceNode:

@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from core.clients.enrichers.base_enricher import EnricherServiceError
-from core.clients.enrichers.doi_negotiation_enricher import DOINegotiationEnricher
+from packages.bulk_import.clients.enrichers.base_enricher import EnricherServiceError
+from packages.bulk_import.clients.enrichers.doi_negotiation_enricher import DOINegotiationEnricher
 
 
 def _enricher(answer) -> DOINegotiationEnricher:

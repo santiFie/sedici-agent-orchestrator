@@ -21,14 +21,14 @@ import pandas as pd
 import pytest
 import pytest_asyncio
 
-from core.clients.crosswalk_client import CrosswalkClient
-from core.clients.deduplicator_client import DeduplicatorClient
-from core.utils.config import config
+from packages.bulk_import.clients.crosswalk_client import CrosswalkClient
+from packages.bulk_import.clients.deduplicator_client import DeduplicatorClient
+from packages.bulk_import.utils.config import config
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DATA = PROJECT_ROOT / "tests" / "data" / "crosswalk_dedup"
 SEDICI_EXPORT = DATA / "repository" / "export_10915_all.csv"
-SEDICI_TO_GENERIC = PROJECT_ROOT / "core" / "scripts" / "crosswalk" / "configs" / "export_10915_crosswalkconfig.json"
+SEDICI_TO_GENERIC = PROJECT_ROOT / "packages" / "bulk_import" / "scripts" / "crosswalk" / "configs" / "export_10915_crosswalkconfig.json"
 SOURCE_GENERIC = DATA / "generic_inputs" / "pdf_ingest_output.csv"
 
 SEDICI_ROWS = 10_000

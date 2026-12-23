@@ -1,5 +1,5 @@
 """
-Tests para CrossrefEnricher (core/clients/enrichers/crossref_enricher.py).
+Tests para CrossrefEnricher (packages/bulk_import/clients/enrichers/crossref_enricher.py).
 
 Ejecutar tests unitarios (mock):
     pytest tests/enrichers/test_crossref_enricher.py -v
@@ -17,8 +17,8 @@ PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
-from core.clients.enrichers.base_enricher import EnricherServiceError
-from core.clients.enrichers.crossref_enricher import CrossrefEnricher
+from packages.bulk_import.clients.enrichers.base_enricher import EnricherServiceError
+from packages.bulk_import.clients.enrichers.crossref_enricher import CrossrefEnricher
 
 
 def _async_client_class():
@@ -85,7 +85,7 @@ def _mock_response(json_data, status_code=200):
 class TestEnrichByDoi:
 
     @pytest.mark.asyncio
-    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    @patch("packages.bulk_import.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
     async def test_returns_metadata_when_doi_found(self, MockSession):
         work = _make_crossref_work()
         resp_data = _make_crossref_response(work)
@@ -106,7 +106,7 @@ class TestEnrichByDoi:
         assert result["sedici.relation.journalTitle"] == "Nature Physics"
 
     @pytest.mark.asyncio
-    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    @patch("packages.bulk_import.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
     async def test_strips_doi_url_prefix(self, MockSession):
         mock_resp = _mock_response(_make_crossref_response(_make_crossref_work()))
         session_instance = MockSession.return_value
@@ -120,7 +120,7 @@ class TestEnrichByDoi:
         assert "doi.org" not in call_args
 
     @pytest.mark.asyncio
-    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    @patch("packages.bulk_import.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
     async def test_strips_dx_doi_prefix(self, MockSession):
         mock_resp = _mock_response(_make_crossref_response(_make_crossref_work()))
         session_instance = MockSession.return_value
@@ -134,7 +134,7 @@ class TestEnrichByDoi:
         assert "dx.doi.org" not in call_args
 
     @pytest.mark.asyncio
-    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    @patch("packages.bulk_import.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
     async def test_returns_empty_when_doi_is_empty(self, MockSession):
         enricher = CrossrefEnricher(email="test@example.com")
         result = await enricher.enrich_by_doi("")
@@ -144,7 +144,7 @@ class TestEnrichByDoi:
         session_instance.get.assert_not_called()
 
     @pytest.mark.asyncio
-    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    @patch("packages.bulk_import.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
     async def test_returns_empty_when_status_not_ok(self, MockSession):
         mock_resp = _mock_response({"status": "error"})
         session_instance = MockSession.return_value
@@ -156,7 +156,7 @@ class TestEnrichByDoi:
         assert result == {}
 
     @pytest.mark.asyncio
-    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    @patch("packages.bulk_import.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
     async def test_returns_empty_fields_when_message_missing(self, MockSession):
         mock_resp = _mock_response({"status": "ok"})
         session_instance = MockSession.return_value
@@ -170,7 +170,7 @@ class TestEnrichByDoi:
         assert result == {}
 
     @pytest.mark.asyncio
-    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    @patch("packages.bulk_import.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
     async def test_request_exception_is_a_service_error(self, MockSession):
         import httpx
         session_instance = MockSession.return_value
@@ -181,7 +181,7 @@ class TestEnrichByDoi:
             await enricher.enrich_by_doi("10.1000/fake-doi")
 
     @pytest.mark.asyncio
-    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    @patch("packages.bulk_import.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
     async def test_handles_multiple_authors(self, MockSession):
         work = _make_crossref_work(authors=[
             {"given": "Alice", "family": "Smith"},
@@ -197,7 +197,7 @@ class TestEnrichByDoi:
         assert result["sedici.creator.person"] == "Smith, Alice || Jones, Bob"
 
     @pytest.mark.asyncio
-    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    @patch("packages.bulk_import.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
     async def test_handles_empty_authors(self, MockSession):
         work = _make_crossref_work(authors=[])
         mock_resp = _mock_response(_make_crossref_response(work))
@@ -211,7 +211,7 @@ class TestEnrichByDoi:
         assert "sedici.creator.person" not in result
 
     @pytest.mark.asyncio
-    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    @patch("packages.bulk_import.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
     async def test_handles_empty_container_title(self, MockSession):
         work = _make_crossref_work(container_title=[])
         mock_resp = _mock_response(_make_crossref_response(work))
@@ -266,7 +266,7 @@ class TestExtractRelevantFields:
 class TestGetAndRetry:
 
     @pytest.mark.asyncio
-    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    @patch("packages.bulk_import.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
     async def test_returns_empty_dict_on_404(self, MockSession):
         mock_resp = _mock_response({}, status_code=404)
         session_instance = MockSession.return_value
@@ -278,7 +278,7 @@ class TestGetAndRetry:
         assert result == {}
 
     @pytest.mark.asyncio
-    @patch("core.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
+    @patch("packages.bulk_import.clients.enrichers.base_enricher.httpx.AsyncClient", new_callable=_async_client_class)
     async def test_raises_on_500(self, MockSession):
         import httpx
         mock_resp = MagicMock()

@@ -1,5 +1,5 @@
 """
-Tests unitarios para el nodo ValidateInputCSVs (core/nodes/validation_node.py).
+Tests unitarios para el nodo ValidateInputCSVs (packages/bulk_import/nodes/validation_node.py).
 
 Cubre:
   - CSVs válidos de Source y SEDICI pasan sin error.
@@ -20,8 +20,8 @@ import re
 import pandas as pd
 import pytest
 
-from core.nodes.validation_node import validate_input_csvs_node
-from core.state import State
+from packages.bulk_import.nodes.validation_node import validate_input_csvs_node
+from packages.bulk_import.state import State
 
 
 def _assert_reported(updates: dict, code: str, message_pattern: str, file: str) -> None:

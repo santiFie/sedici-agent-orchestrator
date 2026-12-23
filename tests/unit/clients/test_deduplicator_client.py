@@ -1,5 +1,5 @@
 """
-Tests unitarios para DeduplicatorClient (core/clients/deduplicator_client.py).
+Tests unitarios para DeduplicatorClient (packages/bulk_import/clients/deduplicator_client.py).
 
 Verifica:
   - Inicialización y herencia de JwtRestClient.
@@ -16,8 +16,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 import httpx
 
-from core.clients.base_client import JwtRestClient
-from core.clients.deduplicator_client import DeduplicatorApiError, DeduplicatorClient
+from packages.bulk_import.clients.base_client import JwtRestClient
+from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError, DeduplicatorClient
 
 
 class TestDeduplicatorClientInitialization:
@@ -61,7 +61,7 @@ class TestDeduplicatorClientAuthentication:
         mock_login_resp.json.return_value = {"access": "dedup-jwt-token-abc"}
 
         with patch.object(client._session, "post", return_value=mock_login_resp) as mock_post, \
-             patch("core.clients.base_client.config") as mock_config:
+             patch("packages.bulk_import.clients.base_client.config") as mock_config:
             mock_config.CROSSWALK_API_USERNAME = "dedup_user"
             mock_config.CROSSWALK_API_PASSWORD = "dedup_password"
 
@@ -81,7 +81,7 @@ class TestDeduplicatorClientAuthentication:
     @pytest.mark.asyncio
     async def test_login_missing_credentials_raises_deduplicator_api_error(self):
         client = DeduplicatorClient()
-        with patch("core.clients.base_client.config") as mock_config:
+        with patch("packages.bulk_import.clients.base_client.config") as mock_config:
             mock_config.CROSSWALK_API_USERNAME = None
             mock_config.CROSSWALK_API_PASSWORD = None
 
@@ -287,7 +287,7 @@ class TestDeduplicatorClientFullFlow:
 
         with patch.object(client._session, "post", side_effect=mock_post), \
              patch.object(client._session, "get", side_effect=mock_get), \
-             patch("core.clients.base_client.config") as mock_config:
+             patch("packages.bulk_import.clients.base_client.config") as mock_config:
             mock_config.CROSSWALK_API_USERNAME = "dedup_user"
             mock_config.CROSSWALK_API_PASSWORD = "dedup_pass"
 

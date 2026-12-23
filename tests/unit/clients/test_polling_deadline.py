@@ -12,8 +12,8 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
-from core.clients.crosswalk_client import CrosswalkApiError, CrosswalkClient
-from core.clients.deduplicator_client import DeduplicatorApiError, DeduplicatorClient
+from packages.bulk_import.clients.crosswalk_client import CrosswalkApiError, CrosswalkClient
+from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError, DeduplicatorClient
 
 REQUEST_SECONDS = 0.05
 

@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from core.nodes.target_crosswalk_agent.helpers import (
+from packages.bulk_import.nodes.target_crosswalk_agent.helpers import (
     get_valid_sedici_fields,
     load_sedici_catalog,
 )

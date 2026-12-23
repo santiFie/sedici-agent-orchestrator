@@ -1,7 +1,7 @@
 """
 Tests de integración para el subgrafo de Ingesta.
 
-Módulo bajo prueba: core/subgraphs/ingest.py
+Módulo bajo prueba: packages/bulk_import/subgraphs/ingest.py
 Subgrafo: IngestSubgraph
 
 Topología del subgrafo:
@@ -23,10 +23,10 @@ from urllib.parse import urlparse
 import pandas as pd
 import pytest
 
-from core.subgraphs.ingest import build_ingest_subgraph
-from core.nodes.ingest_nodes import route_input_source
-from core.state import State
-from core.utils.config import config
+from packages.bulk_import.subgraphs.ingest import build_ingest_subgraph
+from packages.bulk_import.nodes.ingest_nodes import route_input_source
+from packages.bulk_import.state import State
+from packages.bulk_import.utils.config import config
 
 
 # ---------------------------------------------------------------------------

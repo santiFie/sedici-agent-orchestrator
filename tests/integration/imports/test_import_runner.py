@@ -18,8 +18,8 @@ from langgraph.graph import END, START, StateGraph
 from typing_extensions import NotRequired
 
 from apps.worker.pipeline_runner import run_segment
-from core.state import State
-from core.utils.hitl import HitlOption, HitlRequest, ask_human
+from packages.bulk_import.state import State
+from packages.bulk_import.utils.hitl import HitlOption, HitlRequest, ask_human
 from packages.platform.approvals import service as approvals
 from packages.platform.config import get_settings
 from packages.platform.approvals.models import ApprovalStatus
@@ -296,8 +296,8 @@ def _graph_with_handled_error():
     from langgraph.errors import NodeError
     from langgraph.types import Command
 
-    from core.errors.contract import ErrorCategory, ErrorContract
-    from core.errors.recovery import RecoveryEvent
+    from packages.bulk_import.errors.contract import ErrorCategory, ErrorContract
+    from packages.bulk_import.errors.recovery import RecoveryEvent
 
     def work(state: dict) -> dict:
         raise RuntimeError("el deduplicador no responde")

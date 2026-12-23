@@ -1,12 +1,12 @@
 """
-Tests unitarios para el nodo MetadataCorrections (core/nodes/correction_node.py).
+Tests unitarios para el nodo MetadataCorrections (packages/bulk_import/nodes/correction_node.py).
 """
 
 import os
 import pandas as pd
 import pytest
 
-from core.nodes.correction_node import metadata_corrections
+from packages.bulk_import.nodes.correction_node import metadata_corrections
 
 
 class TestMetadataCorrectionsNode:

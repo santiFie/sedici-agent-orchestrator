@@ -25,11 +25,11 @@ from typing import Any
 import pytest
 from langsmith import testing as t
 
-from core.agent.metadata_curator_agent import (
+from packages.bulk_import.agent.metadata_curator_agent import (
     build_metadata_curator_agent,
     construir_mensaje_curacion,
 )
-from core.utils.config import config
+from packages.bulk_import.utils.config import config
 
 CASES_FILE_PATH = (
     Path(__file__).parent.parent.parent / "datasets" / "curator" / "curator_decision_cases.json"

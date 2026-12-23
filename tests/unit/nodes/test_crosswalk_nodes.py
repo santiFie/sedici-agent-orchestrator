@@ -1,5 +1,5 @@
 """
-Tests unitarios para los nodos de Crosswalk (core/nodes/crosswalk_nodes.py y subgrafos).
+Tests unitarios para los nodos de Crosswalk (packages/bulk_import/nodes/crosswalk_nodes.py y subgrafos).
 """
 
 import csv
@@ -9,8 +9,8 @@ import shutil
 from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
-from core.clients.crosswalk_client import CrosswalkApiError
-from core.nodes.crosswalk_nodes import (
+from packages.bulk_import.clients.crosswalk_client import CrosswalkApiError
+from packages.bulk_import.nodes.crosswalk_nodes import (
     CrosswalkRunner,
     _run_crosswalk,
     _save_csv,
@@ -19,8 +19,8 @@ from core.nodes.crosswalk_nodes import (
     map_sedici_to_generic,
     map_to_sedici_format,
 )
-from core.subgraphs.crosswalk_dedup import bypass_source_crosswalk
-from core.nodes.source_to_generic.node import (
+from packages.bulk_import.subgraphs.crosswalk_dedup import bypass_source_crosswalk
+from packages.bulk_import.nodes.source_to_generic.node import (
     generate_source_crosswalk_config,
     SourceToGenericCrosswalkGenerator,
 )
@@ -42,7 +42,7 @@ class TestCrosswalkRunner:
 
         expected_bytes = b"id,title\n1,Test"
 
-        with patch("core.nodes.crosswalk_nodes.CrosswalkClient", return_value=AsyncMock()) as mock_client_cls:
+        with patch("packages.bulk_import.nodes.crosswalk_nodes.CrosswalkClient", return_value=AsyncMock()) as mock_client_cls:
             mock_client = AsyncMock()
             mock_client.run_crosswalk.return_value = expected_bytes
             mock_client_cls.return_value = mock_client
@@ -65,7 +65,7 @@ class TestCrosswalkRunner:
     @pytest.mark.asyncio
     async def test_run_propagates_api_error_unwrapped(self, tmp_path):
         """D7 de H4: la excepción del cliente se propaga tal cual, para que la clasifique el error_handler."""
-        with patch("core.nodes.crosswalk_nodes.CrosswalkClient", return_value=AsyncMock()) as mock_client_cls:
+        with patch("packages.bulk_import.nodes.crosswalk_nodes.CrosswalkClient", return_value=AsyncMock()) as mock_client_cls:
             mock_client = AsyncMock()
             mock_client.run_crosswalk.side_effect = CrosswalkApiError("Job 42 failed", job_id=42)
             mock_client_cls.return_value = mock_client
@@ -91,7 +91,7 @@ class TestCrosswalkNodes:
             json.dumps([[{"left": "title", "replace": "title"}], {"original_separator": "||"}]), encoding="utf-8",
         )
 
-        with patch("core.nodes.crosswalk_nodes._runner.run") as mock_run:
+        with patch("packages.bulk_import.nodes.crosswalk_nodes._runner.run") as mock_run:
             mock_run.return_value = "OK"
             res = await map_source_to_generic(state)
 
@@ -139,7 +139,7 @@ class TestCrosswalkNodes:
             "generic_sedici_csv_path": str(tmp_path / "gen_sedici.csv"),
         }
 
-        with patch("core.nodes.crosswalk_nodes._runner.run") as mock_run:
+        with patch("packages.bulk_import.nodes.crosswalk_nodes._runner.run") as mock_run:
             mock_run.return_value = "OK"
             res = await map_sedici_to_generic(state)
 
@@ -158,7 +158,7 @@ class TestCrosswalkNodes:
             "sedici_ready_csv_path": str(tmp_path / "sedici_ready.csv"),
         }
 
-        with patch("core.nodes.crosswalk_nodes._runner.run") as mock_run:
+        with patch("packages.bulk_import.nodes.crosswalk_nodes._runner.run") as mock_run:
             mock_run.return_value = "OK"
             res = await map_to_sedici_format(state)
 

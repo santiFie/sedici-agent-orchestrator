@@ -28,14 +28,14 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, RetryPolicy, TimeoutPolicy
 
-import core.errors.profiles as profiles_module
-import core.subgraphs.crosswalk_dedup as crosswalk_dedup_module
-from core.clients.deduplicator_client import DeduplicatorApiError
-from core.errors.contract import ErrorCategory
-from core.errors.report import build_error
-from core.errors.transient import is_transient
-from core.nodes.termination_node import finalize_pipeline
-from core.state import State
+import packages.bulk_import.errors.profiles as profiles_module
+import packages.bulk_import.subgraphs.crosswalk_dedup as crosswalk_dedup_module
+from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError
+from packages.bulk_import.errors.contract import ErrorCategory
+from packages.bulk_import.errors.report import build_error
+from packages.bulk_import.errors.transient import is_transient
+from packages.bulk_import.nodes.termination_node import finalize_pipeline
+from packages.bulk_import.state import State
 
 _FAST_RETRY = RetryPolicy(max_attempts=3, initial_interval=0.001, jitter=False, retry_on=is_transient)
 _DEDUP_CSV = b"id_document1,id_document2,similarity\n1,2,0.05\n"
@@ -124,7 +124,7 @@ def pipeline(monkeypatch, tmp_path):
         monkeypatch.setattr(crosswalk_dedup_module, "map_source_to_generic", map_source or stub("MapSourceToGeneric"))
 
         service = _Service(service_outcomes)
-        monkeypatch.setattr("core.nodes.dedup_node.DeduplicatorClient", lambda: service)
+        monkeypatch.setattr("packages.bulk_import.nodes.dedup_node.DeduplicatorClient", lambda: service)
 
         def finalize(state: dict) -> dict:
             calls.append("FinalizePipeline")
@@ -387,8 +387,8 @@ async def test_crosswalk_outage_goes_to_review_and_retries(pipeline, monkeypatch
     """H6: con el crosswalk caído el nodo agota sus reintentos, pausa en su ErrorReview y se puede reintentar."""
     client = AsyncMock()
     client.run_crosswalk.side_effect = httpx.ConnectError("crosswalk caído")
-    monkeypatch.setattr("core.nodes.crosswalk_nodes.CrosswalkClient", lambda: client)
-    from core.nodes.crosswalk_nodes import map_source_to_generic
+    monkeypatch.setattr("packages.bulk_import.nodes.crosswalk_nodes.CrosswalkClient", lambda: client)
+    from packages.bulk_import.nodes.crosswalk_nodes import map_source_to_generic
 
     run = await pipeline([], map_source=map_source_to_generic)
     payload = _interrupt(await run(run.state))

@@ -1,5 +1,5 @@
 """
-Tests unitarios para el nodo de Curación de Metadatos (core/nodes/curation_nodes.py).
+Tests unitarios para el nodo de Curación de Metadatos (packages/bulk_import/nodes/curation_nodes.py).
 """
 
 import os
@@ -13,12 +13,12 @@ import pandas as pd
 import pytest
 from langchain_core.exceptions import OutputParserException
 
-from core.nodes.curation_nodes import (
+from packages.bulk_import.nodes.curation_nodes import (
     CsvHandler,
     CurationStats,
     curate_metadata_node,
 )
-from core.utils.llm_errors import LLMNotConfiguredError
+from packages.bulk_import.utils.llm_errors import LLMNotConfiguredError
 
 
 class TestCsvHandler:
@@ -104,7 +104,7 @@ class TestCurateMetadataNode:
             "workspace_dir": str(tmp_path),
         }
 
-        with patch("core.nodes.curation_nodes.build_metadata_curator_agent") as mock_build_agent:
+        with patch("packages.bulk_import.nodes.curation_nodes.build_metadata_curator_agent") as mock_build_agent:
             res = await curate_metadata_node(state)
 
             mock_build_agent.assert_not_called()
@@ -195,7 +195,7 @@ class TestAgentFailures:
             row_id = re.search(r'"id": "([^"]+)"', value["messages"][0].content).group(1)
             return answer(row_id)
         return patch(
-            "core.nodes.curation_nodes.build_metadata_curator_agent",
+            "packages.bulk_import.nodes.curation_nodes.build_metadata_curator_agent",
             AsyncMock(return_value=SimpleNamespace(ainvoke=ainvoke)),
         )
 
@@ -231,6 +231,6 @@ class TestAgentFailures:
     @pytest.mark.asyncio
     async def test_agent_that_cannot_be_built_fails_the_node(self, tmp_path):
         with patch(
-            "core.nodes.curation_nodes.build_metadata_curator_agent", AsyncMock(side_effect=LLMNotConfiguredError("x")),
+            "packages.bulk_import.nodes.curation_nodes.build_metadata_curator_agent", AsyncMock(side_effect=LLMNotConfiguredError("x")),
         ), pytest.raises(LLMNotConfiguredError):
             await curate_metadata_node(self._state(tmp_path))

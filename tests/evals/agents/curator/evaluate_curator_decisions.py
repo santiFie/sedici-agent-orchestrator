@@ -34,7 +34,7 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 from langsmith import Client, evaluate, aevaluate
 
-from core.agent.metadata_curator_agent import (
+from packages.bulk_import.agent.metadata_curator_agent import (
     build_metadata_curator_agent,
     construir_mensaje_curacion,
 )

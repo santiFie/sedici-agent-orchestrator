@@ -31,7 +31,7 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 from langsmith import Client, aevaluate, traceable
 
-from core.nodes.target_crosswalk_agent.node import TargetSediciCrosswalkGenerator
+from packages.bulk_import.nodes.target_crosswalk_agent.node import TargetSediciCrosswalkGenerator
 from tests.evals.metrics.target_crosswalk_metrics import TARGET_CROSSWALK_EVALUATORS
 
 DATASET_NAME = "Target_Crosswalk_Mapping_Cases"

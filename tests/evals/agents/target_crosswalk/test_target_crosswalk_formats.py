@@ -23,8 +23,8 @@ from typing import Any
 import pytest
 from langsmith import testing as t
 
-from core.nodes.target_crosswalk_agent.node import TargetSediciCrosswalkGenerator
-from core.utils.config import config
+from packages.bulk_import.nodes.target_crosswalk_agent.node import TargetSediciCrosswalkGenerator
+from packages.bulk_import.utils.config import config
 from tests.evals.metrics.target_crosswalk_metrics import (
     eval_deterministic_core_preservation,
     eval_expected_mappings_accuracy,

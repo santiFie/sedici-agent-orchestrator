@@ -19,8 +19,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from core.agent.metadata_curator_agent import construir_mensaje_curacion
-from core.utils.config import config
+from packages.bulk_import.agent.metadata_curator_agent import construir_mensaje_curacion
+from packages.bulk_import.utils.config import config
 
 
 def _cargar_dataset_evaluacion() -> list[dict]:
@@ -46,7 +46,7 @@ def agente_curador_fixture():
     """Construye el agente curador con el modelo LLM configurado."""
     if not _tiene_api_key_llm():
         pytest.skip("No hay API key de LLM disponible para instanciar el arnés.")
-    from core.agent.metadata_curator_agent import build_metadata_curator_agent
+    from packages.bulk_import.agent.metadata_curator_agent import build_metadata_curator_agent
     return asyncio.run(build_metadata_curator_agent())
 
 
@@ -89,12 +89,12 @@ class TestMetadataCuratorHarnessMocked:
         enricher_mock = mock_tools.get("validate_with_enrichers")
 
         with patch.object(
-            __import__("core.agent.metadata_curator_agent", fromlist=["re_extract_with_ocr"]).re_extract_with_ocr,
+            __import__("packages.bulk_import.agent.metadata_curator_agent", fromlist=["re_extract_with_ocr"]).re_extract_with_ocr,
             "func",
             side_effect=lambda **kwargs: ocr_mock,
         ) if ocr_mock else contextlib.nullcontext(), \
              patch.object(
-            __import__("core.agent.metadata_curator_agent", fromlist=["validate_with_enrichers"]).validate_with_enrichers,
+            __import__("packages.bulk_import.agent.metadata_curator_agent", fromlist=["validate_with_enrichers"]).validate_with_enrichers,
             "coroutine",
             new=AsyncMock(side_effect=lambda **kwargs: enricher_mock),
         ) if enricher_mock else contextlib.nullcontext():

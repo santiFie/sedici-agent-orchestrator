@@ -15,9 +15,9 @@ import httpx
 import pytest
 from tenacity import RetryCallState
 
-import core.clients.enrichers.base_enricher as base_module
-from core.clients.enrichers.base_enricher import MAX_RETRY_AFTER_SECONDS, retry_after_seconds
-from core.clients.enrichers.crossref_enricher import CrossrefEnricher
+import packages.bulk_import.clients.enrichers.base_enricher as base_module
+from packages.bulk_import.clients.enrichers.base_enricher import MAX_RETRY_AFTER_SECONDS, retry_after_seconds
+from packages.bulk_import.clients.enrichers.crossref_enricher import CrossrefEnricher
 
 _OK_BODY = {"status": "ok", "message": {"title": ["Un título"], "author": [], "published": {"date-parts": [[2024]]}}}
 

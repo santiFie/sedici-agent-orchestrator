@@ -3,7 +3,7 @@ Mitigación del bug de LangGraph que pierde la pausa de una revisión humana.
 
 El `PregelRunner` recuerda por `id(exc)` las excepciones que mandó al
 `error_handler`. Si una se libera, un `GraphInterrupt` posterior puede reutilizar
-su id y LangGraph no pausa (ver el docstring de `core/errors/handler.py`). El
+su id y LangGraph no pausa (ver el docstring de `packages/bulk_import/errors/handler.py`). El
 `error_handler` mantiene viva la excepción que tradujo, así su id no se libera.
 """
 
@@ -15,9 +15,9 @@ import weakref
 import pytest
 from langgraph.errors import NodeError
 
-import core.errors.handler as handler_module
-from core.clients.deduplicator_client import DeduplicatorApiError
-from core.errors.handler import error_handler
+import packages.bulk_import.errors.handler as handler_module
+from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError
+from packages.bulk_import.errors.handler import error_handler
 
 _STATE = {"node_errors": {}}
 

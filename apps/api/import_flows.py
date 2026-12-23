@@ -5,7 +5,7 @@ Mismo patrón que `apps/api/flows.py`: validan, ejecutan los servicios de
 `packages.platform`, registran la auditoría y hacen `commit()`. Los usan la API
 JSON (`apps/api/routes/imports.py`, `approvals.py`) y las páginas web.
 
-La api corre en la imagen 1: acá no se importa `core`. El pipeline se encola
+La api corre en la imagen 1: acá no se importa `packages.bulk_import`. El pipeline se encola
 por nombre y lo ejecuta el worker-pipeline.
 """
 
@@ -43,7 +43,7 @@ from packages.platform.runs.models import RunStatus
 SOURCE_CSV_NAME = "source.csv"
 REPOSITORY_CSV_NAME = "sedici_export.csv"
 
-# Formato que marca un campo de HITL como archivo (json_schema_extra en core).
+# Formato que marca un campo de HITL como archivo (json_schema_extra en packages.bulk_import).
 FILE_PATH_FORMAT = "file-path"
 
 

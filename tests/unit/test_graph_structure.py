@@ -7,9 +7,9 @@ import tempfile
 import pandas as pd
 import pytest
 
-from core.subgraphs.crosswalk_dedup import build_crosswalk_dedup_subgraph
-from core.graph import create_graph
-from core.nodes.pipeline_nodes import metadata_reconciliation
+from packages.bulk_import.subgraphs.crosswalk_dedup import build_crosswalk_dedup_subgraph
+from packages.bulk_import.graph import create_graph
+from packages.bulk_import.nodes.pipeline_nodes import metadata_reconciliation
 
 
 @pytest.mark.asyncio
@@ -77,7 +77,7 @@ def test_metadata_reconciliation_propagates_enriched_fields():
 
 def test_resolve_source_id_column_scenarios():
     """Valida la resolución dinámica de la columna ID en diferentes escenarios."""
-    from core.nodes.pipeline_nodes import _resolve_source_id_column
+    from packages.bulk_import.nodes.pipeline_nodes import _resolve_source_id_column
 
     # 1. Caso MinIO / PDFs directos
     df_minio = pd.DataFrame([{"id": "doc1", "title": "Doc"}])
@@ -176,6 +176,6 @@ def test_metadata_reconciliation_with_custom_id_and_citation_propagation():
 
 def test_step_registry_matches_node_functions():
     """Cada paso de PIPELINE_STEPS tiene su función en _NODE_FUNCTIONS (y viceversa)."""
-    from core.graph import _NODE_FUNCTIONS, get_step_node_names
+    from packages.bulk_import.graph import _NODE_FUNCTIONS, get_step_node_names
 
     assert set(get_step_node_names()) == set(_NODE_FUNCTIONS)

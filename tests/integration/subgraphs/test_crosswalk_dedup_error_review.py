@@ -28,8 +28,8 @@ import pandas as pd
 import pytest
 from langgraph.types import Command
 
-from core.clients.deduplicator_client import DeduplicatorClient
-from core.utils.config import config
+from packages.bulk_import.clients.deduplicator_client import DeduplicatorClient
+from packages.bulk_import.utils.config import config
 from tests.integration.subgraphs.crosswalk_dedup_harness import (
     DOAJ_CONFIG,
     DOAJ_CSV,
@@ -165,7 +165,7 @@ async def test_cancelled_job_offers_retry_later(monkeypatch, tmp_path):
     ver relevamiento_backend_nacho.md §7.2): si el job igual termina, se repite el escenario.
 
     Corre con `astream(subgraphs=True)`, como el servidor de LangGraph. Antes de la
-    mitigación del `error_handler` (`core/errors/handler.py`), la revisión de la primera
+    mitigación del `error_handler` (`packages/bulk_import/errors/handler.py`), la revisión de la primera
     cancelación del proceso solía perderse por un bug de LangGraph que confunde ids de
     excepciones (§10.4 del informe de errores del Deduplicador).
     """

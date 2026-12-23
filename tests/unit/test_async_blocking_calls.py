@@ -1,5 +1,5 @@
 """
-Ningún `async def` de `core` hace I/O bloqueante sin `await`.
+Ningún `async def` de `packages.bulk_import` hace I/O bloqueante sin `await`.
 
 Una función `async def` corre en el event loop del proceso. Si adentro llama a
 un cliente síncrono (MinIO, `httpx.post`, `requests`, `time.sleep`), congela el
@@ -8,7 +8,7 @@ heartbeats de Procrastinate y `detect_orphan_runs` marca el run como
 `interrupted` aunque siga vivo (bug de `pdf_ingest_node`, corregido haciéndolo
 `def`: los nodos síncronos LangGraph los corre en un thread pool).
 
-El test recorre el AST de `core/` y busca, dentro de cada `async def`, llamadas
+El test recorre el AST de `packages/bulk_import/` y busca, dentro de cada `async def`, llamadas
 a funciones bloqueantes conocidas que no estén dentro de un `await`. Si una es
 legítima (por ejemplo, ya se ejecuta con `asyncio.to_thread`), agregarla a
 `ALLOWED` con el motivo.
@@ -22,8 +22,7 @@ from pathlib import Path
 
 import pytest
 
-CORE_DIR = Path(__file__).resolve().parents[2] / "core"
-IGNORED_FILES = {"graph_plan.py"}  # experimento fuera del pipeline (AGENTS.md)
+CORE_DIR = Path(__file__).resolve().parents[2] / "packages" / "bulk_import"
 
 # Llamadas por nombre completo (módulo.función)
 BLOCKING_QUALIFIED = {
@@ -38,7 +37,7 @@ BLOCKING_METHODS = {
     "get_object", "fget_object", "put_object", "fput_object", "list_objects", "bucket_exists", "stat_object",
 }
 
-# (archivo relativo a core/, función) → motivo
+# (archivo relativo a packages/bulk_import/, función) → motivo
 ALLOWED: dict[tuple[str, str], str] = {}
 
 pytestmark = pytest.mark.unit
@@ -83,8 +82,6 @@ class _BlockingCallFinder(ast.NodeVisitor):
 def _blocking_calls_in_async_functions() -> list[str]:
     problems: list[str] = []
     for path in sorted(CORE_DIR.rglob("*.py")):
-        if path.name in IGNORED_FILES:
-            continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         relative = str(path.relative_to(CORE_DIR))
         for node in ast.walk(tree):
@@ -93,7 +90,7 @@ def _blocking_calls_in_async_functions() -> list[str]:
             finder = _BlockingCallFinder()
             for statement in node.body:
                 finder.visit(statement)
-            problems += [f"core/{relative}:{line} {node.name}() llama a {call} sin await" for line, call in finder.found]
+            problems += [f"packages/bulk_import/{relative}:{line} {node.name}() llama a {call} sin await" for line, call in finder.found]
     return problems
 
 
@@ -104,7 +101,7 @@ def test_async_functions_in_core_do_not_block_the_event_loop():
 
 def test_the_detector_finds_the_original_pdf_ingest_bug(tmp_path, monkeypatch):
     """El detector reconoce el patrón que tenía pdf_ingest_node."""
-    fake_core = tmp_path / "core"
+    fake_core = tmp_path / "bulk_import"
     fake_core.mkdir()
     (fake_core / "node.py").write_text(
         "import httpx\n"

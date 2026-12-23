@@ -1,5 +1,5 @@
 """
-Tests unitarios para los nodos de Enriquecimiento (core/nodes/enrichment_nodes.py).
+Tests unitarios para los nodos de Enriquecimiento (packages/bulk_import/nodes/enrichment_nodes.py).
 """
 
 import asyncio
@@ -8,14 +8,14 @@ import pandas as pd
 from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
-from core.nodes.enrichment_nodes import (
+from packages.bulk_import.nodes.enrichment_nodes import (
     EnrichmentChain,
     EnrichmentStrategy,
     enrich_metadata_node,
     route_enrichment,
 )
-from core.clients.enrichers.crossref_enricher import CrossrefEnricherError
-from core.clients.enrichers.base_enricher import BaseEnricher, EnricherServiceError
+from packages.bulk_import.clients.enrichers.crossref_enricher import CrossrefEnricherError
+from packages.bulk_import.clients.enrichers.base_enricher import BaseEnricher, EnricherServiceError
 
 
 class TestRouteEnrichment:
@@ -63,8 +63,8 @@ class TestEnrichMetadataNode:
             "doi": "10.1000/123",
         }
 
-        with patch("core.nodes.enrichment_nodes.EnricherFactory.create") as mock_factory, \
-             patch("core.nodes.enrichment_nodes._check_provider_health") as mock_health:
+        with patch("packages.bulk_import.nodes.enrichment_nodes.EnricherFactory.create") as mock_factory, \
+             patch("packages.bulk_import.nodes.enrichment_nodes._check_provider_health") as mock_health:
 
             mock_health.return_value = {
                 "crossref": True,
@@ -108,8 +108,8 @@ class TestEnrichMetadataNode:
             "issn": "0028-0836",
         }
 
-        with patch("core.nodes.enrichment_nodes.EnricherFactory.create") as mock_factory, \
-             patch("core.nodes.enrichment_nodes._check_provider_health") as mock_health:
+        with patch("packages.bulk_import.nodes.enrichment_nodes.EnricherFactory.create") as mock_factory, \
+             patch("packages.bulk_import.nodes.enrichment_nodes._check_provider_health") as mock_health:
 
             mock_health.return_value = {"crossref": True, "openalex": True, "doi_negotiation": True, "openlibrary": True}
             mock_factory.side_effect = lambda name: mock_openalex if name == "openalex" else MagicMock(spec=BaseEnricher)
@@ -142,8 +142,8 @@ class TestEnrichMetadataNode:
         mock_crossref = MagicMock(spec=BaseEnricher)
         mock_crossref.enrich_by_doi.side_effect = CrossrefEnricherError("429 Rate Limit Exceeded")
 
-        with patch("core.nodes.enrichment_nodes.EnricherFactory.create") as mock_factory, \
-             patch("core.nodes.enrichment_nodes._check_provider_health") as mock_health:
+        with patch("packages.bulk_import.nodes.enrichment_nodes.EnricherFactory.create") as mock_factory, \
+             patch("packages.bulk_import.nodes.enrichment_nodes._check_provider_health") as mock_health:
 
             mock_health.return_value = {"crossref": True, "openalex": True, "doi_negotiation": True, "openlibrary": True}
             # Los demás proveedores no encuentran el ítem: la fila queda sin enriquecer por el error de Crossref
@@ -227,9 +227,9 @@ class TestEnrichMetadataConcurrency:
         mock_crossref = MagicMock(spec=BaseEnricher)
         mock_crossref.enrich_by_doi.side_effect = by_doi
 
-        with patch("core.nodes.enrichment_nodes.EnricherFactory.create") as mock_factory, \
-             patch("core.nodes.enrichment_nodes._check_provider_health") as mock_health, \
-             patch("core.nodes.enrichment_nodes.config.ENRICHMENT_MAX_CONCURRENCY", 3):
+        with patch("packages.bulk_import.nodes.enrichment_nodes.EnricherFactory.create") as mock_factory, \
+             patch("packages.bulk_import.nodes.enrichment_nodes._check_provider_health") as mock_health, \
+             patch("packages.bulk_import.nodes.enrichment_nodes.config.ENRICHMENT_MAX_CONCURRENCY", 3):
             mock_health.return_value = {"crossref": True, "openalex": True, "doi_negotiation": True, "openlibrary": True}
             mock_factory.side_effect = lambda name: mock_crossref if name == "crossref" else MagicMock(spec=BaseEnricher)
 
@@ -261,8 +261,8 @@ class TestEnrichMetadataConcurrency:
         mock_crossref = MagicMock(spec=BaseEnricher)
         mock_crossref.enrich_by_doi.side_effect = by_doi
 
-        with patch("core.nodes.enrichment_nodes.EnricherFactory.create") as mock_factory, \
-             patch("core.nodes.enrichment_nodes._check_provider_health") as mock_health:
+        with patch("packages.bulk_import.nodes.enrichment_nodes.EnricherFactory.create") as mock_factory, \
+             patch("packages.bulk_import.nodes.enrichment_nodes._check_provider_health") as mock_health:
             mock_health.return_value = {"crossref": True, "openalex": True, "doi_negotiation": True, "openlibrary": True}
             mock_factory.side_effect = lambda name: mock_crossref if name == "crossref" else MagicMock(spec=BaseEnricher)
 
@@ -286,8 +286,8 @@ class TestEnrichMetadataConcurrency:
             providers[name].enrich_by_doi.return_value = {}
             return providers[name]
 
-        with patch("core.nodes.enrichment_nodes.EnricherFactory.create", side_effect=create), \
-             patch("core.nodes.enrichment_nodes._check_provider_health") as mock_health:
+        with patch("packages.bulk_import.nodes.enrichment_nodes.EnricherFactory.create", side_effect=create), \
+             patch("packages.bulk_import.nodes.enrichment_nodes._check_provider_health") as mock_health:
             mock_health.return_value = {"crossref": True, "openalex": True, "doi_negotiation": True, "openlibrary": True}
             await enrich_metadata_node({"generic_source_csv_path": str(generic_csv)})
 

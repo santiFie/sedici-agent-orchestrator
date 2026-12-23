@@ -1,7 +1,7 @@
 """
 Traducción del stream del grafo a eventos de un run (decisión D12).
 
-Funciones puras, sin `core` ni base de datos: las usa `pipeline_runner` y se
+Funciones puras, sin `packages.bulk_import` ni base de datos: las usa `pipeline_runner` y se
 prueban con chunks armados a mano.
 
 El worker recorre `graph.astream(..., stream_mode=["updates", "tasks"], subgraphs=True)`:
@@ -25,8 +25,8 @@ Errores y recuperación (spec 015):
   y code y sin repetir ids en el tramo.
 
 `SegmentTracker` junta esas reglas: recibe los chunks de `tasks` y devuelve los
-eventos a persistir. El runner solo los guarda. Este módulo no importa `core`
-(D2): lee los modelos de core por *duck typing* (`model_dump`).
+eventos a persistir. El runner solo los guarda. Este módulo no importa `packages.bulk_import`
+(D2): lee los modelos del pipeline por *duck typing* (`model_dump`).
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from typing import Any
 
 from packages.platform.runs.models import RunEventType
 
-# Etiqueta de cada subgrafo de core/graph.py (la fase de un nodo).
+# Etiqueta de cada subgrafo de packages/bulk_import/graph.py (la fase de un nodo).
 PHASE_LABELS = {
     "IngestSubgraph": "Ingesta",
     "CrosswalkDedupSubgraph": "Crosswalk y deduplicación",
@@ -101,7 +101,7 @@ def progress_payload(
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
-    """Un modelo pydantic de core (sin importarlo) o un dict, como dict JSON."""
+    """Un modelo pydantic del pipeline (sin importarlo) o un dict, como dict JSON."""
     if isinstance(value, dict):
         return value
     dump = getattr(value, "model_dump", None)
@@ -163,7 +163,7 @@ def leaf_interrupt_ids(snapshot: Any) -> list[str]:
 
 class RunLogCollector(logging.Handler):
     """
-    Junta los logs `WARNING` o más de `core` mientras corre un tramo (D12.3).
+    Junta los logs `WARNING` o más de `packages.bulk_import` mientras corre un tramo (D12.3).
 
     Los nodos síncronos corren en un thread pool, así que el handler solo
     acumula (con lock); el runner los vuelca a `run_events` desde el event loop.
@@ -203,7 +203,7 @@ class RunLogCollector(logging.Handler):
 # Nombre de la tarea con la que LangGraph ejecuta el `error_handler` de un nodo
 ERROR_HANDLER_PREFIX = "__error_handler__"
 
-# Niveles de `core/errors/recovery.py`
+# Niveles de `packages/bulk_import/errors/recovery.py`
 RECOVERY_LEVEL_LABELS = {
     0: "Reintento automático",
     1: "Agente de recuperación",
@@ -211,7 +211,7 @@ RECOVERY_LEVEL_LABELS = {
     3: "Fatal / sin resolver",
 }
 
-# Resultados de `core/errors/recovery.py` (`RecoveryOutcome`)
+# Resultados de `packages/bulk_import/errors/recovery.py` (`RecoveryOutcome`)
 RECOVERY_OUTCOME_LABELS = {
     "reported": "reportado",
     "resolved": "resuelto",

@@ -18,16 +18,16 @@ import pytest
 from langgraph.graph import START, StateGraph
 from langgraph.types import RetryPolicy
 
-import core.errors.profiles as profiles_module
-from core.clients.base_client import JwtRestClient, JwtRestClientError
-from core.clients.crosswalk_client import CrosswalkClient
-from core.clients.deduplicator_client import DeduplicatorClient
-from core.clients.job_record import JobRecordStore
-from core.errors.transient import is_transient
-from core.errors.wiring import add_node
-from core.nodes.crosswalk_nodes import map_sedici_to_generic
-from core.nodes.dedup_node import deduplicate
-from core.state import State
+import packages.bulk_import.errors.profiles as profiles_module
+from packages.bulk_import.clients.base_client import JwtRestClient, JwtRestClientError
+from packages.bulk_import.clients.crosswalk_client import CrosswalkClient
+from packages.bulk_import.clients.deduplicator_client import DeduplicatorClient
+from packages.bulk_import.clients.job_record import JobRecordStore
+from packages.bulk_import.errors.transient import is_transient
+from packages.bulk_import.errors.wiring import add_node
+from packages.bulk_import.nodes.crosswalk_nodes import map_sedici_to_generic
+from packages.bulk_import.nodes.dedup_node import deduplicate
+from packages.bulk_import.state import State
 
 _BASE_URL = "http://backend.test"
 _JOB_PATH = re.compile(r"/jobs/(\d+)/$")

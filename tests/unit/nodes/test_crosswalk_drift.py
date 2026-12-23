@@ -11,12 +11,12 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
-from core.nodes.source_to_generic.helpers import (
+from packages.bulk_import.nodes.source_to_generic.helpers import (
     DriftReport,
     validate_config_against_csv,
     get_existing_config,
 )
-from core.nodes.source_to_generic.node import generate_source_crosswalk_config
+from packages.bulk_import.nodes.source_to_generic.node import generate_source_crosswalk_config
 
 
 # ---------------------------------------------------------------------------
@@ -214,7 +214,7 @@ class TestValidateConfigAgainstCsv:
 
     def test_missing_files_raise_artifact_error(self, setup_test_files, tmp_path):
         """El drift es un resultado; un config o un CSV que no existen son una invariante rota (fatal)."""
-        from core.errors.artifacts import ArtifactReadError
+        from packages.bulk_import.errors.artifacts import ArtifactReadError
 
         with pytest.raises(ArtifactReadError) as missing_config:
             validate_config_against_csv(setup_test_files["csv_path"], str(tmp_path / "nonexistent.json"))
@@ -226,7 +226,7 @@ class TestValidateConfigAgainstCsv:
 
     def test_corrupt_config_raises_artifact_error(self, setup_test_files, tmp_path):
         """Un config cacheado que no es JSON válido no se regenera en silencio: es fatal."""
-        from core.errors.artifacts import ArtifactReadError
+        from packages.bulk_import.errors.artifacts import ArtifactReadError
 
         corrupt = tmp_path / "corrupt.json"
         corrupt.write_text("{no es json", encoding="utf-8")
@@ -250,7 +250,7 @@ class TestGetExistingConfig:
         assert res is None
 
     @pytest.mark.asyncio
-    @patch("core.nodes.source_to_generic.helpers._validate_config_deterministic")
+    @patch("packages.bulk_import.nodes.source_to_generic.helpers._validate_config_deterministic")
     async def test_successful_reuse_when_schema_matches_and_validation_passes(
         self, mock_deterministic, setup_test_files
     ):
@@ -279,7 +279,7 @@ class TestGetExistingConfig:
         assert [m["required"] for m in mappings] == [False] * len(mappings)
 
     @pytest.mark.asyncio
-    @patch("core.nodes.source_to_generic.helpers._validate_config_deterministic")
+    @patch("packages.bulk_import.nodes.source_to_generic.helpers._validate_config_deterministic")
     async def test_service_failure_is_not_a_cache_miss(self, mock_deterministic, setup_test_files):
         """Si el crosswalk está caído el error sale del nodo: antes se regeneraba el config con el LLM."""
         mock_deterministic.side_effect = httpx.ConnectError("crosswalk caído")
@@ -289,7 +289,7 @@ class TestGetExistingConfig:
             })
 
     @pytest.mark.asyncio
-    @patch("core.nodes.source_to_generic.helpers._validate_config_deterministic")
+    @patch("packages.bulk_import.nodes.source_to_generic.helpers._validate_config_deterministic")
     async def test_rejects_cache_on_missing_required_columns(
         self, mock_deterministic, setup_test_files, tmp_path, caplog
     ):
@@ -316,7 +316,7 @@ class TestGetExistingConfig:
         assert any("Authors" in record.message for record in caplog.records)
 
     @pytest.mark.asyncio
-    @patch("core.nodes.source_to_generic.helpers._validate_config_deterministic")
+    @patch("packages.bulk_import.nodes.source_to_generic.helpers._validate_config_deterministic")
     async def test_warns_on_unmapped_columns_and_reuses_if_valid(
         self, mock_deterministic, setup_test_files, tmp_path, caplog
     ):
@@ -353,7 +353,7 @@ class TestGetExistingConfig:
         assert any("NewColumn1" in r.message and "NewColumn2" in r.message for r in warning_records)
 
     @pytest.mark.asyncio
-    @patch("core.nodes.source_to_generic.helpers._validate_config_deterministic")
+    @patch("packages.bulk_import.nodes.source_to_generic.helpers._validate_config_deterministic")
     async def test_rejects_cache_when_deterministic_validation_fails(
         self, mock_deterministic, setup_test_files, caplog
     ):
@@ -385,8 +385,8 @@ class TestGetExistingConfig:
 
 class TestGenerateSourceCrosswalkConfigNode:
     @pytest.mark.asyncio
-    @patch("core.nodes.source_to_generic.node.get_existing_config")
-    @patch("core.nodes.source_to_generic.node.FallbackLLM")
+    @patch("packages.bulk_import.nodes.source_to_generic.node.get_existing_config")
+    @patch("packages.bulk_import.nodes.source_to_generic.node.FallbackLLM")
     async def test_node_returns_cached_config_without_calling_llm(
         self, mock_llm_cls, mock_get_existing_config, setup_test_files
     ):

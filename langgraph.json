@@ -3,7 +3,7 @@
     "."
   ],
   "graphs": {
-    "supervisor": "core.graph:graph"
+    "supervisor": "packages.bulk_import.graph:graph"
   },
   "env": ".env",
   "http": {

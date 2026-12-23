@@ -15,15 +15,15 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-import core.graph as graph_module
-import core.subgraphs.crosswalk_dedup as crosswalk_dedup_module
-import core.subgraphs.export as export_module
-import core.subgraphs.ingest as ingest_module
-from core.nodes.crosswalk_base.base import BaseCrosswalkGenerator, CrosswalkConfigInvalidError
-from core.nodes.source_to_generic.node import _finalize_or_report
-from core.nodes.termination_node import build_termination
-from core.errors.contract import ErrorCategory
-from core.errors.report import build_error, clear_error, report
+import packages.bulk_import.graph as graph_module
+import packages.bulk_import.subgraphs.crosswalk_dedup as crosswalk_dedup_module
+import packages.bulk_import.subgraphs.export as export_module
+import packages.bulk_import.subgraphs.ingest as ingest_module
+from packages.bulk_import.nodes.crosswalk_base.base import BaseCrosswalkGenerator, CrosswalkConfigInvalidError
+from packages.bulk_import.nodes.source_to_generic.node import _finalize_or_report
+from packages.bulk_import.nodes.termination_node import build_termination
+from packages.bulk_import.errors.contract import ErrorCategory
+from packages.bulk_import.errors.report import build_error, clear_error, report
 
 
 # ---------------------------------------------------------------------------

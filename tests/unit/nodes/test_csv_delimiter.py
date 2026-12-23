@@ -4,7 +4,7 @@ import csv
 
 import pytest
 
-from core.nodes.crosswalk_base.helpers import detect_delimiter
+from packages.bulk_import.nodes.crosswalk_base.helpers import detect_delimiter
 
 
 @pytest.mark.parametrize(("sample", "expected"), [

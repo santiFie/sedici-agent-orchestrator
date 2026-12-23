@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 import pandas as pd
 import pytest
 
-from core.nodes.saf_node import generate_saf_to_import
+from packages.bulk_import.nodes.saf_node import generate_saf_to_import
 
 
 class TestSafStructuralInvariants:

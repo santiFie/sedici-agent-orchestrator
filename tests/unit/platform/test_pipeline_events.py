@@ -58,7 +58,7 @@ def test_nodes_outside_pipeline_steps_have_no_step():
 
 
 class FakeModel:
-    """Doble de un modelo pydantic de core (ErrorContract, RecoveryEvent): no se importa core (D2)."""
+    """Doble de un modelo pydantic del pipeline (ErrorContract, RecoveryEvent): no se importa packages.bulk_import (D2)."""
 
     def __init__(self, **data):
         self._data = data
@@ -299,12 +299,12 @@ def test_leaf_interrupt_ids_ignores_stale_root_subgraph_interrupt():
 
 def test_log_collector_keeps_warnings_and_caps_the_volume():
     collector = RunLogCollector()
-    logger = logging.getLogger("core.test_collector")
+    logger = logging.getLogger("packages.bulk_import.test_collector")
     logger.addHandler(collector)
     try:
         logger.info("no se copia")
         logger.warning("columna %s ausente", "issn")
-        assert collector.drain() == [{"level": "WARNING", "logger": "core.test_collector", "message": "columna issn ausente"}]
+        assert collector.drain() == [{"level": "WARNING", "logger": "packages.bulk_import.test_collector", "message": "columna issn ausente"}]
         for i in range(MAX_LOG_EVENTS_PER_SEGMENT + 5):
             logger.error("error %d", i)
         assert len(collector.drain()) == MAX_LOG_EVENTS_PER_SEGMENT - 1

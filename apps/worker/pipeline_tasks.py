@@ -1,7 +1,7 @@
 """
 Tareas del pipeline de importación. Solo las carga el worker-pipeline (imagen 2).
 
-Importan `core`: nunca se importan desde la api ni desde el worker liviano
+Importan `packages.bulk_import`: nunca se importan desde la api ni desde el worker liviano
 (imagen 1), que no tienen las dependencias del pipeline. La api las encola por
 nombre (`BULK_IMPORT_START_TASK`, `BULK_IMPORT_RESUME_TASK`).
 
@@ -26,16 +26,16 @@ from packages.platform.queue import (
 
 def _import_core_graph() -> Any:
     """
-    Importa `core.graph` en un hilo aparte.
+    Importa `packages.bulk_import.graph` en un hilo aparte.
 
-    `core/graph.py` compila el grafo al importarse (`graph = load_graph()`, lo
+    `packages/bulk_import/graph.py` compila el grafo al importarse (`graph = load_graph()`, lo
     usa `langgraph.json`) con `loop.run_until_complete(...)`. Procrastinate carga
     esta app dentro de su event loop, que ya está corriendo, y ahí
     `run_until_complete` falla («This event loop is already running»). En un hilo
     sin loop, `load_graph()` crea el suyo y la importación funciona.
     """
     with ThreadPoolExecutor(max_workers=1) as executor:
-        return executor.submit(importlib.import_module, "core.graph").result()
+        return executor.submit(importlib.import_module, "packages.bulk_import.graph").result()
 
 
 _core_graph = _import_core_graph()
@@ -43,7 +43,7 @@ STEP_NAMES = _core_graph.get_step_node_names()
 
 
 async def _pipeline_graph(checkpointer: Any) -> Any:
-    """El grafo de core/graph.py compilado con el checkpointer de Postgres."""
+    """El grafo de packages/bulk_import/graph.py compilado con el checkpointer de Postgres."""
     return await _core_graph.create_graph(checkpointer)
 
 

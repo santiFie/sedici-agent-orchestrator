@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import pytest
 
-from core.errors.profiles import get_profile, reviewed_node
-from core.subgraphs.crosswalk_dedup import build_crosswalk_dedup_subgraph
-from core.subgraphs.enrichment import build_enrichment_subgraph
-from core.subgraphs.export import build_export_subgraph
-from core.subgraphs.ingest import build_ingest_subgraph
+from packages.bulk_import.errors.profiles import get_profile, reviewed_node
+from packages.bulk_import.subgraphs.crosswalk_dedup import build_crosswalk_dedup_subgraph
+from packages.bulk_import.subgraphs.enrichment import build_enrichment_subgraph
+from packages.bulk_import.subgraphs.export import build_export_subgraph
+from packages.bulk_import.subgraphs.ingest import build_ingest_subgraph
 
 _HANDLER_PREFIX = "__error_handler__"
 

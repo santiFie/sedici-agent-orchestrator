@@ -1,5 +1,5 @@
 """
-Tests unitarios para los nodos del subgrafo de Ingesta (core/nodes/ingest_nodes.py).
+Tests unitarios para los nodos del subgrafo de Ingesta (packages/bulk_import/nodes/ingest_nodes.py).
 """
 
 import os
@@ -16,17 +16,17 @@ from minio.error import S3Error
 from tenacity import wait_none
 from urllib3.exceptions import ProtocolError
 
-from core.clients.metadata_extractor_client import MetadataExtractorError
-from core.nodes.ingest_nodes import pdf_ingest_node, route_input_source
-from core.state import State
-from core.utils.config import config
-from core.subgraphs.ingest import build_ingest_subgraph
+from packages.bulk_import.clients.metadata_extractor_client import MetadataExtractorError
+from packages.bulk_import.nodes.ingest_nodes import pdf_ingest_node, route_input_source
+from packages.bulk_import.state import State
+from packages.bulk_import.utils.config import config
+from packages.bulk_import.subgraphs.ingest import build_ingest_subgraph
 
 
 @pytest.fixture(autouse=True)
 def _no_retry_wait(monkeypatch):
     """El reintento por PDF (D-A1) no espera de verdad en los tests."""
-    monkeypatch.setattr("core.nodes.ingest_nodes._PDF_RETRY_WAIT", wait_none())
+    monkeypatch.setattr("packages.bulk_import.nodes.ingest_nodes._PDF_RETRY_WAIT", wait_none())
 
 
 @pytest.fixture(autouse=True)
@@ -57,7 +57,7 @@ class TestPdfIngestNode:
     @pytest.mark.asyncio
     async def test_missing_bucket_reports_bucket_not_found(self, tmp_path):
         """Sin `minio_bucket` no hay dónde buscar: `MINIO_BUCKET_NOT_FOUND` (fatal), sin consultar a MinIO."""
-        with patch("core.nodes.ingest_nodes.Minio") as mock_minio_cls:
+        with patch("packages.bulk_import.nodes.ingest_nodes.Minio") as mock_minio_cls:
             result = await pdf_ingest_node({"workspace_dir": str(tmp_path)})
 
         termination = result["termination"]
@@ -73,8 +73,8 @@ class TestPdfIngestNode:
             "minio_bucket": "bucket_fantasma",
         }
 
-        with patch("core.nodes.ingest_nodes.Minio") as mock_minio_cls, \
-             patch("core.nodes.ingest_nodes.logger.error") as mock_log_error:
+        with patch("packages.bulk_import.nodes.ingest_nodes.Minio") as mock_minio_cls, \
+             patch("packages.bulk_import.nodes.ingest_nodes.logger.error") as mock_log_error:
 
             mock_minio_instance = MagicMock()
             mock_minio_instance.bucket_exists.return_value = False
@@ -125,8 +125,8 @@ class TestPdfIngestNode:
             }
         }
 
-        with patch("core.nodes.ingest_nodes.Minio") as mock_minio_cls, \
-             patch("core.nodes.ingest_nodes._extract_metadata", new_callable=AsyncMock) as mock_extract:
+        with patch("packages.bulk_import.nodes.ingest_nodes.Minio") as mock_minio_cls, \
+             patch("packages.bulk_import.nodes.ingest_nodes._extract_metadata", new_callable=AsyncMock) as mock_extract:
 
             mock_minio = MagicMock()
             mock_minio.bucket_exists.return_value = True
@@ -153,7 +153,7 @@ class TestPdfIngestNode:
         """D3: sin PDFs puede ser un prefijo equivocado → `PDF_NONE_FOUND` para el operador, sin CSV."""
         state = {"workspace_dir": str(tmp_path), "minio_bucket": "importacion", "minio_prefix": "lote9/"}
 
-        with patch("core.nodes.ingest_nodes.Minio", return_value=self._minio_with([])):
+        with patch("packages.bulk_import.nodes.ingest_nodes.Minio", return_value=self._minio_with([])):
             result = await pdf_ingest_node(state)
 
         err = result["node_errors"]["PDFIngest"]
@@ -168,7 +168,7 @@ class TestPdfIngestNode:
         """D13 de H6: el nodo no captura los errores de MinIO, para que corran su RetryPolicy y su clasificador."""
         state = {"workspace_dir": str(tmp_path), "minio_bucket": "importacion"}
 
-        with patch("core.nodes.ingest_nodes.Minio") as mock_minio_cls:
+        with patch("packages.bulk_import.nodes.ingest_nodes.Minio") as mock_minio_cls:
             mock_minio_cls.return_value.bucket_exists.return_value = True
             getattr(mock_minio_cls.return_value, method).side_effect = ProtocolError("Connection reset")
             with pytest.raises(ProtocolError):
@@ -177,7 +177,7 @@ class TestPdfIngestNode:
     @pytest.mark.asyncio
     async def test_invalid_bucket_name_is_a_missing_bucket(self, tmp_path):
         """El SDK lanza ValueError con un nombre inválido: se informa como bucket inexistente, sin consultar a MinIO."""
-        with patch("core.nodes.ingest_nodes.Minio") as mock_minio_cls:
+        with patch("packages.bulk_import.nodes.ingest_nodes.Minio") as mock_minio_cls:
             result = await pdf_ingest_node({"workspace_dir": str(tmp_path), "minio_bucket": "Nombre Inválido"})
 
         assert result["termination"]["code"] == "MINIO_BUCKET_NOT_FOUND"
@@ -194,7 +194,7 @@ class TestPdfIngestNode:
         `AttributeError` y la ejecución se rompía. Solo se ve con el nodo dentro de un grafo.
         """
         error = S3Error(response=None, code=s3_code, message="m", resource="/JAIO", request_id="1", host_id="h")
-        with patch("core.nodes.ingest_nodes.Minio") as mock_minio_cls:
+        with patch("packages.bulk_import.nodes.ingest_nodes.Minio") as mock_minio_cls:
             getattr(mock_minio_cls.return_value, method).side_effect = error
             graph = await build_ingest_subgraph()
             state = await graph.ainvoke({
@@ -204,9 +204,9 @@ class TestPdfIngestNode:
 
     def test_minio_client_uses_bounded_timeouts_and_configured_endpoint(self):
         """H5/H9: el endpoint sale de `config` y el cliente no hereda los 300 s del SDK."""
-        from core.nodes.ingest_nodes import _build_minio_client
+        from packages.bulk_import.nodes.ingest_nodes import _build_minio_client
 
-        with patch("core.nodes.ingest_nodes.config") as cfg:
+        with patch("packages.bulk_import.nodes.ingest_nodes.config") as cfg:
             cfg.MINIO_ENDPOINT = "minio.test:9000"
             cfg.MINIO_SECURE = False
             cfg.MINIO_ROOT_USER, cfg.MINIO_ROOT_PASSWORD = "u", "p"
@@ -220,10 +220,10 @@ class TestPdfIngestNode:
 
     def test_missing_minio_endpoint_raises_value_error(self, monkeypatch):
         """D10: sin `MINIO_ENDPOINT` en el entorno no se arma el cliente, y el error nombra la variable."""
-        from core.nodes.ingest_nodes import _build_minio_client
+        from packages.bulk_import.nodes.ingest_nodes import _build_minio_client
 
         monkeypatch.setattr(config, "MINIO_ENDPOINT", "")
-        with patch("core.nodes.ingest_nodes.Minio") as mock_minio_cls:
+        with patch("packages.bulk_import.nodes.ingest_nodes.Minio") as mock_minio_cls:
             with pytest.raises(ValueError, match="MINIO_ENDPOINT"):
                 _build_minio_client()
         mock_minio_cls.assert_not_called()
@@ -245,8 +245,8 @@ class TestPdfIngestNode:
                 raise MetadataExtractorError("PDF corrupto", 422)
             return {"title": "Ok"}
 
-        with patch("core.nodes.ingest_nodes.Minio", return_value=self._minio_with(["a.pdf", "b.pdf"])), \
-             patch("core.nodes.ingest_nodes._extract_metadata", side_effect=extract):
+        with patch("packages.bulk_import.nodes.ingest_nodes.Minio", return_value=self._minio_with(["a.pdf", "b.pdf"])), \
+             patch("packages.bulk_import.nodes.ingest_nodes._extract_metadata", side_effect=extract):
             result = await pdf_ingest_node(state)
 
         assert "node_errors" not in result and "termination" not in result
@@ -263,8 +263,8 @@ class TestPdfIngestNode:
         state = {"workspace_dir": str(tmp_path), "minio_bucket": "importacion"}
         names = [f"f{i}.pdf" for i in range(7)]
 
-        with patch("core.nodes.ingest_nodes.Minio", return_value=self._minio_with(names)), \
-             patch("core.nodes.ingest_nodes._extract_metadata", new_callable=AsyncMock, side_effect=MetadataExtractorError("caído", 500)):
+        with patch("packages.bulk_import.nodes.ingest_nodes.Minio", return_value=self._minio_with(names)), \
+             patch("packages.bulk_import.nodes.ingest_nodes._extract_metadata", new_callable=AsyncMock, side_effect=MetadataExtractorError("caído", 500)):
             result = await pdf_ingest_node(state)
 
         termination = result["termination"]
@@ -307,8 +307,8 @@ class TestPdfIngestNode:
             }
         }
 
-        with patch("core.nodes.ingest_nodes.Minio") as mock_minio_cls, \
-             patch("core.nodes.ingest_nodes._extract_metadata", new_callable=AsyncMock) as mock_extract:
+        with patch("packages.bulk_import.nodes.ingest_nodes.Minio") as mock_minio_cls, \
+             patch("packages.bulk_import.nodes.ingest_nodes._extract_metadata", new_callable=AsyncMock) as mock_extract:
 
             mock_minio = MagicMock()
             mock_minio.bucket_exists.return_value = True
@@ -342,9 +342,9 @@ class TestPdfIngestNode:
             in_flight -= 1
             return {"title": filename}
 
-        with patch("core.nodes.ingest_nodes.Minio", return_value=self._minio_with([f"f{i}.pdf" for i in range(6)])), \
-             patch("core.nodes.ingest_nodes._extract_metadata", side_effect=extract), \
-             patch("core.nodes.ingest_nodes.config.PDF_INGEST_MAX_CONCURRENCY", 2):
+        with patch("packages.bulk_import.nodes.ingest_nodes.Minio", return_value=self._minio_with([f"f{i}.pdf" for i in range(6)])), \
+             patch("packages.bulk_import.nodes.ingest_nodes._extract_metadata", side_effect=extract), \
+             patch("packages.bulk_import.nodes.ingest_nodes.config.PDF_INGEST_MAX_CONCURRENCY", 2):
             result = await pdf_ingest_node(state)
 
         assert peak == 2
@@ -361,8 +361,8 @@ class TestPdfIngestNode:
             await asyncio.sleep(delays[filename])
             return {"title": filename}
 
-        with patch("core.nodes.ingest_nodes.Minio", return_value=self._minio_with(names)), \
-             patch("core.nodes.ingest_nodes._extract_metadata", side_effect=extract):
+        with patch("packages.bulk_import.nodes.ingest_nodes.Minio", return_value=self._minio_with(names)), \
+             patch("packages.bulk_import.nodes.ingest_nodes._extract_metadata", side_effect=extract):
             result = await pdf_ingest_node(state)
 
         assert list(pd.read_csv(result["source_csv_path"])["id"]) == names
@@ -382,8 +382,8 @@ class TestPdfItemFailures:
     @staticmethod
     async def _run(tmp_path, extract, names=("a.pdf", "b.pdf")):
         state = {"workspace_dir": str(tmp_path), "minio_bucket": "importacion"}
-        with patch("core.nodes.ingest_nodes.Minio", return_value=_minio_with(list(names))), \
-             patch("core.nodes.ingest_nodes._extract_metadata", side_effect=extract):
+        with patch("packages.bulk_import.nodes.ingest_nodes.Minio", return_value=_minio_with(list(names))), \
+             patch("packages.bulk_import.nodes.ingest_nodes._extract_metadata", side_effect=extract):
             return await pdf_ingest_node(state)
 
     @pytest.mark.asyncio
@@ -453,8 +453,8 @@ class TestPdfItemFailures:
         ok = MagicMock(read=MagicMock(return_value=b"%PDF"))
         minio.get_object.side_effect = lambda _bucket, name: (_ for _ in ()).throw(missing) if name == "b.pdf" else ok
 
-        with patch("core.nodes.ingest_nodes.Minio", return_value=minio), \
-             patch("core.nodes.ingest_nodes._extract_metadata", new_callable=AsyncMock, return_value={"title": "Ok"}):
+        with patch("packages.bulk_import.nodes.ingest_nodes.Minio", return_value=minio), \
+             patch("packages.bulk_import.nodes.ingest_nodes._extract_metadata", new_callable=AsyncMock, return_value={"title": "Ok"}):
             result = await pdf_ingest_node({"workspace_dir": str(tmp_path), "minio_bucket": "importacion"})
 
         row = pd.read_csv(result["pdf_quarantine_path"]).iloc[0]
@@ -481,8 +481,8 @@ class TestPdfItemFailures:
         async def extract(_http, filename, _bytes):
             raise _http_error(403)
 
-        with patch("core.nodes.ingest_nodes.Minio", return_value=_minio_with(["a.pdf"])), \
-             patch("core.nodes.ingest_nodes._extract_metadata", side_effect=extract):
+        with patch("packages.bulk_import.nodes.ingest_nodes.Minio", return_value=_minio_with(["a.pdf"])), \
+             patch("packages.bulk_import.nodes.ingest_nodes._extract_metadata", side_effect=extract):
             graph = await build_ingest_subgraph()
             state = await graph.ainvoke({
                 "workspace_dir": str(tmp_path), "input_source_type": "pdf_minio", "minio_bucket": "importacion",
@@ -496,7 +496,7 @@ class TestPdfItemFailures:
         async def extract(_http, filename, _bytes):
             return {"title": filename}
 
-        with patch("core.nodes.ingest_nodes._map_metadata", side_effect=KeyError("title")), \
+        with patch("packages.bulk_import.nodes.ingest_nodes._map_metadata", side_effect=KeyError("title")), \
              pytest.raises(KeyError):
             await self._run(tmp_path, extract, names=("a.pdf",))
         assert not (tmp_path / "pdf_quarantine.csv").exists()
@@ -537,10 +537,10 @@ async def empty_location_flow(tmp_path):
     async def passthrough(_state):
         return {}
 
-    with patch("core.nodes.ingest_nodes.Minio", return_value=minio), \
-         patch("core.nodes.ingest_nodes._extract_metadata", new_callable=AsyncMock, return_value={"title": "Ok"}), \
-         patch("core.subgraphs.ingest.curate_metadata_node", passthrough), \
-         patch("core.subgraphs.ingest.validate_input_csvs_node", passthrough):
+    with patch("packages.bulk_import.nodes.ingest_nodes.Minio", return_value=minio), \
+         patch("packages.bulk_import.nodes.ingest_nodes._extract_metadata", new_callable=AsyncMock, return_value={"title": "Ok"}), \
+         patch("packages.bulk_import.subgraphs.ingest.curate_metadata_node", passthrough), \
+         patch("packages.bulk_import.subgraphs.ingest.validate_input_csvs_node", passthrough):
         parent = StateGraph(State)
         parent.add_node("Ingest", await build_ingest_subgraph())
         parent.add_edge(START, "Ingest")

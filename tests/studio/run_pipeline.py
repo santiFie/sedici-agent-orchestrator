@@ -43,7 +43,7 @@ import traceback
 
 # Agregar la raíz del proyecto al sys.path
 _PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-_CROSSWALK_MODULE_PATH = os.path.join(_PROJECT_ROOT, "core", "scripts", "crosswalk")
+_CROSSWALK_MODULE_PATH = os.path.join(_PROJECT_ROOT, "packages", "bulk_import", "scripts", "crosswalk")
 _CONFIGS_DIR = os.path.join(_CROSSWALK_MODULE_PATH, "configs")
 
 for _path in (_PROJECT_ROOT, _CROSSWALK_MODULE_PATH):
@@ -88,7 +88,7 @@ _orig_copyfile = shutil.copyfile
 shutil.copy = lambda src, dst, **kw: None  # type: ignore
 shutil.copyfile = lambda src, dst, **kw: None  # type: ignore
 
-from core.graph import (  # noqa: E402
+from packages.bulk_import.graph import (  # noqa: E402
     run_pipeline_until_step,
     get_step_node_names,
     get_step_label,

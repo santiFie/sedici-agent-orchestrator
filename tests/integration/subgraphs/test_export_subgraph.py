@@ -1,7 +1,7 @@
 """
 Tests de integración para el subgrafo de Exportación e Importación a DSpace.
 
-Módulo bajo prueba: core/subgraphs/export.py
+Módulo bajo prueba: packages/bulk_import/subgraphs/export.py
 Subgrafo: ExportSubgraph
 
 Topología del subgrafo:
@@ -37,9 +37,9 @@ import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from core.clients.crosswalk_client import CrosswalkClient
-from core.state import State
-from core.subgraphs.export import build_export_subgraph
+from packages.bulk_import.clients.crosswalk_client import CrosswalkClient
+from packages.bulk_import.state import State
+from packages.bulk_import.subgraphs.export import build_export_subgraph
 from mcps.dspace_mcp.src.dspace_client import DSpaceClient
 
 

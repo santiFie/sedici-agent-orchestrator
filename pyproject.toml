@@ -1,9 +1,9 @@
 # Empaquetado del monorepo.
 #
 # - `apps/`     → puntos de entrada (api HTTP + web Jinja, worker de Procrastinate).
-# - `packages/` → código compartido (plataforma: db, auth, rbac, runs, cola).
-# - `core/`     → pipeline de importación (sus dependencias siguen en requirements.txt
-#                 hasta que se empaquete como `packages/bulk_import`).
+# - `packages/` → código compartido: `platform` (db, auth, rbac, runs, cola), `csv_rules` y
+#                 `bulk_import` (el pipeline de importación; sus dependencias siguen en
+#                 requirements.txt).
 #
 # Instalación en desarrollo (dentro del .venv):  pip install -e ".[platform,dev]"
 
@@ -45,7 +45,7 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["apps*", "packages*", "core*"]
+include = ["apps*", "packages*"]
 
 [tool.setuptools.package-data]
 "apps.web" = ["templates/**/*", "static/**/*"]

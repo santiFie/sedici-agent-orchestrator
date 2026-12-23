@@ -1,5 +1,5 @@
 """
-Test de integración REAL para el nodo pdf_ingest_node (core/nodes/ingest_nodes.py).
+Test de integración REAL para el nodo pdf_ingest_node (packages/bulk_import/nodes/ingest_nodes.py).
 
 A diferencia del resto de la suite, este test NO usa mocks: ejercita los
 servicios externos reales de los que depende la ingesta desde MinIO:
@@ -26,8 +26,8 @@ from urllib.parse import urlparse
 
 import pytest
 
-from core.nodes.ingest_nodes import pdf_ingest_node
-from core.utils.config import config
+from packages.bulk_import.nodes.ingest_nodes import pdf_ingest_node
+from packages.bulk_import.utils.config import config
 
 # ---------------------------------------------------------------------------
 # Configuración del test

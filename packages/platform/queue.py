@@ -22,7 +22,7 @@ RUNS_QUEUE = "runs"
 DIAGNOSTIC_TASK = "diagnostic_run"
 
 # Pipeline de importación: lo ejecuta solo el worker-pipeline (imagen 2), que es
-# el único que escucha esta cola. La api encola por nombre sin importar `core`.
+# el único que escucha esta cola. La api encola por nombre sin importar `packages.bulk_import`.
 BULK_IMPORT_QUEUE = "bulk_import"
 BULK_IMPORT_START_TASK = "bulk_import_start"
 BULK_IMPORT_RESUME_TASK = "bulk_import_resume"

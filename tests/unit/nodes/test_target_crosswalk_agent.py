@@ -1,5 +1,5 @@
 """
-Tests unitarios para el agente de generación de crosswalk hacia SEDICI/DSpace (core/nodes/target_crosswalk_agent/node.py).
+Tests unitarios para el agente de generación de crosswalk hacia SEDICI/DSpace (packages/bulk_import/nodes/target_crosswalk_agent/node.py).
 """
 
 import json
@@ -7,7 +7,7 @@ import os
 import pandas as pd
 import pytest
 
-from core.nodes.target_crosswalk_agent.helpers import (
+from packages.bulk_import.nodes.target_crosswalk_agent.helpers import (
     CANONICAL_GENERIC_TO_SEDICI,
     build_and_save_target_config,
     get_valid_sedici_fields,
@@ -17,7 +17,7 @@ from core.nodes.target_crosswalk_agent.helpers import (
     validate_and_filter_target_mappings,
     validate_target_config_compatibility,
 )
-from core.nodes.target_crosswalk_agent.node import (
+from packages.bulk_import.nodes.target_crosswalk_agent.node import (
     generate_sedici_target_crosswalk_config,
 )
 
@@ -445,7 +445,7 @@ class TestUserConfigCompatibilityAndResilience:
         async def mock_execute_llm(self, context, remaining_cols, feedback=None):
             return [{"left": "Author_Names", "replace": "sedici.creator.person[es]"}]
 
-        from core.nodes.target_crosswalk_agent.node import TargetSediciCrosswalkGenerator
+        from packages.bulk_import.nodes.target_crosswalk_agent.node import TargetSediciCrosswalkGenerator
         monkeypatch.setattr(TargetSediciCrosswalkGenerator, "execute_llm_mapping", mock_execute_llm)
 
         state = {
@@ -474,7 +474,7 @@ class TestUserConfigCompatibilityAndResilience:
     @staticmethod
     def _proposals(monkeypatch, *proposals) -> list[dict]:
         """Reemplaza el LLM por propuestas fijas y devuelve los argumentos de cada llamada."""
-        from core.nodes.target_crosswalk_agent.node import TargetSediciCrosswalkGenerator
+        from packages.bulk_import.nodes.target_crosswalk_agent.node import TargetSediciCrosswalkGenerator
         pending, calls = list(proposals), []
 
         async def execute(self, context, remaining_cols, feedback=None):
@@ -571,7 +571,7 @@ class TestUserConfigCompatibilityAndResilience:
     @pytest.mark.parametrize("content", [None, "[]", "{no es json"])
     def test_unreadable_config_raises_artifact_error(self, sample_catalog, tmp_path, content):
         """Un config inexistente, sin la forma [mappings, options] o con JSON inválido no se repara con el LLM: es fatal."""
-        from core.errors.artifacts import ArtifactReadError
+        from packages.bulk_import.errors.artifacts import ArtifactReadError
 
         cfg = tmp_path / "cfg.json"
         if content is not None:
@@ -592,7 +592,7 @@ class TestUserConfigCompatibilityAndResilience:
 
 def test_columns_used_through_a_wildcard_are_not_omitted():
     """`author*` importa author1 y author2: no hay que avisarle al operador que se pierden."""
-    from core.nodes.target_crosswalk_agent.helpers import find_omitted_columns
+    from packages.bulk_import.nodes.target_crosswalk_agent.helpers import find_omitted_columns
 
     mappings = [{"left": "author*"}, {"left": "title+subtitle"}]
     assert find_omitted_columns(["author1", "author2", "title", "subtitle", "Interno"], mappings) == ["Interno"]
