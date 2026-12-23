@@ -1,0 +1,160 @@
+"""
+Tests de la traducción excepción de `packages.clients` → code del catálogo (spec 017, D4–D6).
+
+Dos guardas y el comportamiento de los clasificadores:
+  - toda excepción pública de `packages.clients` y `packages.transforms` tiene code en al menos
+    una tabla de `SERVICE_CODES`, y todos los codes de las tablas existen en el catálogo;
+  - el `context` que arma cada clasificador con una excepción de la jerarquía es válido para el
+    modelo del code (si no, `build_error` fallaría en el `error_handler`);
+  - la búsqueda sigue la jerarquía y respeta el servicio de la excepción.
+"""
+
+from __future__ import annotations
+
+import importlib
+import inspect
+import pkgutil
+
+import pytest
+
+import packages.clients
+import packages.transforms
+from packages.bulk_import.errors.catalog import ERROR_CODES
+from packages.bulk_import.errors.classifiers import (
+    classify_deduplicate,
+    classify_pdf_ingest,
+    crosswalk_classifier,
+)
+from packages.bulk_import.errors.report import build_error
+from packages.bulk_import.errors.service_codes import SERVICE_CODES, service_code
+from packages.clients.errors import (
+    AuthRejected,
+    RequestRejected,
+    ResourceNotFound,
+    ServiceError,
+    ServiceTimeout,
+    ServiceUnavailable,
+)
+
+# Bases que no se lanzan directo: no necesitan code propio
+_ABSTRACT_ERRORS: frozenset[type[BaseException]] = frozenset({ServiceError})
+
+
+def _public_exceptions() -> list[type[BaseException]]:
+    """Excepciones públicas definidas en los módulos de `packages.clients` y `packages.transforms`."""
+    found: set[type[BaseException]] = set()
+    for package in (packages.clients, packages.transforms):
+        modules = [package] + [
+            importlib.import_module(info.name)
+            for info in pkgutil.walk_packages(package.__path__, prefix=f"{package.__name__}.")
+        ]
+        for module in modules:
+            for name, obj in vars(module).items():
+                if (
+                    inspect.isclass(obj)
+                    and issubclass(obj, BaseException)
+                    and obj.__module__ == module.__name__
+                    and not name.startswith("_")
+                ):
+                    found.add(obj)
+    return sorted(found - _ABSTRACT_ERRORS, key=lambda cls: f"{cls.__module__}.{cls.__qualname__}")
+
+
+_SERVICE_CASES = [
+    (service, exc_class, code)
+    for service, codes in SERVICE_CODES.items()
+    for exc_class, code in codes.items()
+]
+
+
+class TestCatalogCoverage:
+
+    def test_hierarchy_is_found(self):
+        """El recorrido de los paquetes encuentra la jerarquía (si no, el test siguiente no prueba nada)."""
+        assert ServiceUnavailable in _public_exceptions()
+
+    @pytest.mark.parametrize("exc_class", _public_exceptions(), ids=lambda cls: cls.__qualname__)
+    def test_every_public_exception_has_a_code(self, exc_class: type[BaseException]):
+        mapped = {cls for codes in SERVICE_CODES.values() for cls in codes}
+        assert exc_class in mapped, (
+            f"{exc_class.__module__}.{exc_class.__qualname__} no tiene code en ninguna tabla de "
+            "packages/bulk_import/errors/service_codes.py"
+        )
+
+    @pytest.mark.parametrize("service, exc_class, code", _SERVICE_CASES)
+    def test_every_table_code_is_in_the_catalog(self, service, exc_class, code):
+        assert code in ERROR_CODES, f"La tabla de '{service}' usa el code '{code}', que no está en el catálogo"
+
+    def test_tables_are_read_only(self):
+        with pytest.raises(TypeError):
+            SERVICE_CODES["crosswalk"][ServiceError] = "X"  # type: ignore[index]
+
+
+class TestServiceCode:
+
+    def test_subclass_without_entry_uses_its_base(self):
+        assert service_code(ServiceTimeout("crosswalk", "timeout"), ("crosswalk",)) == "CROSSWALK_SERVICE_UNAVAILABLE"
+
+    def test_subclass_with_entry_wins(self):
+        assert service_code(ServiceTimeout("minio", "timeout"), ("minio",)) == "MINIO_TIMEOUT"
+
+    def test_service_not_used_by_the_node(self):
+        assert service_code(ServiceUnavailable("minio", "caído"), ("crosswalk",)) is None
+
+    def test_exception_without_code_in_its_service(self):
+        """El extractor solo tiene code para credenciales: lo demás lo resuelve el clasificador del nodo."""
+        assert service_code(RequestRejected("metadata_extractor", "400"), ("metadata_extractor",)) is None
+
+    def test_base_class_has_no_code(self):
+        assert service_code(ServiceError("crosswalk", "falla"), ("crosswalk",)) is None
+
+    def test_other_exceptions(self):
+        assert service_code(ValueError("bug"), ("crosswalk",)) is None
+
+
+def _classify(service: str, exc: ServiceError):
+    """Clasifica `exc` con el clasificador del nodo que usa `service`."""
+    if service == "crosswalk":
+        return crosswalk_classifier("input", "config")(exc, {"input": "/r/in.csv", "config": "/r/cfg.json"})
+    if service == "deduplicator":
+        return classify_deduplicate(exc, {"dedup_output_csv_path": "/r/out.csv"})
+    return classify_pdf_ingest(exc, {"minio_bucket": "sedici", "minio_prefix": "lote/"})
+
+
+class TestClassifiers:
+
+    @pytest.mark.parametrize("service, exc_class, code", _SERVICE_CASES)
+    def test_classifier_gives_the_table_code_with_a_valid_context(self, service, exc_class, code):
+        exc = exc_class(service, f"Falla de {service}", http_status=503, job_id=4, detail="detalle del servicio")
+        result = _classify(service, exc)
+        assert result is not None and result.code == code
+        assert result.message == str(exc)
+        # El `error_handler` arma el contrato con `build_error`: el `context` tiene que respetar el modelo
+        build_error(result.code, "Nodo", result.message, **result.context)
+
+    def test_crosswalk_context_keeps_paths_and_service_attrs(self):
+        exc = ServiceUnavailable("crosswalk", "caído", http_status=503, job_id=4, detail="Bad gateway")
+        context = _classify("crosswalk", exc).context
+        assert context == {
+            "input_path": "/r/in.csv", "config_path": "/r/cfg.json",
+            "http_status": 503, "job_id": 4, "detail": "Bad gateway",
+        }
+
+    def test_minio_context_has_no_service_attrs(self):
+        """`MinioContext` no tiene `http_status` ni `job_id`: el clasificador no los agrega."""
+        context = _classify("minio", ResourceNotFound("minio", "No existe el bucket", http_status=404)).context
+        assert context == {"bucket": "sedici", "prefix": "lote/", "detail": "No existe el bucket"}
+
+    @pytest.mark.parametrize("exc_class", [AuthRejected, ServiceUnavailable, ServiceTimeout])
+    def test_exception_of_another_service_is_not_recognized(self, exc_class):
+        """
+        Un `ServiceError` ajeno da None, así `first_match` prueba el siguiente clasificador. Las
+        transitorias no pueden caer en la regla de `is_transient` del nodo (servicio caído).
+        """
+        assert classify_deduplicate(exc_class("crosswalk", "falla"), {}) is None
+        assert crosswalk_classifier("a", "b")(exc_class("deduplicator", "falla"), {}) is None
+        assert classify_pdf_ingest(exc_class("crosswalk", "falla"), {}) is None
+
+    def test_exception_without_code_in_its_service_is_not_recognized(self):
+        """El extractor solo tiene code para credenciales: un 400 suyo no se reconoce en el nodo."""
+        assert classify_pdf_ingest(RequestRejected("metadata_extractor", "400"), {}) is None

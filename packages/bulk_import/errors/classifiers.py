@@ -31,8 +31,10 @@ from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiErro
 from packages.bulk_import.clients.dspace_import_client import classify_dspace_error
 from packages.bulk_import.clients.metadata_extractor_client import MetadataExtractorError
 from packages.bulk_import.errors.artifacts import ArtifactReadError
+from packages.bulk_import.errors.service_codes import service_code
 from packages.bulk_import.errors.transient import MINIO_NETWORK_ERRORS, is_transient
 from packages.bulk_import.utils.llm_errors import LLM_ERRORS
+from packages.clients.errors import ServiceError
 
 
 @dataclass(frozen=True)
@@ -55,6 +57,27 @@ def _service_attrs(exc: BaseException) -> dict[str, Any]:
         "detail": getattr(exc, "detail", None) or str(exc),
     }
     return {key: value for key, value in attrs.items() if value is not None}
+
+
+def classify_service_error(
+    exc: BaseException, services: tuple[str, ...], context: Mapping[str, Any],
+) -> Optional[Classification]:
+    """
+    Excepción de `packages.clients` de uno de los `services` del nodo → su code (spec 017, D5).
+
+    El code sale de la tabla del servicio (`service_codes.py`); el mensaje es el de la excepción y
+    el `context`, el que arma el clasificador del nodo. Devuelve None si la excepción no es de la
+    jerarquía, es de otro servicio o no tiene code.
+
+    El clasificador del nodo MUST devolver directamente este resultado ante un `ServiceError`, sin
+    seguir con sus reglas: `is_transient` reconoce cualquier `ServiceUnavailable`, y una excepción
+    de otro servicio terminaría con el code de servicio caído del nodo en lugar de dar None
+    (y dejar que `first_match` pruebe el siguiente clasificador).
+    """
+    code = service_code(exc, services)
+    if code is None:
+        return None
+    return Classification(code, str(exc), dict(context))
 
 
 def _is_job_timeout(exc: BaseException) -> bool:
@@ -120,6 +143,7 @@ def classify_deduplicate(exc: BaseException, state: Mapping[str, Any]) -> Option
     """
     `Deduplicate`:
       - vence el `TimeoutPolicy` del nodo o el polling del job → `DEDUP_JOB_TIMEOUT`;
+      - excepción de `packages.clients` del deduplicador → su code en `service_codes.py`;
       - error de red o de sobrecarga → `DEDUP_SERVICE_UNAVAILABLE`;
       - `400` sobre un CSV → `DEDUP_DATA_REJECTED` (revisión humana con la fila señalada);
       - `400` sobre los parámetros del pedido → `DEDUP_REQUEST_INVALID` (bug del cliente);
@@ -131,6 +155,8 @@ def classify_deduplicate(exc: BaseException, state: Mapping[str, Any]) -> Option
     context = {"output_path": state.get("dedup_output_csv_path"), **_service_attrs(exc)}
     if _is_job_timeout(exc):
         return Classification("DEDUP_JOB_TIMEOUT", f"La deduplicación superó el tiempo máximo de espera: {exc}", context)
+    if isinstance(exc, ServiceError):
+        return classify_service_error(exc, ("deduplicator",), context)
     if is_transient(exc):
         return Classification("DEDUP_SERVICE_UNAVAILABLE", f"El deduplicador no responde: {exc}", context)
     if not isinstance(exc, DeduplicatorApiError):
@@ -160,6 +186,7 @@ def crosswalk_classifier(input_key: str, config_key: str) -> Classifier:
 
     Aplica los mismos criterios que `classify_deduplicate`, con codes propios (D9):
       - vence el `TimeoutPolicy` del nodo o el polling del job → `CROSSWALK_JOB_TIMEOUT`;
+      - excepción de `packages.clients` del crosswalk → su code en `service_codes.py`;
       - error de red o de sobrecarga → `CROSSWALK_SERVICE_UNAVAILABLE`;
       - `400` → `CROSSWALK_REQUEST_INVALID` (fatal);
       - `401`/`403` o credenciales ausentes → `CROSSWALK_AUTH_REJECTED` (fatal);
@@ -175,6 +202,8 @@ def crosswalk_classifier(input_key: str, config_key: str) -> Classifier:
         }
         if _is_job_timeout(exc):
             return Classification("CROSSWALK_JOB_TIMEOUT", f"El crosswalk superó el tiempo máximo de espera: {exc}", context)
+        if isinstance(exc, ServiceError):
+            return classify_service_error(exc, ("crosswalk",), context)
         if is_transient(exc):
             return Classification("CROSSWALK_SERVICE_UNAVAILABLE", f"El servicio de crosswalk no responde: {exc}", context)
         if not isinstance(exc, CrosswalkApiError):
@@ -216,6 +245,7 @@ def _is_minio_timeout(exc: BaseException) -> bool:
 def classify_pdf_ingest(exc: BaseException, state: Mapping[str, Any]) -> Optional[Classification]:
     """
     `PDFIngest`, cuando falla el acceso al bucket de MinIO (D13) o las credenciales del extractor:
+      - excepción de `packages.clients` de MinIO o del extractor → su code en `service_codes.py`;
       - timeout de conexión o de lectura → `MINIO_TIMEOUT`;
       - error de red o `50X` → `MINIO_SERVICE_UNAVAILABLE`;
       - credenciales o permisos → `MINIO_AUTH_REJECTED` (fatal);
@@ -227,6 +257,8 @@ def classify_pdf_ingest(exc: BaseException, state: Mapping[str, Any]) -> Optiona
     """
     bucket = state.get("minio_bucket") or ""
     context = {"bucket": bucket, "prefix": state.get("minio_prefix") or "", "detail": str(exc)}
+    if isinstance(exc, ServiceError):
+        return classify_service_error(exc, ("minio", "metadata_extractor"), context)
     if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code in (401, 403):
         return Classification(
             "PDF_EXTRACTOR_AUTH_REJECTED",

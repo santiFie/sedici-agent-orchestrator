@@ -1,0 +1,85 @@
+"""
+Tablas excepción → code del catálogo, por servicio (spec 017, D4).
+
+Los clientes de `packages.clients` lanzan excepciones con significado de negocio
+(`ServiceUnavailable`, `AuthRejected`…) y el servicio que falló. Acá el grafo
+decide qué code del catálogo le corresponde a cada una, según el servicio: el
+catálogo es del grafo, no de los clientes.
+
+La búsqueda recorre la jerarquía (MRO): una subclase sin entrada propia usa el
+code de su clase base. Así `ServiceTimeout` da `MINIO_TIMEOUT` en MinIO, que lo
+distingue, y `*_SERVICE_UNAVAILABLE` en los demás.
+
+Solo entran los servicios cuyo code depende del tipo de excepción y no del nodo.
+DSpace queda para la spec 020: la misma excepción da codes distintos según el nodo
+(`DRY_RUN_FAILED`, `IMPORT_FAILED`, `DSPACE_COLLECTION_NOT_FOUND`).
+
+Cada excepción pública de `packages.clients` y `packages.transforms` MUST estar
+como clave en al menos una tabla (`tests/unit/errors/test_service_codes.py`).
+"""
+
+from __future__ import annotations
+
+from types import MappingProxyType
+from typing import Iterable, Mapping, Optional
+
+from packages.clients.errors import (
+    AuthRejected,
+    JobTimedOut,
+    ProtocolMismatch,
+    RequestRejected,
+    ResourceNotFound,
+    ServiceError,
+    ServiceFailed,
+    ServiceTimeout,
+    ServiceUnavailable,
+)
+
+ServiceCodes = Mapping[type[ServiceError], str]
+
+_SERVICE_CODES: dict[str, ServiceCodes] = {
+    "crosswalk": MappingProxyType({
+        ServiceUnavailable: "CROSSWALK_SERVICE_UNAVAILABLE",
+        JobTimedOut: "CROSSWALK_JOB_TIMEOUT",
+        AuthRejected: "CROSSWALK_AUTH_REJECTED",
+        RequestRejected: "CROSSWALK_REQUEST_INVALID",
+        ProtocolMismatch: "CROSSWALK_PROTOCOL_ERROR",
+        ServiceFailed: "CROSSWALK_JOB_FAILED",
+    }),
+    "deduplicator": MappingProxyType({
+        ServiceUnavailable: "DEDUP_SERVICE_UNAVAILABLE",
+        JobTimedOut: "DEDUP_JOB_TIMEOUT",
+        AuthRejected: "DEDUP_AUTH_REJECTED",
+        RequestRejected: "DEDUP_REQUEST_INVALID",
+        ProtocolMismatch: "DEDUP_PROTOCOL_ERROR",
+        ServiceFailed: "DEDUP_JOB_FAILED",
+    }),
+    "minio": MappingProxyType({
+        ServiceUnavailable: "MINIO_SERVICE_UNAVAILABLE",
+        ServiceTimeout: "MINIO_TIMEOUT",
+        AuthRejected: "MINIO_AUTH_REJECTED",
+        ResourceNotFound: "MINIO_BUCKET_NOT_FOUND",
+    }),
+    "metadata_extractor": MappingProxyType({
+        AuthRejected: "PDF_EXTRACTOR_AUTH_REJECTED",
+    }),
+}
+
+# Vista de solo lectura, igual que el catálogo
+SERVICE_CODES: Mapping[str, ServiceCodes] = MappingProxyType(_SERVICE_CODES)
+
+
+def service_code(exc: BaseException, services: Iterable[str]) -> Optional[str]:
+    """
+    Code del catálogo para una excepción de `packages.clients`.
+
+    Devuelve None si `exc` no es un `ServiceError`, si su servicio no está en `services`
+    (los que usa el nodo) o si ni su clase ni sus bases tienen code en la tabla del servicio.
+    """
+    if not isinstance(exc, ServiceError) or exc.service not in services:
+        return None
+    codes = SERVICE_CODES.get(exc.service, {})
+    for cls in type(exc).__mro__:
+        if cls in codes:
+            return codes[cls]
+    return None
