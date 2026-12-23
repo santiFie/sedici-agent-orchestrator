@@ -1,18 +1,14 @@
 """
-Qué excepciones son transitorias (nivel 0 del escalamiento, D8).
+Qué excepciones son transitorias para el grafo (nivel 0 del escalamiento, D8).
 
 `is_transient` es el `retry_on` de la `RetryPolicy` de los nodos que llaman a
-servicios externos. Reemplaza al `default_retry_on` de LangGraph, que no
-reintenta `requests.ConnectionError` ni `requests.Timeout` y sí reintenta
-cualquier `JwtRestClientError`, aunque el problema sean los datos (§7 del plan).
+servicios externos. El criterio vive en `packages.clients.transient` (spec 017):
+solo es transitorio lo que puede resolverse esperando, y un 500 no entra.
 
-Solo es transitorio lo que puede resolverse esperando: la conexión, un timeout
-de red o un status HTTP de sobrecarga o de gateway. Un 500 no entra: el servicio
-respondió y falló, y repetir el mismo pedido suele dar el mismo error.
-
-Se reconocen los errores de `requests` (cliente de DSpace), de `httpx`
-(clientes de crosswalk, deduplicador y enriquecedores) y de `urllib3`/`minio`
-(SDK de MinIO).
+Este módulo es el adaptador del grafo. Al criterio de `packages.clients` le suma
+`JwtRestClientError`, que todavía vive en el pipeline y no puede importarse desde
+`packages.clients` (spec 018). Reexporta `TRANSIENT_HTTP_STATUSES` y
+`MINIO_NETWORK_ERRORS` para que sus importadores no cambien.
 
 `NodeTimeoutError` (vence el `TimeoutPolicy` del nodo) **no** es transitorio a
 propósito: el nodo ya esperó todo su plazo, y repetirlo enseguida esperaría otro
@@ -23,44 +19,19 @@ del nodo lo traduce a su code de timeout y el escalamiento decide cómo seguir.
 from __future__ import annotations
 
 import httpx
-import requests
-import urllib3.exceptions
-from minio.error import S3Error, ServerError
 
 from packages.bulk_import.clients.base_client import JwtRestClientError
+from packages.clients.transient import MINIO_NETWORK_ERRORS, TRANSIENT_HTTP_STATUSES
+from packages.clients.transient import is_transient as _client_is_transient
 
-TRANSIENT_HTTP_STATUSES: frozenset[int] = frozenset({408, 429, 502, 503, 504})
-
-# Errores de red que el SDK de MinIO deja pasar sin envolver. No se usa la base `HTTPError`:
-# incluye errores de configuración (URL mal formada), que no se arreglan esperando.
-MINIO_NETWORK_ERRORS: tuple[type[BaseException], ...] = (
-    urllib3.exceptions.MaxRetryError,
-    urllib3.exceptions.TimeoutError,
-    urllib3.exceptions.ProtocolError,
-)
-# Codes de S3 que piden volver a intentar (equivalen a un 503)
-_MINIO_OVERLOADED_CODES: frozenset[str] = frozenset({"ServiceUnavailable", "SlowDown"})
+__all__ = ["MINIO_NETWORK_ERRORS", "TRANSIENT_HTTP_STATUSES", "is_pdf_transient", "is_transient"]
 
 
 def is_transient(exc: BaseException) -> bool:
     """True si conviene reintentar la operación que lanzó `exc`."""
-    if isinstance(exc, (requests.ConnectionError, requests.Timeout)):
-        return True
-    if isinstance(exc, requests.HTTPError):
-        return exc.response is not None and exc.response.status_code in TRANSIENT_HTTP_STATUSES
-    if isinstance(exc, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)):
-        return True
-    if isinstance(exc, httpx.HTTPStatusError):
-        return exc.response.status_code in TRANSIENT_HTTP_STATUSES
     if isinstance(exc, JwtRestClientError):
         return exc.http_status in TRANSIENT_HTTP_STATUSES
-    if isinstance(exc, MINIO_NETWORK_ERRORS):
-        return True
-    if isinstance(exc, S3Error):
-        return exc.code in _MINIO_OVERLOADED_CODES
-    if isinstance(exc, ServerError):
-        return exc.status_code in TRANSIENT_HTTP_STATUSES
-    return False
+    return _client_is_transient(exc)
 
 
 def is_pdf_transient(exc: BaseException) -> bool:
