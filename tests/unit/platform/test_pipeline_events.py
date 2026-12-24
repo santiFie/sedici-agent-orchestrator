@@ -311,3 +311,14 @@ def test_log_collector_keeps_warnings_and_caps_the_volume():
         assert collector.dropped == 6
     finally:
         logger.removeHandler(collector)
+
+
+def test_service_package_loggers_are_captured():
+    """
+    Los clientes de `packages/clients` loguean con `getLogger(__name__)`: sus avisos (job retomado,
+    backend que no responde) tienen que llegar a la bitácora del run, como los del pipeline (spec 018).
+    """
+    from apps.worker.pipeline_runner import CAPTURED_LOGGERS
+
+    for name in ("packages.bulk_import.nodes.dedup_node", "packages.clients.deduplicator", "packages.transforms.saf"):
+        assert any(name == prefix or name.startswith(prefix + ".") for prefix in CAPTURED_LOGGERS), name

@@ -48,8 +48,9 @@ logger = logging.getLogger(__name__)
 # Recibe el checkpointer y devuelve el grafo compilado.
 GraphFactory = Callable[[Any], Awaitable[Any]]
 
-# Loggers cuyos WARNING+ se copian a la bitácora del run.
-CAPTURED_LOGGERS = ("packages.bulk_import", "mcps")
+# Loggers cuyos WARNING+ se copian a la bitácora del run: el pipeline, los paquetes de servicios
+# que usa (spec 018) y los MCP.
+CAPTURED_LOGGERS = ("packages.bulk_import", "packages.clients", "packages.transforms", "mcps")
 
 
 async def _still_running(session: Any, run: Any, outcome: str) -> bool:
