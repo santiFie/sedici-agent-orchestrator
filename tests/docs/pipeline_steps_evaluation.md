@@ -103,7 +103,7 @@ Aplica el crosswalk config generado en el Paso 1 al CSV del repositorio **origen
 - Separador `|` aplicado correctamente en campos multivaluados.
 
 #### Considerado "malo"
-- Error de API (`CrosswalkApiError`) → paso fallido.
+- Error del servicio de crosswalk (un `ServiceError` de `packages/clients`) → paso fallido.
 - Pérdida de ≥ 5% de filas sin motivo.
 - Columna `id` con valores vacíos (rompe el Paso 4).
 

@@ -96,19 +96,26 @@ Cada opción devuelve una intención (`RETRY`, `RESUME_AT(p)`, `CONTINUE`, `TERM
 
 - **Las excepciones de negocio de los clientes** están en `packages/clients/errors.py`: la base
   `ServiceError` (`service`, `http_status`, `job_id`, `detail`) y las subclases
-  `ServiceUnavailable`, `ServiceTimeout`, `JobTimedOut`, `AuthRejected`, `RequestRejected`,
-  `ResourceNotFound`, `ProtocolMismatch` y `ServiceFailed`. Cada clase declara `transient`.
+  `ServiceUnavailable`, `ServiceTimeout`, `JobTimedOut`, `AuthRejected`, `ServiceNotConfigured`,
+  `RequestRejected`, `DataRejected`, `ResourceNotFound`, `ProtocolMismatch` y `ServiceFailed`.
+  Cada clase declara `transient`.
+- **Respuestas HTTP y errores de red:** `packages/clients/http.py` los traduce
+  (`error_for_response`, `network_errors`). Un cliente nuevo sobre `httpx` los usa en lugar de
+  interpretar los status por su cuenta.
+- **Datos del rechazo:** si el servicio señala un dato de entrada (archivo, fila, campo), el
+  cliente lo interpreta y lanza `DataRejected` con esos atributos. El clasificador solo los copia
+  al `context`, nunca parsea el mensaje del servicio.
 - **`is_transient`** está en `packages/clients/transient.py`. El grafo lo usa a través de
-  `packages/bulk_import/errors/transient.py`, que además reconoce `JwtRestClientError` hasta que
-  se extraiga (spec 018).
+  `packages/bulk_import/errors/transient.py`, que lo reexporta sin cambios.
   - Transitorio: lo que se arregla esperando (red, 408, 429, 502, 503, 504).
   - No transitorio: un 500 o un `NodeTimeoutError`.
 - **De excepción a code** (`errors/service_codes.py`): una tabla por servicio y una búsqueda por
   jerarquía (`service_code`). `classify_service_error` (`errors/classifiers.py`) arma la
   `Classification`. Ante un `ServiceError`, el clasificador del nodo devuelve directo ese
   resultado (`None` si es de otro servicio), sin seguir con sus reglas de librería.
-- Mientras dure la F3 conviven dos estilos: los clientes ya extraídos lanzan la jerarquía, y los
-  de `packages/bulk_import/clients/` todavía lanzan sus excepciones viejas.
+- Mientras dure la F3 conviven dos estilos. Los clientes ya extraídos (crosswalk y deduplicador,
+  spec 018) lanzan la jerarquía. Los que siguen en `packages/bulk_import/clients/` todavía lanzan
+  sus excepciones viejas.
 
 ## 2. Agregar un code nuevo al catálogo
 
@@ -127,8 +134,8 @@ Cada opción devuelve una intención (`RETRY`, `RESUME_AT(p)`, `CONTINUE`, `TERM
      nodo.
 4. Emitilo desde un nodo (camino 1) o desde un clasificador (camino 2).
    - `test_every_catalog_code_is_emitted` busca `build_error("X"`, `Classification("X"`, etc.
-   - Un code que solo aparece en una tabla de `service_codes.py` no cuenta como emitido para ese
-     test: anotalo en `_NOT_EMITTED_YET` o emitilo también desde un nodo o un clasificador.
+   - Un code que aparece en una tabla de `service_codes.py` cuenta como emitido: el clasificador
+     del nodo lo devuelve a través de `classify_service_error` (spec 018).
 5. Si la revisión necesita un presentador nuevo, registralo con `add_error_review(...,
    presenters=...)`.
 
