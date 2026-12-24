@@ -141,7 +141,7 @@ class CrosswalkJobContext(ServiceJobContext):
 
 class DedupContext(ServiceJobContext):
     output_path: Optional[str] = None
-    # Datos de un `400` del backend (`parse_dedup_rejection`): archivo, fila de datos y campo señalados
+    # Datos de un `400` que señala un CSV (`DataRejected` del cliente): archivo, fila de datos y campo
     backend_message: Optional[str] = None
     file: Optional[Literal["csv_file1", "csv_file2"]] = None
     row: Optional[int] = None

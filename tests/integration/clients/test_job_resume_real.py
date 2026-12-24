@@ -21,7 +21,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from packages.bulk_import.clients.job_record import JobRecord, JobRecordStore
+from packages.clients.job_record import JobRecord, JobRecordStore
 from packages.bulk_import.nodes.dedup_node import deduplicate
 from packages.bulk_import.utils.config import config
 

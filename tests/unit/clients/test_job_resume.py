@@ -19,10 +19,11 @@ from langgraph.graph import START, StateGraph
 from langgraph.types import RetryPolicy
 
 import packages.bulk_import.errors.profiles as profiles_module
-from packages.bulk_import.clients.base_client import JwtRestClient, JwtRestClientError
-from packages.bulk_import.clients.crosswalk_client import CrosswalkClient
-from packages.bulk_import.clients.deduplicator_client import DeduplicatorClient
-from packages.bulk_import.clients.job_record import JobRecordStore
+from packages.clients.crosswalk import CrosswalkClient
+from packages.clients.deduplicator import DeduplicatorClient
+from packages.clients.errors import JobTimedOut, ServiceError, ServiceFailed, ServiceUnavailable
+from packages.clients.job_record import JobRecordStore
+from packages.clients.jwt_rest import JwtRestClient
 from packages.bulk_import.errors.transient import is_transient
 from packages.bulk_import.errors.wiring import add_node
 from packages.bulk_import.nodes.crosswalk_nodes import map_sedici_to_generic
@@ -90,8 +91,8 @@ def backend(monkeypatch, no_real_job_cancellation) -> FakeBackend:
     fake = FakeBackend()
     original_init = JwtRestClient.__init__
 
-    def init(self, *args: Any, **kwargs: Any) -> None:
-        original_init(self, *args, **{**kwargs, "base_url": _BASE_URL, "poll_interval": 0.001})
+    def init(self, base_url: Any = None, *args: Any, **kwargs: Any) -> None:
+        original_init(self, _BASE_URL, *args, **{**kwargs, "poll_interval": 0.001})
         self._session = httpx.AsyncClient(transport=httpx.MockTransport(fake.handle))
         self._authenticated = True
 
@@ -159,7 +160,7 @@ async def test_outage_after_submitting_does_not_send_a_second_job(service, backe
     """
     setattr(backend, failing, 503)
     for _ in range(2):
-        with pytest.raises(JwtRestClientError) as info:
+        with pytest.raises(ServiceUnavailable) as info:
             await service.run(**({"stall_timeout": 0.01} if service.kind == "dedup" else {}))
         assert info.value.http_status == 503
 
@@ -170,10 +171,10 @@ async def test_outage_after_submitting_does_not_send_a_second_job(service, backe
 
 @pytest.mark.asyncio
 async def test_network_error_when_resuming_keeps_the_job(service, backend):
-    """Sin conexión al retomar no se sabe nada del job: se propaga el error de red y el registro queda."""
+    """Sin conexión al retomar no se sabe nada del job: el error de red es transitorio y el registro queda."""
     await service.run()
     backend.status_error = httpx.ConnectError("sin red")
-    with pytest.raises(httpx.ConnectError):
+    with pytest.raises(ServiceUnavailable):
         await service.run()
     backend.status_error = None
     await service.run()
@@ -211,14 +212,24 @@ async def test_changed_input_sends_a_new_job(service, backend, changed):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("status", "expected_jobs"), [(404, 2), (409, 2), (500, 2), (401, 1), (503, 1)])
+@pytest.mark.parametrize(
+    ("status", "expected_jobs"),
+    [
+        (404, 2), (409, 2), (500, 2), (401, 1), (503, 1),
+        # Errores de red: el cliente los traduce a `ServiceUnavailable` / `ServiceTimeout` (spec 018)
+        (httpx.ConnectError("sin red"), 1), (httpx.ReadTimeout("lento"), 1),
+    ],
+    ids=["404", "409", "500", "401", "503", "network", "read-timeout"],
+)
 async def test_download_error_decides_if_the_job_is_kept(service, backend, status, expected_jobs):
     """
-    Qué verifica: un error definitivo al descargar descarta el job; uno transitorio o de credenciales, no.
-    Por qué importa: conservarlo siempre repetiría el mismo `404` en cada "reintentar más tarde".
+    Qué verifica: un error definitivo al descargar descarta el job; uno transitorio (status o red) o de
+    credenciales, no.
+    Por qué importa: conservarlo siempre repetiría el mismo `404` en cada "reintentar más tarde", y
+    descartarlo ante un corte de red reenviaría un job que ya terminó.
     """
     backend.download_error = status
-    with pytest.raises(JwtRestClientError):
+    with pytest.raises(ServiceError):
         await service.run()
     backend.download_error = None
     await service.run()
@@ -246,9 +257,8 @@ async def test_crosswalk_timeout_gets_one_second_chance(crosswalk, backend):
     """
     backend.new_status = "IN_PROGRESS"
     for expected_cancelled in ([], [1]):
-        with pytest.raises(JwtRestClientError) as info:
+        with pytest.raises(JobTimedOut):
             await crosswalk.run(poll_timeout=0.02)
-        assert info.value.timed_out
         assert (backend.submitted, backend.cancelled) == (1, expected_cancelled)
 
     backend.new_status = "FINISHED"
@@ -259,16 +269,15 @@ async def test_crosswalk_timeout_gets_one_second_chance(crosswalk, backend):
 async def test_crosswalk_cancelled_job_fails_without_waiting(crosswalk, backend):
     """El backend ahora puede terminar un crosswalk en `CANCELLED`: antes se esperaban los 300 s."""
     backend.new_status = "CANCELLED"
-    with pytest.raises(JwtRestClientError, match="fue cancelado") as info:
+    with pytest.raises(ServiceFailed, match="fue cancelado"):
         await asyncio.wait_for(crosswalk.run(), timeout=2)
-    assert info.value.timed_out is False
 
 
 @pytest.mark.asyncio
 async def test_stalled_dedup_is_cancelled_and_sent_again(dedup, backend):
     """El backend responde pero el job no avanza: se cancela, y el próximo intento no puede retomarlo."""
     backend.new_status = "IN_PROGRESS"
-    with pytest.raises(JwtRestClientError):
+    with pytest.raises(ServiceError):
         await dedup.run(stall_timeout=0.01)
     assert backend.cancelled == [1]
 
@@ -319,7 +328,7 @@ async def test_resumed_dedup_uses_the_recorded_sizes_and_keeps_beating(dedup, ba
     `idle_timeout` del nodo.
     """
     backend.download_error = 503
-    with pytest.raises(JwtRestClientError):
+    with pytest.raises(ServiceError):
         await dedup.run()
     backend.download_error = None
     backend.jobs[1].update(status="IN_PROGRESS", progress=40)

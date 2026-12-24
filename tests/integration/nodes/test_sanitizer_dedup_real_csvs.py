@@ -26,8 +26,7 @@ from urllib.parse import urlparse
 import pandas as pd
 import pytest
 
-from packages.bulk_import.clients.crosswalk_client import CrosswalkClient
-from packages.bulk_import.clients.deduplicator_client import DeduplicatorClient
+from packages.bulk_import.clients.backend import crosswalk_client, deduplicator_client
 from packages.bulk_import.nodes.dedup_input_rules import validate_file
 from packages.bulk_import.nodes.reconciliation_node import metadata_reconciliation
 from packages.bulk_import.nodes.sanitizer_node import pre_dedup_sanitizer
@@ -90,12 +89,12 @@ def _sha(path: Path) -> str:
 
 
 async def _crosswalk(csv_path: Path, config_path: Path, output: Path) -> None:
-    async with CrosswalkClient(poll_interval=0.5, poll_timeout=300) as client:
+    async with crosswalk_client(poll_interval=0.5, poll_timeout=300) as client:
         output.write_bytes(await client.run_crosswalk(str(csv_path), str(config_path)))
 
 
 async def _deduplicate(state: dict, name: str) -> bytes:
-    async with DeduplicatorClient(poll_interval=0.5, poll_timeout=600) as client:
+    async with deduplicator_client(poll_interval=0.5, poll_timeout=600) as client:
         return await client.detect_duplicates(state["dedup_sedici_csv_path"], state["dedup_source_csv_path"], name)
 
 

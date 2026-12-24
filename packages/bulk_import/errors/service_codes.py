@@ -25,12 +25,14 @@ from typing import Iterable, Mapping, Optional
 
 from packages.clients.errors import (
     AuthRejected,
+    DataRejected,
     JobTimedOut,
     ProtocolMismatch,
     RequestRejected,
     ResourceNotFound,
     ServiceError,
     ServiceFailed,
+    ServiceNotConfigured,
     ServiceTimeout,
     ServiceUnavailable,
 )
@@ -42,16 +44,24 @@ _SERVICE_CODES: dict[str, ServiceCodes] = {
         ServiceUnavailable: "CROSSWALK_SERVICE_UNAVAILABLE",
         JobTimedOut: "CROSSWALK_JOB_TIMEOUT",
         AuthRejected: "CROSSWALK_AUTH_REJECTED",
+        # La descripción del code cubre las credenciales "no configuradas (CROSSWALK_API_* en .env)"
+        ServiceNotConfigured: "CROSSWALK_AUTH_REJECTED",
         RequestRejected: "CROSSWALK_REQUEST_INVALID",
         ProtocolMismatch: "CROSSWALK_PROTOCOL_ERROR",
+        # El job o su resultado ya no está en el servidor
+        ResourceNotFound: "CROSSWALK_JOB_FAILED",
         ServiceFailed: "CROSSWALK_JOB_FAILED",
     }),
     "deduplicator": MappingProxyType({
         ServiceUnavailable: "DEDUP_SERVICE_UNAVAILABLE",
         JobTimedOut: "DEDUP_JOB_TIMEOUT",
         AuthRejected: "DEDUP_AUTH_REJECTED",
+        ServiceNotConfigured: "DEDUP_AUTH_REJECTED",
         RequestRejected: "DEDUP_REQUEST_INVALID",
+        # Un 400 que señala un CSV: va a la revisión con la fila señalada
+        DataRejected: "DEDUP_DATA_REJECTED",
         ProtocolMismatch: "DEDUP_PROTOCOL_ERROR",
+        ResourceNotFound: "DEDUP_JOB_FAILED",
         ServiceFailed: "DEDUP_JOB_FAILED",
     }),
     "minio": MappingProxyType({

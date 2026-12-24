@@ -23,7 +23,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from pydantic import ValidationError
 
-from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError, DeduplicatorClient
+from packages.clients.deduplicator import DeduplicatorClient
+from packages.clients.errors import ResourceNotFound, ServiceError, ServiceFailed
 from packages.bulk_import.errors.catalog import ERROR_CODES, ErrorCodeSpec, get_spec
 from packages.bulk_import.errors.context import MAX_DETAIL_CHARS, sanitize_detail
 from packages.bulk_import.errors.contract import CATEGORY_LEVEL, ErrorCategory, ErrorContract
@@ -315,19 +316,19 @@ def test_error_contract_survives_checkpointer():
 class TestClientExceptionAttributes:
 
     def test_defaults_keep_message(self):
-        exc = DeduplicatorApiError("mensaje")
+        exc = ServiceFailed("deduplicator", "mensaje")
         assert str(exc) == "mensaje"
         assert (exc.http_status, exc.job_id, exc.detail) == (None, None, None)
 
     @pytest.mark.asyncio
     async def test_failed_job_carries_job_id_and_observations(self):
-        client = DeduplicatorClient(base_url="http://localhost:8000", poll_interval=0.01)
+        client = DeduplicatorClient("http://localhost:8000", "u", "p", poll_interval=0.01)
         resp = MagicMock(spec=httpx.Response)
         resp.is_success = True
         resp.json.return_value = {"status": "FAILED", "progress": 25.0, "observations": "columna vacía"}
 
         with patch.object(client._session, "get", return_value=resp):
-            with pytest.raises(DeduplicatorApiError) as info:
+            with pytest.raises(ServiceFailed) as info:
                 await client._wait_for_job(job_id=88)
 
         assert info.value.job_id == 88
@@ -336,21 +337,21 @@ class TestClientExceptionAttributes:
 
     @pytest.mark.asyncio
     async def test_http_error_carries_status(self):
-        client = DeduplicatorClient(base_url="http://localhost:8000")
+        client = DeduplicatorClient("http://localhost:8000", "u", "p")
         resp = MagicMock(spec=httpx.Response)
         resp.is_success = False
         resp.status_code = 404
         resp.text = "no encontrado"
 
         with patch.object(client._session, "get", return_value=resp):
-            with pytest.raises(DeduplicatorApiError) as info:
+            with pytest.raises(ResourceNotFound) as info:
                 await client._download_results(job_id=5)
 
         assert (info.value.http_status, info.value.job_id, info.value.detail) == (404, 5, "no encontrado")
 
     def test_exception_attributes_fit_context_model(self):
         """Los atributos de la excepción entran directo en el context del code."""
-        exc = DeduplicatorApiError("x", http_status=500, job_id=3, detail="boom")
+        exc = ServiceError("deduplicator", "x", http_status=500, job_id=3, detail="boom")
         err = build_error(
             "DEDUP_SERVICE_UNAVAILABLE", "Deduplicate", str(exc),
             http_status=exc.http_status, job_id=exc.job_id, detail=exc.detail,
@@ -395,9 +396,11 @@ _NOT_EMITTED_YET: dict[str, str] = {}
 
 
 def _emitted_codes() -> set[str]:
+    from packages.bulk_import.errors.service_codes import SERVICE_CODES
     from packages.bulk_import.nodes.dspace_target_node import _TARGET_CODES
 
-    codes = set(_TARGET_CODES.values())
+    # Los codes de las tablas de servicios también se emiten: los usa `classify_service_error` (spec 018)
+    codes = set(_TARGET_CODES.values()) | {code for table in SERVICE_CODES.values() for code in table.values()}
     for path in _CORE.rglob("*.py"):
         codes.update(_EMITTERS.findall(path.read_text(encoding="utf-8")))
     return codes

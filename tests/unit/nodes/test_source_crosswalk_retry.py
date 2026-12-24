@@ -95,7 +95,7 @@ class TestValidationSample:
         client = AsyncMock()
         client.__aenter__.return_value.run_crosswalk.side_effect = httpx.ConnectError("caído")
         client.__aexit__.return_value = False
-        monkeypatch.setattr(helpers, "CrosswalkClient", lambda: client)
+        monkeypatch.setattr(helpers, "crosswalk_client", lambda: client)
         with pytest.raises(httpx.ConnectError):
             await helpers._create_validation_sample(str(source), "/cfg.json")
 

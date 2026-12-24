@@ -14,8 +14,7 @@ Se reconocen:
   - los errores de `requests`, `httpx` y `urllib3`/`minio`, que los clientes ven antes de
     traducirlos (por ejemplo, para reintentar adentro del cliente).
 
-El grafo usa este criterio a través de `packages.bulk_import.errors.transient`, que además
-reconoce `JwtRestClientError` mientras esa clase siga en el pipeline (hasta la spec 018).
+El grafo usa este criterio a través de `packages.bulk_import.errors.transient`, que lo reexporta.
 """
 
 from __future__ import annotations

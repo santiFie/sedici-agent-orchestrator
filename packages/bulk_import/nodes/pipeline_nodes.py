@@ -10,7 +10,7 @@ para mantener compatibilidad con:
 El código de implementación de cada nodo vive en módulos separados:
   - packages/bulk_import/nodes/setup_node.py         → setup_workspace
   - packages/bulk_import/nodes/crosswalk_nodes.py    → map_source_to_generic, map_sedici_to_generic,
-                                       map_to_sedici_format, _run_crosswalk, _save_csv
+                                       map_to_sedici_format, _save_csv
   - packages/bulk_import/nodes/dedup_node.py         → deduplicate
   - packages/bulk_import/nodes/reconciliation_node.py → metadata_reconciliation,
                                         _load_crosswalk_mappings, _resolve_source_id_column
@@ -34,7 +34,6 @@ from packages.bulk_import.nodes.crosswalk_nodes import (  # noqa: F401
     map_source_to_generic,
     map_sedici_to_generic,
     map_to_sedici_format,
-    _run_crosswalk,
     _save_csv,
 )
 

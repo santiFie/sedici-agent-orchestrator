@@ -29,6 +29,7 @@ from packages.bulk_import.errors.report import build_error
 from packages.bulk_import.errors.service_codes import SERVICE_CODES, service_code
 from packages.clients.errors import (
     AuthRejected,
+    DataRejected,
     RequestRejected,
     ResourceNotFound,
     ServiceError,
@@ -158,3 +159,15 @@ class TestClassifiers:
     def test_exception_without_code_in_its_service_is_not_recognized(self):
         """El extractor solo tiene code para credenciales: un 400 suyo no se reconoce en el nodo."""
         assert classify_pdf_ingest(RequestRejected("metadata_extractor", "400"), {}) is None
+
+
+def test_dedup_data_rejection_brings_the_signaled_row():
+    """El `context` de `DEDUP_DATA_REJECTED` lleva lo que señaló el backend: lo usa el presentador de la revisión."""
+    exc = DataRejected(
+        "deduplicator", "El deduplicador rechazó csv_file2", http_status=400,
+        file="csv_file2", row=4, field="author", backend_message="En csv_file2 (fila 4) ...",
+    )
+    result = classify_deduplicate(exc, {"dedup_output_csv_path": "/r/out.csv"})
+    assert result.code == "DEDUP_DATA_REJECTED"
+    assert {key: result.context[key] for key in ("file", "row", "field")} == {"file": "csv_file2", "row": 4, "field": "author"}
+    build_error(result.code, "Deduplicate", result.message, **result.context)

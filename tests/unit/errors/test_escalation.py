@@ -27,8 +27,6 @@ from litellm.types.router import RouterRateLimitError
 from minio.error import S3Error
 from urllib3.exceptions import ConnectTimeoutError, MaxRetryError, NewConnectionError
 
-from packages.bulk_import.clients.crosswalk_client import CrosswalkApiError
-from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError
 from packages.bulk_import.errors.catalog import ERROR_CODES
 from packages.bulk_import.errors.classifiers import classify_deduplicate, classify_llm, classify_pdf_ingest, crosswalk_classifier
 from packages.bulk_import.errors.contract import ErrorCategory, ErrorContract
@@ -56,12 +54,35 @@ from packages.bulk_import.subgraphs.crosswalk_dedup import build_crosswalk_dedup
 from packages.bulk_import.subgraphs.enrichment import build_enrichment_subgraph
 from packages.bulk_import.subgraphs.export import build_export_subgraph
 from packages.bulk_import.subgraphs.ingest import build_ingest_subgraph
+from packages.clients.deduplicator import as_data_rejection
+from packages.clients.errors import (
+    AuthRejected,
+    DataRejected,
+    JobTimedOut,
+    ProtocolMismatch,
+    RequestRejected,
+    ServiceError,
+    ServiceFailed,
+    ServiceNotConfigured,
+    ServiceTimeout,
+    ServiceUnavailable,
+)
+from packages.clients.http import error_for_response
 
 
 def _http_error(status: int) -> requests.HTTPError:
     response = MagicMock(spec=requests.Response)
     response.status_code = status
     return requests.HTTPError(response=response)
+
+
+def _service_response(service: str, status: int, text: str = "", job_id: Optional[int] = None) -> ServiceError:
+    """La excepción que lanza el cliente de `service` ante esa respuesta (spec 018, D3 y D5)."""
+    request = httpx.Request("POST", "http://backend.test/api/tool/")
+    exc = error_for_response(service, httpx.Response(status, text=text, request=request), "Error", job_id=job_id)
+    if service == "deduplicator" and isinstance(exc, RequestRejected):
+        return as_data_rejection(exc)
+    return exc
 
 
 def _s3_error(code: str) -> S3Error:
@@ -82,10 +103,10 @@ def _s3_error(code: str) -> S3Error:
         (_http_error(429), True),
         (_http_error(500), False),           # el servicio respondió y falló
         (_http_error(404), False),
-        (DeduplicatorApiError("x", http_status=502), True),
-        (DeduplicatorApiError("x", http_status=400), False),
-        (DeduplicatorApiError("falló en el servidor"), False),  # sin status: datos, no red
-        (CrosswalkApiError("x", http_status=504), True),
+        (ServiceUnavailable("deduplicator", "x", http_status=502), True),
+        (RequestRejected("deduplicator", "x", http_status=400), False),
+        (ServiceFailed("deduplicator", "falló en el servidor"), False),
+        (ServiceTimeout("crosswalk", "x"), True),
         (httpx.ConnectError("down"), True),
         (httpx.ReadTimeout("slow"), True),
         (httpx.RemoteProtocolError("cortado"), True),
@@ -107,65 +128,95 @@ def test_is_transient(exc: BaseException, expected: bool):
 # Clasificadores
 # ---------------------------------------------------------------------------
 
+# Escenarios de crosswalk y deduplicación de punta a punta (spec 018, R1): lo que responde el
+# servicio → la excepción que lanza el cliente → el code. Son los mismos escenarios que se
+# clasificaban antes leyendo el status HTTP en el grafo; los marcados con D4 cambiaron de code a
+# propósito.
+_DEDUP_ROW = '{"error": "En csv_file2 (fila 4): el campo obligatorio \'author\' no puede estar vacío."}'
+_DEDUP_SCENARIOS = [
+    # 400 sobre un CSV (mensajes reales del backend develop)
+    (_service_response("deduplicator", 400, _DEDUP_ROW), "DEDUP_DATA_REJECTED"),
+    (_service_response("deduplicator", 400, '{"error": "El csv_file1 no contiene registros de datos"}'), "DEDUP_DATA_REJECTED"),
+    (_service_response(
+        "deduplicator", 400, "{\"error\": \"Faltan metadatos obligatorios ['title', 'author', 'date', 'id', 'type']\"}",
+    ), "DEDUP_DATA_REJECTED"),
+    # 400 sobre el pedido: bug del cliente
+    (_service_response(
+        "deduplicator", 400, '{"error": "La descripción no puede superar los 255 caracteres (tiene 300)"}',
+    ), "DEDUP_REQUEST_INVALID"),
+    # Credenciales
+    (_service_response("deduplicator", 401), "DEDUP_AUTH_REJECTED"),
+    (_service_response("deduplicator", 403), "DEDUP_AUTH_REJECTED"),
+    (ServiceNotConfigured("deduplicator", "Faltan las credenciales"), "DEDUP_AUTH_REJECTED"),
+    # Fallas del servicio que no son de datos
+    (_service_response("deduplicator", 500), "DEDUP_JOB_FAILED"),
+    (_service_response("deduplicator", 404, job_id=3), "DEDUP_JOB_FAILED"),
+    (ServiceFailed("deduplicator", "La deduplicación 3 falló en el servidor", job_id=3), "DEDUP_JOB_FAILED"),
+    (ServiceFailed("deduplicator", "La deduplicación 3 fue cancelada.", job_id=3), "DEDUP_JOB_FAILED"),
+    # El servicio no habla el protocolo esperado: reintentar no lo arregla
+    (ProtocolMismatch("deduplicator", "La respuesta no contiene el id del job"), "DEDUP_PROTOCOL_ERROR"),
+    (_service_response("deduplicator", 404), "DEDUP_PROTOCOL_ERROR"),
+    (_service_response("deduplicator", 405), "DEDUP_PROTOCOL_ERROR"),
+    # Servicio caído
+    (_service_response("deduplicator", 503), "DEDUP_SERVICE_UNAVAILABLE"),
+    (ServiceTimeout("deduplicator", "no respondió a tiempo"), "DEDUP_SERVICE_UNAVAILABLE"),
+    # D4: antes `DEDUP_JOB_FAILED` (revisión); reintentar el mismo pedido da el mismo rechazo
+    (_service_response("deduplicator", 409), "DEDUP_REQUEST_INVALID"),
+    # D4: antes la URL faltante daba `DEDUP_JOB_FAILED`
+    (ServiceNotConfigured("deduplicator", "Falta la URL"), "DEDUP_AUTH_REJECTED"),
+]
+
+_CROSSWALK_SCENARIOS = [
+    (_service_response("crosswalk", 401), "CROSSWALK_AUTH_REJECTED"),
+    (_service_response("crosswalk", 403), "CROSSWALK_AUTH_REJECTED"),
+    (ServiceNotConfigured("crosswalk", "Faltan las credenciales"), "CROSSWALK_AUTH_REJECTED"),
+    (_service_response("crosswalk", 400), "CROSSWALK_REQUEST_INVALID"),
+    (_service_response("crosswalk", 404), "CROSSWALK_PROTOCOL_ERROR"),
+    (ProtocolMismatch("crosswalk", "La respuesta no contiene 'id'"), "CROSSWALK_PROTOCOL_ERROR"),
+    # El job se perdió en el servidor: enviarlo de nuevo puede funcionar
+    (_service_response("crosswalk", 404, job_id=3), "CROSSWALK_JOB_FAILED"),
+    (_service_response("crosswalk", 500), "CROSSWALK_JOB_FAILED"),
+    (ServiceFailed("crosswalk", "El crosswalk 3 falló en el servidor", job_id=3), "CROSSWALK_JOB_FAILED"),
+    (_service_response("crosswalk", 503), "CROSSWALK_SERVICE_UNAVAILABLE"),
+    (JobTimedOut("crosswalk", "El crosswalk 3 no terminó", job_id=3), "CROSSWALK_JOB_TIMEOUT"),
+    # D4: antes `CROSSWALK_JOB_FAILED`
+    (_service_response("crosswalk", 413), "CROSSWALK_REQUEST_INVALID"),
+    (ServiceNotConfigured("crosswalk", "Falta la URL"), "CROSSWALK_AUTH_REJECTED"),
+]
+
+
 class TestClassifiers:
 
     def test_dedup_transient(self):
-        result = classify_deduplicate(requests.ConnectionError("down"), {"dedup_output_csv_path": "/r/out.csv"})
+        result = classify_deduplicate(ServiceUnavailable("deduplicator", "down"), {"dedup_output_csv_path": "/r/out.csv"})
         assert result.code == "DEDUP_SERVICE_UNAVAILABLE"
         assert result.context["output_path"] == "/r/out.csv"
 
     def test_dedup_job_failure_keeps_structured_attrs(self):
-        exc = DeduplicatorApiError("falló", job_id=9, detail="columna vacía")
+        exc = ServiceFailed("deduplicator", "falló", job_id=9, detail="columna vacía")
         result = classify_deduplicate(exc, {})
         assert result.code == "DEDUP_JOB_FAILED"
         assert result.context["job_id"] == 9 and result.context["detail"] == "columna vacía"
 
-    @pytest.mark.parametrize("exc, code", [
-        # 400 sobre un CSV (mensajes reales del backend develop)
-        (DeduplicatorApiError(
-            "Error al enviar deduplicación: 400", http_status=400,
-            detail='{"error": "En csv_file2 (fila 4): el campo obligatorio \'author\' no puede estar vacío."}',
-        ), "DEDUP_DATA_REJECTED"),
-        (DeduplicatorApiError(
-            "x", http_status=400, detail='{"error": "El csv_file1 no contiene registros de datos"}',
-        ), "DEDUP_DATA_REJECTED"),
-        (DeduplicatorApiError(
-            "x", http_status=400,
-            detail="{\"error\": \"Faltan metadatos obligatorios ['title', 'author', 'date', 'id', 'type']\"}",
-        ), "DEDUP_DATA_REJECTED"),
-        # 400 sobre el pedido: bug del cliente
-        (DeduplicatorApiError(
-            "x", http_status=400, detail='{"error": "La descripción no puede superar los 255 caracteres (tiene 300)"}',
-        ), "DEDUP_REQUEST_INVALID"),
-        # Credenciales
-        (DeduplicatorApiError("Error de autenticación: 401", http_status=401), "DEDUP_AUTH_REJECTED"),
-        (DeduplicatorApiError("x", http_status=403), "DEDUP_AUTH_REJECTED"),
-        (DeduplicatorApiError("Credenciales no configuradas", missing_credentials=True), "DEDUP_AUTH_REJECTED"),
-        # Fallas del servicio que no son de datos (antes iban al agente)
-        (DeduplicatorApiError("Error de autenticación: 500", http_status=500), "DEDUP_JOB_FAILED"),
-        (DeduplicatorApiError("Error al descargar resultados: 404", http_status=404, job_id=3), "DEDUP_JOB_FAILED"),
-        (DeduplicatorApiError("El proceso de deduplicación 3 falló en el servidor: ", job_id=3), "DEDUP_JOB_FAILED"),
-        (DeduplicatorApiError("El proceso de deduplicación 3 fue cancelado.", job_id=3), "DEDUP_JOB_FAILED"),
-        # El servicio no habla el protocolo esperado: reintentar no lo arregla
-        (DeduplicatorApiError("No se obtuvo el ID del job", invalid_response=True), "DEDUP_PROTOCOL_ERROR"),
-        (DeduplicatorApiError("x", http_status=404), "DEDUP_PROTOCOL_ERROR"),
-        (DeduplicatorApiError("x", http_status=405), "DEDUP_PROTOCOL_ERROR"),
-    ])
+    @pytest.mark.parametrize("exc, code", _DEDUP_SCENARIOS)
     def test_dedup_classification_table(self, exc, code):
-        assert classify_deduplicate(exc, {}).code == code
+        result = classify_deduplicate(exc, {})
+        assert result.code == code
+        build_error(result.code, "Deduplicate", result.message, **result.context)
 
     def test_dedup_rejection_is_parsed_for_the_review(self):
-        exc = DeduplicatorApiError(
-            "x", http_status=400,
-            detail='{"error": "En csv_file1 (fila 3): el campo obligatorio \'author\' no contiene autores válidos tras normalizar."}',
+        exc = _service_response(
+            "deduplicator", 400,
+            '{"error": "En csv_file1 (fila 3): el campo obligatorio \'author\' no contiene autores válidos tras normalizar."}',
         )
+        assert isinstance(exc, DataRejected)
         context = classify_deduplicate(exc, {}).context
         assert (context["file"], context["row"], context["field"]) == ("csv_file1", 3, "author")
         assert context["backend_message"].startswith("En csv_file1 (fila 3)")
 
     def test_missing_columns_rejection_names_the_columns(self):
-        exc = DeduplicatorApiError(
-            "x", http_status=400, detail="{\"error\": \"En csv_file2: faltan las columnas obligatorias ['title', 'author']\"}",
+        exc = _service_response(
+            "deduplicator", 400, "{\"error\": \"En csv_file2: faltan las columnas obligatorias ['title', 'author']\"}",
         )
         context = classify_deduplicate(exc, {}).context
         assert (context["file"], context["field"]) == ("csv_file2", "title, author")
@@ -194,42 +245,32 @@ class TestClassifiers:
 
     def test_polling_timeout_is_a_job_timeout_not_a_data_error(self):
         """H5: el job que no termina no es un rechazo de datos: no va al agente LLM de N1."""
-        dedup = DeduplicatorApiError("Timeout de espera del job 7", job_id=7, timed_out=True)
+        dedup = JobTimedOut("deduplicator", "La deduplicación 7 no avanzó", job_id=7)
         assert classify_deduplicate(dedup, {}).code == "DEDUP_JOB_TIMEOUT"
         assert classify_deduplicate(dedup, {}).context["job_id"] == 7
-        crosswalk = CrosswalkApiError("Timeout: el resultado del job 3", job_id=3, timed_out=True)
-        assert crosswalk_classifier("a", "b")(crosswalk, {"a": "/a", "b": "/b"}).code == "CROSSWALK_JOB_TIMEOUT"
-        # Sin la marca es una falla del job, no un timeout
-        assert classify_deduplicate(DeduplicatorApiError("falló"), {}).code == "DEDUP_JOB_FAILED"
 
     def test_polling_timeout_is_not_retried_by_the_node(self):
         """Reintentar el nodo reenviaría el job (H7): el timeout de polling no es transitorio."""
-        assert is_transient(DeduplicatorApiError("t", timed_out=True)) is False
+        assert is_transient(JobTimedOut("deduplicator", "t")) is False
 
     def test_dedup_unknown_exception(self):
         assert classify_deduplicate(KeyError("x"), {}) is None
 
+    def test_library_errors_are_not_classified(self):
+        """Los clientes traducen la red (spec 018): un error de librería que llega crudo es un bug."""
+        assert classify_deduplicate(requests.ConnectionError("x"), {}) is None
+        assert crosswalk_classifier("a", "b")(httpx.UnsupportedProtocol("ftp"), {}) is None
+
     def test_crosswalk(self):
         classify = crosswalk_classifier("source_csv_path", "source_crosswalk_config")
         state = {"source_csv_path": "/in.csv", "source_crosswalk_config": "/cfg.json"}
-        failed = classify(CrosswalkApiError("x", job_id=3, detail="mal"), state)
+        failed = classify(ServiceFailed("crosswalk", "x", job_id=3, detail="mal"), state)
         assert failed.code == "CROSSWALK_JOB_FAILED"
         assert failed.context["input_path"] == "/in.csv" and failed.context["config_path"] == "/cfg.json"
-        assert classify(requests.Timeout(), state).code == "CROSSWALK_SERVICE_UNAVAILABLE"
+        assert classify(ServiceTimeout("crosswalk", "lento"), state).code == "CROSSWALK_SERVICE_UNAVAILABLE"
         assert classify(ValueError(), state) is None
 
-    @pytest.mark.parametrize(("exc", "code"), [
-        (CrosswalkApiError("x", http_status=401), "CROSSWALK_AUTH_REJECTED"),
-        (CrosswalkApiError("x", http_status=403), "CROSSWALK_AUTH_REJECTED"),
-        (CrosswalkApiError("sin credenciales", missing_credentials=True), "CROSSWALK_AUTH_REJECTED"),
-        (CrosswalkApiError("x", http_status=400), "CROSSWALK_REQUEST_INVALID"),
-        (CrosswalkApiError("x", http_status=404), "CROSSWALK_PROTOCOL_ERROR"),
-        (CrosswalkApiError("sin id", invalid_response=True), "CROSSWALK_PROTOCOL_ERROR"),
-        # El job se perdió en el servidor: enviarlo de nuevo puede funcionar
-        (CrosswalkApiError("x", http_status=404, job_id=3), "CROSSWALK_JOB_FAILED"),
-        (CrosswalkApiError("x", http_status=500), "CROSSWALK_JOB_FAILED"),
-        (CrosswalkApiError("x", http_status=503), "CROSSWALK_SERVICE_UNAVAILABLE"),
-    ])
+    @pytest.mark.parametrize(("exc", "code"), _CROSSWALK_SCENARIOS)
     def test_crosswalk_classification_table(self, exc, code):
         result = crosswalk_classifier("a", "b")(exc, {"a": "/a", "b": "/b"})
         assert result.code == code
@@ -274,11 +315,11 @@ class TestClassifiers:
     @pytest.mark.parametrize(
         ("classify", "exc", "state"),
         [
-            (classify_deduplicate, requests.ConnectionError("x"), {}),
-            (classify_deduplicate, DeduplicatorApiError("x", http_status=400, job_id=1, detail="d"), {}),
-            (crosswalk_classifier("a", "b"), CrosswalkApiError("x"), {"a": "/a", "b": "/b"}),
+            (classify_deduplicate, ServiceUnavailable("deduplicator", "x"), {}),
+            (classify_deduplicate, RequestRejected("deduplicator", "x", http_status=400, job_id=1, detail="d"), {}),
+            (crosswalk_classifier("a", "b"), ServiceFailed("crosswalk", "x"), {"a": "/a", "b": "/b"}),
             (classify_deduplicate, NodeTimeoutError("N", 1.0, kind="run", run_timeout=1.0), {}),
-            (classify_deduplicate, DeduplicatorApiError("t", job_id=1, timed_out=True), {}),
+            (classify_deduplicate, JobTimedOut("deduplicator", "t", job_id=1), {}),
             (crosswalk_classifier("a", "b"), NodeTimeoutError("N", 1.0, kind="run", run_timeout=1.0), {"a": "/a", "b": "/b"}),
             *[
                 (get_profile(node).classifier, NodeTimeoutError(node, 1.0, kind="run", run_timeout=1.0), {"dspace_collection": "c"})
@@ -547,13 +588,13 @@ def _run(graph, state: Optional[dict] = None) -> dict:
 class TestErrorHandler:
 
     def test_transient_resolved_by_retry(self):
-        values = _run(_graph("Deduplicate", [requests.ConnectionError("down"), None]))
+        values = _run(_graph("Deduplicate", [ServiceUnavailable("deduplicator", "down"), None]))
         assert values["calls"] == ["Deduplicate", "Next"]
         assert values.get("node_errors", {}) == {}
 
     def test_transient_exhausted_goes_to_review(self):
         """D30: tras agotar los reintentos, el error pasa a human_recoverable y va a ErrorReview."""
-        down = [requests.ConnectionError("down")] * 3
+        down = [ServiceUnavailable("deduplicator", "down")] * 3
         values = _run(_graph("Deduplicate", down))
         assert values["calls"] == ["ErrorReview[Deduplicate]"]
         err = values["node_errors"]["Deduplicate"]
@@ -563,7 +604,7 @@ class TestErrorHandler:
 
     def test_data_error_is_not_retried_and_goes_to_review(self):
         detail = '{"error": "En csv_file2 (fila 3): el campo obligatorio \'title\' no puede estar vacío."}'
-        node = _failing("Deduplicate", [DeduplicatorApiError("400", http_status=400, detail=detail), None])
+        node = _failing("Deduplicate", [_service_response("deduplicator", 400, detail), None])
         calls: list[str] = []
 
         def counted(state):
@@ -587,19 +628,19 @@ class TestErrorHandler:
         assert (err.context["file"], err.context["row"], err.context["field"]) == ("csv_file2", 3, "title")
 
     def test_job_failure_goes_to_review(self):
-        values = _run(_graph("Deduplicate", [DeduplicatorApiError("El proceso 3 fue cancelado.", job_id=3)]))
+        values = _run(_graph("Deduplicate", [ServiceFailed("deduplicator", "La deduplicación 3 fue cancelada.", job_id=3)]))
         assert values["calls"] == ["ErrorReview[Deduplicate]"]
         assert values["node_errors"]["Deduplicate"].code == "DEDUP_JOB_FAILED"
 
     def test_auth_rejection_is_fatal(self):
-        values = _run(_graph("Deduplicate", [DeduplicatorApiError("Error de autenticación: 401", http_status=401)]))
+        values = _run(_graph("Deduplicate", [_service_response("deduplicator", 401)]))
         assert values["calls"] == []
         assert (values["termination"]["kind"], values["termination"]["code"]) == ("fatal", "DEDUP_AUTH_REJECTED")
 
     def test_exhausted_without_review_stays_open(self, map_source_without_review):
         """Sin ErrorReview, el error queda abierto y el subgrafo termina (el gate lo cierra)."""
         values = _run(
-            _graph("MapSourceToGeneric", [requests.ConnectionError("down")] * 3),
+            _graph("MapSourceToGeneric", [ServiceUnavailable("crosswalk", "down")] * 3),
             {"source_csv_path": "/in.csv", "source_crosswalk_config": "/cfg.json"},
         )
         assert values["calls"] == []
@@ -607,7 +648,7 @@ class TestErrorHandler:
 
     def test_fatal_goes_to_termination(self):
         values = _run(
-            _graph("MapSourceToGeneric", [CrosswalkApiError("rechazado", http_status=400)]),
+            _graph("MapSourceToGeneric", [_service_response("crosswalk", 400, "rechazado")]),
             {"source_csv_path": "/in.csv", "source_crosswalk_config": "/cfg.json"},
         )
         assert values["calls"] == []

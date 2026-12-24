@@ -6,9 +6,10 @@ Encapsula los tres nodos que ejecutan un crosswalk sobre CSVs:
   - map_sedici_to_generic:  CSV SEDICI → formato genérico (Paso 2b)
   - map_to_sedici_format:   CSV reconciliado → formato SEDICI (Paso 5)
 
-La lógica de invocación a la API REST del backend está encapsulada en
-`CrosswalkRunner`, un servicio sin estado que puede testearse de forma
-independiente al grafo LangGraph.
+La invocación a la API REST del backend está en `CrosswalkRunner`
+(`packages/clients/crosswalk.py`), que no depende del grafo. Sus excepciones
+(`packages.clients.errors`) se propagan sin envolver: la `RetryPolicy` reconoce
+las transitorias y el `error_handler` las traduce por tipo.
 
 Los nodos son async porque el cliente de crosswalk lo es: así corren en el
 event loop y su perfil puede llevar un `TimeoutPolicy` (F3 del plan async).
@@ -25,90 +26,22 @@ from typing import Any
 
 from langsmith import traceable
 
-from packages.bulk_import.clients.crosswalk_client import CrosswalkClient
-from packages.bulk_import.clients.job_record import JobRecordStore
+from packages.bulk_import.clients.backend import crosswalk_client
 from packages.bulk_import.nodes.crosswalk_base.helpers import (
     build_value_joiner,
     multi_value_source_columns,
     read_crosswalk_config,
     save_crosswalk_config_json,
 )
+from packages.clients.crosswalk import CrosswalkRunner
 
 logger = logging.getLogger(__name__)
 
 
-# ---------------------------------------------------------------------------
-# Servicio de crosswalk (lógica pura, sin dependencia del State de LangGraph)
-# ---------------------------------------------------------------------------
-
-class CrosswalkRunner:
-    """
-    Servicio sin estado que ejecuta un crosswalk via la API REST del backend.
-
-    Desacopla la lógica de invocación al cliente HTTP de los nodos del grafo,
-    lo que permite testear el crosswalk de forma independiente.
-    """
-
-    async def run(self, csv_input_path: str, config_json_path: str, csv_output_path: str) -> str:
-        """
-        Aplica el crosswalk definido en config_json_path al CSV de entrada
-        via la API REST del backend, y guarda el resultado en csv_output_path.
-
-        Args:
-            csv_input_path:  Path al CSV fuente a transformar.
-            config_json_path: Path al JSON de configuración del crosswalk.
-            csv_output_path: Path donde se escribirá el CSV resultado.
-
-        Returns:
-            Mensaje de éxito con la ruta del archivo guardado.
-
-        Raises:
-            CrosswalkApiError: Si la API retorna un error o el job falla.
-            httpx.HTTPError: Si no se puede conectar con el servicio o vence un timeout.
-
-        El job queda registrado junto a `csv_output_path`: si el nodo vuelve a correr con las mismas
-        entradas, lo retoma en lugar de reenviarlo (H7).
-
-        Las excepciones se propagan sin envolver (D7 de H4): así la `RetryPolicy`
-        reconoce las transitorias y el `error_handler` las clasifica por tipo.
-        """
-        client = CrosswalkClient()
-        try:
-            result_bytes = await client.run_crosswalk(
-                csv_path=csv_input_path,
-                config_path=config_json_path,
-                job_store=JobRecordStore.for_output(csv_output_path),
-            )
-        finally:
-            await client.aclose()
-        await asyncio.to_thread(self._write_output, result_bytes, csv_output_path)
-        return f"Éxito: Mapeo realizado correctamente. Archivo guardado en '{csv_output_path}'"
-
-    @staticmethod
-    def _write_output(content: bytes, output_path: str) -> None:
-        """Escribe los bytes del resultado en el path de salida."""
-        output_dir = os.path.dirname(output_path)
-        if output_dir:
-            os.makedirs(output_dir, exist_ok=True)
-        with open(output_path, "wb") as fh:
-            fh.write(content)
-
-
-# Instancia compartida del runner (sin estado, segura para reusar)
-_runner = CrosswalkRunner()
-
-
-# ---------------------------------------------------------------------------
-# Helpers públicos (re-exportados desde pipeline_nodes para compatibilidad)
-# ---------------------------------------------------------------------------
-
-async def _run_crosswalk(csv_input_path: str, config_json_path: str, csv_output_path: str) -> str:
-    """
-    Función helper de compatibilidad. Delega en CrosswalkRunner.run().
-
-    Mantenida para no romper imports en tests y graph.py.
-    """
-    return await _runner.run(csv_input_path, config_json_path, csv_output_path)
+# Runner del crosswalk (`packages/clients`), con el cliente configurado desde el entorno.
+# No tiene estado: es seguro reusarlo. La fábrica se busca en cada llamada (lambda) para que
+# reemplazar `crosswalk_client` en este módulo alcance al runner.
+_runner = CrosswalkRunner(lambda: crosswalk_client())
 
 
 def _save_csv(csv_bytes: bytes, output_path: str) -> dict[str, Any]:

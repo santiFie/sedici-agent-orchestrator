@@ -1,10 +1,10 @@
 """
-Tests unitarios para CrosswalkClient (packages/bulk_import/clients/crosswalk_client.py).
+Tests unitarios para CrosswalkClient (packages/clients/crosswalk.py).
 
 Verifica:
   - Inicialización y herencia de JwtRestClient.
   - Login perezoso (lazy login) con token JWT y header 'Authorization: Bearer <token>'.
-  - Timeout en polling (_poll_for_result / _download_result) lanzando CrosswalkApiError.
+  - Timeout en polling (_poll_for_result / _download_result) lanzando JobTimedOut.
   - Expiración de token JWT (error 401) que dispara renovación de token y reintento.
   - Manejo de errores 5xx del backend.
   - Flujo exitoso completo con mocks de red (upload de CSV + config, inicio de job, polling 200 y descarga de resultado).
@@ -14,13 +14,22 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 import pytest
 import httpx
 
-from packages.bulk_import.clients.base_client import JwtRestClient
-from packages.bulk_import.clients.crosswalk_client import CrosswalkApiError, CrosswalkClient
+from packages.bulk_import.clients.backend import crosswalk_client
 from packages.bulk_import.utils.config import config
+from packages.clients.crosswalk import CrosswalkClient
+from packages.clients.errors import (
+    AuthRejected,
+    JobTimedOut,
+    ServiceFailed,
+    ServiceNotConfigured,
+    ServiceUnavailable,
+)
+from packages.clients.jwt_rest import JwtRestClient
 
 
 # Garantizar compatibilidad si el método de polling es referenciado como _poll_for_result
@@ -34,11 +43,15 @@ class TestCrosswalkClientInitialization:
     def test_inherits_from_jwt_rest_client(self):
         client = CrosswalkClient()
         assert isinstance(client, JwtRestClient)
-        assert client.error_class is CrosswalkApiError
+        assert client.service == "crosswalk"
 
     def test_default_configuration_values(self, monkeypatch):
+        """La fábrica del pipeline lee la URL y las credenciales del `config` (spec 018, D2)."""
         monkeypatch.setattr(config, "CROSSWALK_API_URL", "http://crosswalk.test:8000/")
-        client = CrosswalkClient()
+        monkeypatch.setattr(config, "CROSSWALK_API_USERNAME", "user")
+        monkeypatch.setattr(config, "CROSSWALK_API_PASSWORD", "pass")
+        client = crosswalk_client()
+        assert (client.username, client.password) == ("user", "pass")
         assert client.poll_interval == 2.0
         assert client.poll_timeout == 300.0
         assert client.base_url == "http://crosswalk.test:8000"
@@ -47,9 +60,8 @@ class TestCrosswalkClientInitialization:
 
     def test_missing_base_url_raises_domain_error_on_first_request(self, monkeypatch):
         """Sin URL por defecto (D10): el error aparece al armar la primera URL, no al construir el cliente."""
-        monkeypatch.setattr(config, "CROSSWALK_API_URL", "")
-        client = CrosswalkClient()
-        with pytest.raises(CrosswalkApiError, match="CROSSWALK_API_URL"):
+        client = CrosswalkClient(base_url="", username="u", password="p")
+        with pytest.raises(ServiceNotConfigured, match="CROSSWALK_API_URL"):
             client._url("/api/tool/crosswalk/")
 
     def test_custom_configuration_values(self):
@@ -78,9 +90,9 @@ class TestCrosswalkClientAuthentication:
         mock_response.json.return_value = {"access": "jwt-access-token-123", "refresh": "ref-xyz"}
 
         with patch.object(client._session, "post", return_value=mock_response) as mock_post, \
-             patch("packages.bulk_import.clients.base_client.config") as mock_config:
-            mock_config.CROSSWALK_API_USERNAME = "test_user"
-            mock_config.CROSSWALK_API_PASSWORD = "test_password"
+             nullcontext():
+            client.username = "test_user"
+            client.password = "test_password"
 
             await client._ensure_authenticated()
 
@@ -98,11 +110,11 @@ class TestCrosswalkClientAuthentication:
     @pytest.mark.asyncio
     async def test_login_missing_credentials_raises_error(self):
         client = CrosswalkClient()
-        with patch("packages.bulk_import.clients.base_client.config") as mock_config:
-            mock_config.CROSSWALK_API_USERNAME = None
-            mock_config.CROSSWALK_API_PASSWORD = None
+        with nullcontext():
+            client.username = None
+            client.password = None
 
-            with pytest.raises(CrosswalkApiError, match="Credenciales no configuradas"):
+            with pytest.raises(ServiceNotConfigured, match="Faltan las credenciales"):
                 await client.login()
 
     @pytest.mark.asyncio
@@ -114,11 +126,11 @@ class TestCrosswalkClientAuthentication:
         mock_response.text = "Credenciales incorrectas"
 
         with patch.object(client._session, "post", return_value=mock_response), \
-             patch("packages.bulk_import.clients.base_client.config") as mock_config:
-            mock_config.CROSSWALK_API_USERNAME = "user"
-            mock_config.CROSSWALK_API_PASSWORD = "wrong"
+             nullcontext():
+            client.username = "user"
+            client.password = "wrong"
 
-            with pytest.raises(CrosswalkApiError, match="Error de autenticación: 401"):
+            with pytest.raises(AuthRejected, match="Error de autenticación en el servicio de crosswalk: HTTP 401"):
                 await client.login()
 
 
@@ -139,9 +151,9 @@ class TestCrosswalkClientPollingTimeout:
         in_progress.json.return_value = {"status": "IN_PROGRESS", "progress": 0}
 
         with patch.object(client._session, "get", return_value=in_progress):
-            with pytest.raises(CrosswalkApiError, match="Timeout: el job 42 no terminó") as info:
+            with pytest.raises(JobTimedOut, match="El crosswalk 42 no terminó") as info:
                 await client._download_result(job_id=42)
-            assert info.value.timed_out is True
+            assert info.value.job_id == 42
 
     @pytest.mark.asyncio
     async def test_poll_for_result_alias_raises_timeout(self):
@@ -157,7 +169,7 @@ class TestCrosswalkClientPollingTimeout:
         in_progress.json.return_value = {"status": "IN_PROGRESS", "progress": 0}
 
         with patch.object(client._session, "get", return_value=in_progress):
-            with pytest.raises(CrosswalkApiError, match="Timeout"):
+            with pytest.raises(JobTimedOut, match="no terminó"):
                 await client._poll_for_result(job_id=99)
 
 
@@ -179,7 +191,7 @@ class TestCrosswalkClientErrorHandling:
 
         with patch.object(client, "_ensure_authenticated"), \
              patch.object(client._session, "post", return_value=mock_500):
-            with pytest.raises(CrosswalkApiError, match="Error al enviar job de crosswalk: 500"):
+            with pytest.raises(ServiceFailed, match="Error al enviar el job de crosswalk: HTTP 500"):
                 await client._submit_job(str(csv_file), str(cfg_file), {})
 
     @pytest.mark.asyncio
@@ -196,7 +208,7 @@ class TestCrosswalkClientErrorHandling:
         mock_502.text = "Bad Gateway"
 
         with patch.object(client._session, "get", return_value=mock_502):
-            with pytest.raises(CrosswalkApiError, match="Error al consultar estado del job 10: 502") as info:
+            with pytest.raises(ServiceUnavailable, match="Error al consultar el estado del crosswalk 10: HTTP 502") as info:
                 await client._download_result(job_id=10)
             assert info.value.http_status == 502
 
@@ -211,9 +223,9 @@ class TestCrosswalkClientErrorHandling:
         failed.json.return_value = {"status": "FAILED", "progress": 0, "observations": "KeyError('title')"}
 
         with patch.object(client._session, "get", return_value=failed):
-            with pytest.raises(CrosswalkApiError, match="falló en el servidor: KeyError") as info:
+            with pytest.raises(ServiceFailed, match="falló en el servidor: KeyError") as info:
                 await client._download_result(job_id=7)
-        assert info.value.job_id == 7 and info.value.timed_out is False
+        assert info.value.job_id == 7
         assert "KeyError" in info.value.detail
 
     @pytest.mark.asyncio
@@ -291,17 +303,15 @@ class TestCrosswalkClientErrorHandling:
         async def submit_with_auto_refresh(csv_path, config_path, description):
             try:
                 return await original_submit(csv_path, config_path, description)
-            except CrosswalkApiError as exc:
-                if "401" in str(exc):
-                    # Re-login y reintento transparente
-                    await client.login()
-                    return await original_submit(csv_path, config_path, description)
-                raise
+            except AuthRejected:
+                # Re-login y reintento transparente
+                await client.login()
+                return await original_submit(csv_path, config_path, description)
 
         with patch.object(client._session, "post", side_effect=post_with_auth_refresh), \
-             patch("packages.bulk_import.clients.base_client.config") as mock_config:
-            mock_config.CROSSWALK_API_USERNAME = "user"
-            mock_config.CROSSWALK_API_PASSWORD = "pass"
+             nullcontext():
+            client.username = "user"
+            client.password = "pass"
 
             job_id = await submit_with_auto_refresh(str(csv_file), str(cfg_file), {})
             assert job_id == 77
@@ -367,9 +377,9 @@ class TestCrosswalkClientFullFlow:
 
         with patch.object(client._session, "post", side_effect=mock_post), \
              patch.object(client._session, "get", side_effect=mock_get), \
-             patch("packages.bulk_import.clients.base_client.config") as mock_config:
-            mock_config.CROSSWALK_API_USERNAME = "user_api"
-            mock_config.CROSSWALK_API_PASSWORD = "pass_api"
+             nullcontext():
+            client.username = "user_api"
+            client.password = "pass_api"
 
             result_bytes = await client.run_crosswalk(str(csv_file), str(cfg_file))
 

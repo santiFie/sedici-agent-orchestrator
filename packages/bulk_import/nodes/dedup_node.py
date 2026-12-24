@@ -15,7 +15,7 @@ la falla de dominio que conoce: no poder escribir el resultado.
 Tiempo: la deduplicación compara todos contra todos y puede durar horas con un export grande de
 SEDICI. El nodo no tiene un tope de tiempo total: el cliente espera mientras el `progress` del job
 avance y el nodo le pasa su heartbeat, que mantiene vivo el `idle_timeout` de LangGraph (ver el
-perfil de `Deduplicate`). Si el job deja de avanzar, el cliente falla con `timed_out` y se clasifica
+perfil de `Deduplicate`). Si el job deja de avanzar, el cliente falla con `JobTimedOut` y se clasifica
 como `DEDUP_JOB_TIMEOUT`.
 
 Reanudación (H7): el job queda registrado junto al CSV de salida. Si el nodo vuelve a correr con las
@@ -35,10 +35,10 @@ import pandas as pd
 from langgraph.runtime import get_runtime
 from langsmith import traceable
 
-from packages.bulk_import.clients.deduplicator_client import DeduplicatorClient
-from packages.bulk_import.clients.job_record import JobRecordStore
+from packages.bulk_import.clients.backend import deduplicator_client
 from packages.bulk_import.errors.report import build_error, clear_error, report
 from packages.bulk_import.nodes.crosswalk_nodes import _save_csv
+from packages.clients.job_record import JobRecordStore
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +65,7 @@ async def deduplicate(state: dict) -> dict[str, Any]:
     await asyncio.to_thread(_log_csv_columns, source_csv, "origen")
 
     output_path = state["dedup_output_csv_path"]
-    client = DeduplicatorClient()
+    client = deduplicator_client()
     try:
         csv_bytes = await client.detect_duplicates(
             csv_file1_path=sedici_csv,

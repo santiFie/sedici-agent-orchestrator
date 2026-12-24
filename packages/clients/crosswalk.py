@@ -17,10 +17,12 @@ Reanudación (H7): con un `job_store`, el job queda registrado en disco apenas s
 llamada con las mismas entradas lo retoma en lugar de reenviarlo. Si vence `poll_timeout`, el job se
 conserva una vez (puede estar por terminar); si vence de nuevo al retomarlo, se cancela y se descarta.
 
-Credenciales (variables de entorno o config):
-  CROSSWALK_API_URL       — URL base del backend  (default: http://localhost:8000)
-  CROSSWALK_API_USERNAME  — Usuario para el login JWT
-  CROSSWALK_API_PASSWORD  — Contraseña para el login JWT
+Errores: las fallas llegan como excepciones de `packages.clients.errors` (`ServiceUnavailable`,
+`JobTimedOut`, `ServiceFailed`…). La URL y las credenciales se pasan al crear el cliente; el
+pipeline los crea con `packages.bulk_import.clients.backend.crosswalk_client`.
+
+`CrosswalkRunner` ejecuta un crosswalk de punta a punta (envío, espera, descarga y escritura del
+resultado) con el registro del job junto al archivo de salida.
 """
 
 from __future__ import annotations
@@ -28,13 +30,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 import httpx
 
-from packages.bulk_import.clients.base_client import JwtRestClient, JwtRestClientError, read_file_bytes
-from packages.bulk_import.clients.job_record import (
+from packages.clients.errors import JobTimedOut, ProtocolMismatch, ServiceError, ServiceFailed
+from packages.clients.jwt_rest import JwtRestClient, read_file_bytes
+from packages.clients.job_record import (
     JobRecord,
     JobRecordStore,
     download_error_discards_job,
@@ -49,13 +53,6 @@ _STATUS_FINISHED  = "FINISHED"
 _STATUS_FAILED    = "FAILED"
 _STATUS_CANCELLED = "CANCELLED"
 
-# Nombre del servicio en el registro de jobs
-_SERVICE = "crosswalk"
-
-
-class CrosswalkApiError(JwtRestClientError):
-    """Excepción lanzada cuando la API de crosswalk retorna un error."""
-    pass
 
 
 class CrosswalkClient(JwtRestClient):
@@ -74,9 +71,8 @@ class CrosswalkClient(JwtRestClient):
         poll_timeout:  Tiempo máximo de espera total en segundos.
     """
 
-    @property
-    def error_class(self) -> type[CrosswalkApiError]:
-        return CrosswalkApiError
+    service = "crosswalk"
+    label = "el servicio de crosswalk"
 
     # ------------------------------------------------------------------
     # API pública
@@ -106,7 +102,8 @@ class CrosswalkClient(JwtRestClient):
             Contenido del CSV transformado como bytes.
 
         Raises:
-            CrosswalkApiError: Si la API retorna un error o el job falla.
+            ServiceError: si el servicio falla (ver `packages/clients/http.py`), el job termina
+                `FAILED` o `CANCELLED` (`ServiceFailed`) o no termina en `poll_timeout` (`JobTimedOut`).
             FileNotFoundError: Si alguno de los archivos no existe.
         """
         await self._ensure_authenticated()
@@ -117,16 +114,15 @@ class CrosswalkClient(JwtRestClient):
         fingerprint = await asyncio.to_thread(fingerprint_files, (csv_path, config_path))
         record = await find_resumable_job(
             job_store,
-            service=_SERVICE,
+            service=self.service,
             base_url=self.base_url,
             fingerprint=fingerprint,
-            fetch_job=lambda job_id: self._session.get(self._job_url(job_id)),
-            error_class=self.error_class,
+            fetch_job=self._fetch_job,
         )
         if record is None:
             job_data = await self._post_job(csv_path, config_path, description or {})
             record = JobRecord(
-                service=_SERVICE,
+                service=self.service,
                 base_url=self.base_url,
                 job_id=job_data["id"],
                 fingerprint=fingerprint,
@@ -142,23 +138,29 @@ class CrosswalkClient(JwtRestClient):
     def _job_url(self, job_id: int) -> str:
         return self._url(f"/api/tool/crosswalk/jobs/{job_id}/")
 
+    async def _fetch_job(self, job_id: int) -> httpx.Response:
+        """`GET /jobs/{id}/`, con los errores de red traducidos."""
+        url = self._job_url(job_id)
+        with self._network_errors():
+            return await self._session.get(url)
+
     async def _download_recorded(self, record: JobRecord, job_store: JobRecordStore) -> bytes:
         """Espera y descarga un job registrado, y descarta el registro si el job ya no sirve."""
         try:
             await self._wait_for_job(record.job_id)
-        except CrosswalkApiError as exc:
-            if exc.timed_out and record.timed_out_once:
+        except JobTimedOut:
+            if record.timed_out_once:
                 # Ya se le dio una segunda oportunidad: reintentar de nuevo esperaría un job muerto
                 await self._cancel_job(record.job_id)
                 await asyncio.to_thread(job_store.clear)
-            elif exc.timed_out:
+            else:
                 await asyncio.to_thread(job_store.save, record.model_copy(update={"timed_out_once": True}))
             raise
 
         try:
             return await self._fetch_result(record.job_id)
-        except CrosswalkApiError as exc:
-            if download_error_discards_job(exc.http_status):
+        except ServiceError as exc:
+            if download_error_discards_job(exc):
                 await asyncio.to_thread(job_store.clear)
             raise
 
@@ -182,7 +184,7 @@ class CrosswalkClient(JwtRestClient):
             El CrosswalkJob creado, serializado (con `id` y `creation_date`).
 
         Raises:
-            CrosswalkApiError: Si el servidor responde con un error.
+            ServiceError: si el servidor responde con un error o sin el `id` del job.
         """
         url = self._url("/api/tool/crosswalk/")
 
@@ -196,20 +198,17 @@ class CrosswalkClient(JwtRestClient):
         data = {"description": json.dumps(description)}
 
         logger.debug("[CrosswalkClient] POST %s", url)
-        response = await self._session.post(url, files=files, data=data)
+        with self._network_errors():
+            response = await self._session.post(url, files=files, data=data)
 
         if not response.is_success:
-            raise CrosswalkApiError(
-                f"Error al enviar job de crosswalk: {response.status_code} — {response.text}",
-                http_status=response.status_code,
-                detail=response.text,
-            )
+            raise self._response_error(response, "Error al enviar el job de crosswalk")
 
         job_data = response.json()
         if not job_data.get("id"):
-            raise CrosswalkApiError(
-                f"La respuesta del servidor no contiene 'id': {job_data}",
-                invalid_response=True,
+            raise ProtocolMismatch(
+                self.service, f"La respuesta del servicio de crosswalk no contiene 'id': {job_data}",
+                detail=response.text,
             )
 
         return job_data
@@ -228,15 +227,10 @@ class CrosswalkClient(JwtRestClient):
     async def _fetch_result(self, job_id: int) -> bytes:
         """Descarga el CSV de un job `FINISHED`."""
         url = self._url(f"/api/tool/crosswalk/jobs/{job_id}/resources/")
-        response = await self._session.get(url, params={"resource": "results"})
+        with self._network_errors():
+            response = await self._session.get(url, params={"resource": "results"})
         if response.status_code != 200:
-            raise CrosswalkApiError(
-                f"Error al descargar resultado del job {job_id}: "
-                f"{response.status_code} — {response.text}",
-                http_status=response.status_code,
-                job_id=job_id,
-                detail=response.text,
-            )
+            raise self._response_error(response, f"Error al descargar el resultado del crosswalk {job_id}", job_id)
         return response.content
 
     async def _wait_for_job(self, job_id: int) -> None:
@@ -247,8 +241,9 @@ class CrosswalkClient(JwtRestClient):
         que el límite es un deadline de tiempo real (`poll_timeout`).
 
         Raises:
-            CrosswalkApiError: si el job falla (con sus `observations`) o fue cancelado, si el status HTTP no es
-                un éxito o si se supera `poll_timeout` (`timed_out=True`).
+            ServiceFailed: si el job falla (con sus `observations`) o fue cancelado.
+            JobTimedOut: si se supera `poll_timeout`.
+            ServiceError: si el status HTTP de la consulta no es un éxito.
         """
         status_url = self._job_url(job_id)
         started = time.monotonic()
@@ -257,15 +252,10 @@ class CrosswalkClient(JwtRestClient):
         while time.monotonic() < deadline:
             await asyncio.sleep(self._poll_sleep(deadline))
 
-            response = await self._session.get(status_url)
+            with self._network_errors():
+                response = await self._session.get(status_url)
             if not response.is_success:
-                raise CrosswalkApiError(
-                    f"Error al consultar estado del job {job_id}: "
-                    f"{response.status_code} — {response.text}",
-                    http_status=response.status_code,
-                    job_id=job_id,
-                    detail=response.text,
-                )
+                raise self._response_error(response, f"Error al consultar el estado del crosswalk {job_id}", job_id)
 
             job_data = response.json()
             status = job_data.get("status", "IN_PROGRESS")
@@ -278,17 +268,64 @@ class CrosswalkClient(JwtRestClient):
                 return
 
             if status == _STATUS_FAILED:
-                raise CrosswalkApiError(
+                raise ServiceFailed(
+                    self.service,
                     f"El crosswalk {job_id} falló en el servidor: {job_data.get('observations')}",
                     job_id=job_id,
                     detail=str(job_data.get("observations")),
                 )
 
             if status == _STATUS_CANCELLED:
-                raise CrosswalkApiError(f"El crosswalk {job_id} fue cancelado.", job_id=job_id)
+                raise ServiceFailed(self.service, f"El crosswalk {job_id} fue cancelado.", job_id=job_id)
 
-        raise CrosswalkApiError(
-            f"Timeout: el job {job_id} no terminó en {self.poll_timeout}s.",
-            job_id=job_id,
-            timed_out=True,
+        raise JobTimedOut(
+            self.service, f"El crosswalk {job_id} no terminó en {self.poll_timeout}s.", job_id=job_id,
         )
+
+
+class CrosswalkRunner:
+    """
+    Ejecuta un crosswalk de punta a punta y escribe el resultado en disco.
+
+    No tiene estado: recibe la fábrica de clientes (`client_factory`), así quien lo usa decide de
+    dónde salen la URL y las credenciales. El pipeline le pasa
+    `packages.bulk_import.clients.backend.crosswalk_client`.
+    """
+
+    def __init__(self, client_factory: Callable[[], CrosswalkClient]) -> None:
+        self._client_factory = client_factory
+
+    async def run(self, csv_input_path: str, config_json_path: str, csv_output_path: str) -> str:
+        """
+        Aplica el crosswalk de `config_json_path` al CSV de entrada y guarda el resultado en
+        `csv_output_path`.
+
+        El job queda registrado junto a `csv_output_path`: si se vuelve a correr con las mismas
+        entradas, lo retoma en lugar de reenviarlo (H7).
+
+        Returns:
+            Mensaje de éxito con la ruta del archivo guardado.
+
+        Raises:
+            ServiceError: si el servicio falla (sin envolver: quien lo usa la traduce por tipo).
+        """
+        client = self._client_factory()
+        try:
+            result_bytes = await client.run_crosswalk(
+                csv_path=csv_input_path,
+                config_path=config_json_path,
+                job_store=JobRecordStore.for_output(csv_output_path),
+            )
+        finally:
+            await client.aclose()
+        await asyncio.to_thread(self._write_output, result_bytes, csv_output_path)
+        return f"Éxito: Mapeo realizado correctamente. Archivo guardado en '{csv_output_path}'"
+
+    @staticmethod
+    def _write_output(content: bytes, output_path: str) -> None:
+        """Escribe los bytes del resultado en el path de salida."""
+        output_dir = os.path.dirname(output_path)
+        if output_dir:
+            os.makedirs(output_dir, exist_ok=True)
+        with open(output_path, "wb") as fh:
+            fh.write(content)

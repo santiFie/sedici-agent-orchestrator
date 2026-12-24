@@ -1,23 +1,33 @@
 """
-Tests unitarios para DeduplicatorClient (packages/bulk_import/clients/deduplicator_client.py).
+Tests unitarios para DeduplicatorClient (packages/clients/deduplicator.py).
 
 Verifica:
   - Inicialización y herencia de JwtRestClient.
   - Autenticación lazy con inyección del header 'Authorization: Bearer <token>'.
   - Manejo de errores de conexión y respuestas no-200 (códigos 4xx, 5xx, estados FAILED y CANCELLED).
-  - Timeout en polling de deduplicación lanzando DeduplicatorApiError.
+  - Timeout en polling de deduplicación lanzando JobTimedOut.
   - Ejecución exitosa completa con mocks de red (upload de CSVs, polling FINISHED y descarga de resultados).
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 import pytest
 import httpx
 
-from packages.bulk_import.clients.base_client import JwtRestClient
-from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError, DeduplicatorClient
+from packages.clients.deduplicator import DeduplicatorClient
+from packages.clients.errors import (
+    DataRejected,
+    JobTimedOut,
+    RequestRejected,
+    ResourceNotFound,
+    ServiceFailed,
+    ServiceNotConfigured,
+    ServiceUnavailable,
+)
+from packages.clients.jwt_rest import JwtRestClient
 
 
 class TestDeduplicatorClientInitialization:
@@ -26,7 +36,7 @@ class TestDeduplicatorClientInitialization:
     def test_inherits_from_jwt_rest_client(self):
         client = DeduplicatorClient()
         assert isinstance(client, JwtRestClient)
-        assert client.error_class is DeduplicatorApiError
+        assert client.service == "deduplicator"
 
     def test_default_configuration_values(self):
         client = DeduplicatorClient()
@@ -61,9 +71,9 @@ class TestDeduplicatorClientAuthentication:
         mock_login_resp.json.return_value = {"access": "dedup-jwt-token-abc"}
 
         with patch.object(client._session, "post", return_value=mock_login_resp) as mock_post, \
-             patch("packages.bulk_import.clients.base_client.config") as mock_config:
-            mock_config.CROSSWALK_API_USERNAME = "dedup_user"
-            mock_config.CROSSWALK_API_PASSWORD = "dedup_password"
+             nullcontext():
+            client.username = "dedup_user"
+            client.password = "dedup_password"
 
             await client._ensure_authenticated()
 
@@ -81,11 +91,11 @@ class TestDeduplicatorClientAuthentication:
     @pytest.mark.asyncio
     async def test_login_missing_credentials_raises_deduplicator_api_error(self):
         client = DeduplicatorClient()
-        with patch("packages.bulk_import.clients.base_client.config") as mock_config:
-            mock_config.CROSSWALK_API_USERNAME = None
-            mock_config.CROSSWALK_API_PASSWORD = None
+        with nullcontext():
+            client.username = None
+            client.password = None
 
-            with pytest.raises(DeduplicatorApiError, match="Credenciales no configuradas"):
+            with pytest.raises(ServiceNotConfigured, match="Faltan las credenciales"):
                 await client.login()
 
 
@@ -93,7 +103,7 @@ class TestDeduplicatorClientErrorHandling:
     """Verifica manejo de errores de conexión, códigos no-200 y fallas de job."""
 
     @pytest.mark.asyncio
-    async def test_connection_error_on_submit_propagates(self, tmp_path: Path):
+    async def test_connection_error_on_submit_is_service_unavailable(self, tmp_path: Path):
         client = DeduplicatorClient(base_url="http://localhost:8000")
         f1 = tmp_path / "f1.csv"
         f2 = tmp_path / "f2.csv"
@@ -102,7 +112,7 @@ class TestDeduplicatorClientErrorHandling:
 
         with patch.object(client, "_ensure_authenticated"), \
              patch.object(client._session, "post", side_effect=httpx.ConnectError("Connection refused")):
-            with pytest.raises(httpx.ConnectError):
+            with pytest.raises(ServiceUnavailable):
                 await client._submit_job(str(f1), str(f2), "test_source", multithread=False)
 
     @pytest.mark.asyncio
@@ -143,8 +153,33 @@ class TestDeduplicatorClientErrorHandling:
 
         with patch.object(client, "_ensure_authenticated"), \
              patch.object(client._session, "post", return_value=mock_resp):
-            with pytest.raises(DeduplicatorApiError, match="Error al enviar deduplicación: 400"):
+            with pytest.raises(RequestRejected, match="Error al enviar la deduplicación: HTTP 400") as info:
                 await client._submit_job(str(f1), str(f2), "test_source", multithread=False)
+        # El backend no nombra un archivo: rechazó el pedido, no los datos
+        assert not isinstance(info.value, DataRejected)
+
+    @pytest.mark.asyncio
+    async def test_400_naming_a_csv_is_a_data_rejection(self, tmp_path: Path):
+        """El cliente interpreta el formato de error del backend (spec 018, D5): archivo, fila y campo."""
+        client = DeduplicatorClient(base_url="http://localhost:8000")
+        f1 = tmp_path / "f1.csv"
+        f2 = tmp_path / "f2.csv"
+        f1.write_text("a,b\n1,2")
+        f2.write_text("a,b\n1,2")
+
+        mock_resp = MagicMock(spec=httpx.Response)
+        mock_resp.is_success = False
+        mock_resp.status_code = 400
+        mock_resp.text = '{"error": "En csv_file2 (fila 4): el campo obligatorio \'author\' no puede estar vacío."}'
+
+        with patch.object(client, "_ensure_authenticated"), \
+             patch.object(client._session, "post", return_value=mock_resp):
+            with pytest.raises(DataRejected) as info:
+                await client._submit_job(str(f1), str(f2), "test_source", multithread=False)
+
+        assert (info.value.file, info.value.row, info.value.field) == ("csv_file2", 4, "author")
+        assert info.value.http_status == 400 and info.value.service == "deduplicator"
+        assert str(info.value).startswith("El deduplicador rechazó un CSV: En csv_file2 (fila 4)")
 
     @pytest.mark.asyncio
     async def test_non_200_response_on_status_polling_raises_deduplicator_api_error(self):
@@ -156,7 +191,7 @@ class TestDeduplicatorClientErrorHandling:
         mock_resp.text = "Internal Server Error"
 
         with patch.object(client._session, "get", return_value=mock_resp):
-            with pytest.raises(DeduplicatorApiError, match="Error al consultar estado del job 55: 500"):
+            with pytest.raises(ServiceFailed, match="Error al consultar el estado de la deduplicación 55: HTTP 500"):
                 await client._wait_for_job(job_id=55)
 
     @pytest.mark.asyncio
@@ -169,7 +204,7 @@ class TestDeduplicatorClientErrorHandling:
         mock_resp.text = "Resultado no encontrado"
 
         with patch.object(client._session, "get", return_value=mock_resp):
-            with pytest.raises(DeduplicatorApiError, match="Error al descargar resultados: 404"):
+            with pytest.raises(ResourceNotFound, match="Error al descargar el resultado de la deduplicación"):
                 await client._download_results(job_id=55)
 
     @pytest.mark.asyncio
@@ -185,7 +220,7 @@ class TestDeduplicatorClientErrorHandling:
         }
 
         with patch.object(client._session, "get", return_value=mock_resp):
-            with pytest.raises(DeduplicatorApiError, match="falló en el servidor: Error de memoria"):
+            with pytest.raises(ServiceFailed, match="falló en el servidor: Error de memoria"):
                 await client._wait_for_job(job_id=88)
 
     @pytest.mark.asyncio
@@ -200,7 +235,7 @@ class TestDeduplicatorClientErrorHandling:
         }
 
         with patch.object(client._session, "get", return_value=mock_resp):
-            with pytest.raises(DeduplicatorApiError, match="fue cancelado"):
+            with pytest.raises(ServiceFailed, match="fue cancelada"):
                 await client._wait_for_job(job_id=99)
 
 
@@ -220,9 +255,9 @@ class TestDeduplicatorClientPollingTimeout:
         mock_resp.json.return_value = {"status": "IN_PROGRESS", "progress": 50.0}
 
         with patch.object(client._session, "get", return_value=mock_resp):
-            with pytest.raises(DeduplicatorApiError, match="Timeout de espera del job 77") as info:
+            with pytest.raises(JobTimedOut, match="La deduplicación 77 no terminó") as info:
                 await client._wait_for_job(job_id=77)
-            assert info.value.timed_out is True
+            assert info.value.job_id == 77
 
 
 class TestDeduplicatorClientFullFlow:
@@ -287,9 +322,9 @@ class TestDeduplicatorClientFullFlow:
 
         with patch.object(client._session, "post", side_effect=mock_post), \
              patch.object(client._session, "get", side_effect=mock_get), \
-             patch("packages.bulk_import.clients.base_client.config") as mock_config:
-            mock_config.CROSSWALK_API_USERNAME = "dedup_user"
-            mock_config.CROSSWALK_API_PASSWORD = "dedup_pass"
+             nullcontext():
+            client.username = "dedup_user"
+            client.password = "dedup_pass"
 
             results = await client.detect_duplicates(
                 csv_file1_path=str(sedici_csv),

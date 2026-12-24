@@ -21,8 +21,7 @@ import pandas as pd
 import pytest
 import pytest_asyncio
 
-from packages.bulk_import.clients.crosswalk_client import CrosswalkClient
-from packages.bulk_import.clients.deduplicator_client import DeduplicatorClient
+from packages.bulk_import.clients.backend import crosswalk_client, deduplicator_client
 from packages.bulk_import.utils.config import config
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -63,7 +62,7 @@ def sedici_export_10k(tmp_path_factory) -> Path:
 
 @pytest_asyncio.fixture(scope="module")
 async def sedici_generic_10k(sedici_export_10k, tmp_path_factory) -> Path:
-    async with CrosswalkClient(poll_interval=1, poll_timeout=300) as client:
+    async with crosswalk_client(poll_interval=1, poll_timeout=300) as client:
         content = await client.run_crosswalk(str(sedici_export_10k), str(SEDICI_TO_GENERIC))
     path = tmp_path_factory.mktemp("generic") / "generic_sedici_10k.csv"
     path.write_bytes(content)
@@ -94,7 +93,7 @@ async def test_dedup_of_10k_sedici_rows_reports_progress_and_returns_every_row(s
     valid.to_csv(path, index=False)
     beats: list[float] = []
 
-    async with DeduplicatorClient(poll_interval=1) as client:      # sin tope: se espera mientras avance
+    async with deduplicator_client(poll_interval=1) as client:      # sin tope: se espera mientras avance
         result = await client.detect_duplicates(str(path), str(SOURCE_GENERIC), "h5-10k", on_progress=beats.append)
 
     rows = pd.read_csv(io.BytesIO(result), dtype=str)

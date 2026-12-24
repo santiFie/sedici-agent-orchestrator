@@ -41,7 +41,6 @@ import requests
 from langgraph.graph import END
 from langsmith import traceable
 
-from packages.bulk_import.clients.job_record import fingerprint_files
 from packages.bulk_import.clients.dspace_import_client import (
     DSpaceImportConfig,
     classify_dspace_error,
@@ -58,6 +57,7 @@ from packages.bulk_import.nodes.dspace_target_node import target_error
 from packages.bulk_import.nodes.termination_node import build_termination
 from packages.bulk_import.state import BatchSummary, ImportApproval
 from packages.bulk_import.utils.hitl import CodeBlock, HitlOption, HitlRequest, KeyValueBlock, TextBlock
+from packages.clients.job_record import fingerprint_files
 
 logger = logging.getLogger(__name__)
 

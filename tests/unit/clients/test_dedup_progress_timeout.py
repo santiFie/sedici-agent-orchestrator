@@ -14,7 +14,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
-from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError, DeduplicatorClient
+from packages.clients.deduplicator import DeduplicatorClient
+from packages.clients.errors import JobTimedOut, ResourceNotFound, ServiceFailed, ServiceUnavailable
 
 
 def _job(status: str = "IN_PROGRESS", progress: float = 0.0, **extra) -> MagicMock:
@@ -68,10 +69,10 @@ async def test_job_without_progress_fails_with_timed_out_and_is_cancelled(no_rea
     client = _client(stall_timeout=0.1)
 
     with patch.object(client._session, "get", return_value=_job(progress=42.0)):
-        with pytest.raises(DeduplicatorApiError, match="no avanzó") as info:
+        with pytest.raises(JobTimedOut, match="no avanzó") as info:
             await client._wait_for_job(job_id=9)
 
-    assert info.value.timed_out is True
+    assert info.value.job_cancelled is True
     assert info.value.job_id == 9
     assert "42.00%" in str(info.value)
     no_real_job_cancellation.assert_awaited_once_with(9)
@@ -83,7 +84,7 @@ async def test_stall_threshold_comes_from_the_job_sizes():
     client = _client()
     with patch.object(DeduplicatorClient, "estimate_stall_timeout", return_value=0.05) as estimate, \
          patch.object(client._session, "get", return_value=_job(progress=1.0)):
-        with pytest.raises(DeduplicatorApiError):
+        with pytest.raises(JobTimedOut):
             await client._wait_for_job(job_id=1, csv1_length=200_000, csv2_length=1_000)
 
     estimate.assert_called_once_with(200_000, 1_000)
@@ -107,10 +108,10 @@ async def test_absolute_ceiling_is_optional_but_still_works(no_real_job_cancella
     steps = iter(_job(progress=float(i)) for i in range(1000))   # siempre avanza
 
     with patch.object(client._session, "get", side_effect=lambda *_a, **_k: next(steps)):
-        with pytest.raises(DeduplicatorApiError, match="Timeout de espera") as info:
+        with pytest.raises(JobTimedOut, match="no terminó") as info:
             await client._wait_for_job(job_id=3)
 
-    assert info.value.timed_out is True
+    assert info.value.job_cancelled is True
     no_real_job_cancellation.assert_awaited_once_with(3)
 
 
@@ -136,7 +137,7 @@ async def test_cancelling_the_wait_cancels_the_job_and_propagates(no_real_job_ca
 async def test_failed_and_cancelled_jobs_are_not_cancelled_again(no_real_job_cancellation):
     client = _client(stall_timeout=100)
     with patch.object(client._session, "get", return_value=_job("FAILED", observations="boom")):
-        with pytest.raises(DeduplicatorApiError, match="falló en el servidor: boom"):
+        with pytest.raises(ServiceFailed, match="falló en el servidor: boom"):
             await client._wait_for_job(job_id=1)
 
     no_real_job_cancellation.assert_not_awaited()
@@ -183,28 +184,28 @@ async def test_network_blip_while_polling_does_not_abort_the_wait():
 
 
 @pytest.mark.asyncio
-async def test_backend_that_never_comes_back_fails_with_timed_out(no_real_job_cancellation):
+async def test_backend_that_never_comes_back_is_unavailable_and_not_cancelled(no_real_job_cancellation):
     """
     Sin respuesta (o con 503) vence `stall_timeout`, pero no se pide cancelar: el job puede seguir vivo
-    en el backend y queda para retomarlo (H7).
+    en el backend y queda para retomarlo (H7). Es `ServiceUnavailable` (D4 de la spec 018): la
+    `RetryPolicy` del nodo lo reintenta y el registro retoma el mismo job.
     """
     client = _client(stall_timeout=0.1)
 
     with patch.object(client._session, "get", side_effect=httpx.ConnectError("conexión rechazada")):
-        with pytest.raises(DeduplicatorApiError, match="el backend no respondió") as info:
+        with pytest.raises(ServiceUnavailable, match="no respondió durante") as info:
             await client._wait_for_job(job_id=2)
 
-    assert info.value.timed_out is True
-    assert info.value.job_cancelled is False
+    assert info.value.job_id == 2
 
     unavailable = MagicMock(spec=httpx.Response)
     unavailable.is_success = False
     unavailable.status_code = 503
     unavailable.text = "unavailable"
     with patch.object(client._session, "get", return_value=unavailable):
-        with pytest.raises(DeduplicatorApiError, match="respondió 503") as info:
+        with pytest.raises(ServiceUnavailable, match="HTTP 503") as info:
             await client._wait_for_job(job_id=2)
-    assert info.value.timed_out is True
+    assert info.value.http_status == 503
     no_real_job_cancellation.assert_not_awaited()
 
 
@@ -217,7 +218,7 @@ async def test_non_transient_status_error_still_aborts_immediately():
     forbidden.text = "no encontrado"
 
     with patch.object(client._session, "get", return_value=forbidden):
-        with pytest.raises(DeduplicatorApiError, match="Error al consultar estado del job 5: 404") as info:
+        with pytest.raises(ResourceNotFound, match="Error al consultar el estado de la deduplicación 5: HTTP 404") as info:
             await client._wait_for_job(job_id=5)
 
-    assert info.value.timed_out is False and info.value.http_status == 404
+    assert info.value.http_status == 404

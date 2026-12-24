@@ -14,8 +14,6 @@ dependen del catálogo ni del estado.
 
 from __future__ import annotations
 
-import json
-import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Optional
 
@@ -25,16 +23,13 @@ from langchain_core.exceptions import OutputParserException
 from langgraph.errors import NodeTimeoutError
 from minio.error import S3Error, ServerError
 
-from packages.bulk_import.clients.base_client import JwtRestClientError
-from packages.bulk_import.clients.crosswalk_client import CrosswalkApiError
-from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError
 from packages.bulk_import.clients.dspace_import_client import classify_dspace_error
 from packages.bulk_import.clients.metadata_extractor_client import MetadataExtractorError
 from packages.bulk_import.errors.artifacts import ArtifactReadError
 from packages.bulk_import.errors.service_codes import service_code
 from packages.bulk_import.errors.transient import MINIO_NETWORK_ERRORS, is_transient
 from packages.bulk_import.utils.llm_errors import LLM_ERRORS
-from packages.clients.errors import ServiceError
+from packages.clients.errors import DataRejected, ServiceError
 
 
 @dataclass(frozen=True)
@@ -70,9 +65,9 @@ def classify_service_error(
     jerarquía, es de otro servicio o no tiene code.
 
     El clasificador del nodo MUST devolver directamente este resultado ante un `ServiceError`, sin
-    seguir con sus reglas: `is_transient` reconoce cualquier `ServiceUnavailable`, y una excepción
-    de otro servicio terminaría con el code de servicio caído del nodo en lugar de dar None
-    (y dejar que `first_match` pruebe el siguiente clasificador).
+    seguir con sus reglas de librería: una excepción de otro servicio podría caer en una de ellas
+    (por ejemplo, `is_transient` reconoce cualquier `ServiceUnavailable`) en lugar de dar None y
+    dejar que `first_match` pruebe el siguiente clasificador.
     """
     code = service_code(exc, services)
     if code is None:
@@ -80,119 +75,38 @@ def classify_service_error(
     return Classification(code, str(exc), dict(context))
 
 
-def _is_job_timeout(exc: BaseException) -> bool:
-    """Timeout de negocio: venció el `TimeoutPolicy` del nodo o el polling del job (`timed_out`)."""
-    return isinstance(exc, NodeTimeoutError) or bool(getattr(exc, "timed_out", False))
-
-
-_REJECTED_FILE = re.compile(r"csv_file([12])")
-_REJECTED_ROW = re.compile(r"\(fila (\d+)\)")
-_REJECTED_FIELD = re.compile(r"campo obligatorio '([^']+)'")
-_REJECTED_COLUMNS = re.compile(r"faltan las columnas obligatorias \[([^\]]*)\]")
-_HEADERS_REJECTED = "Faltan metadatos obligatorios"
-
-
-def parse_dedup_rejection(detail: Optional[str]) -> dict[str, Any]:
-    """
-    Datos de un `400` del Deduplicador: el mensaje del backend y, si los nombra,
-    el archivo (`csv_file1`/`csv_file2`), la fila de datos y el campo.
-
-    El backend responde `{"error": "<mensaje>"}`; si el texto no es JSON se usa tal cual.
-    """
-    if not detail:
+def _rejection_attrs(exc: BaseException) -> dict[str, Any]:
+    """Archivo, fila, campo y mensaje del backend de un `DataRejected`, solo los que tienen valor."""
+    if not isinstance(exc, DataRejected):
         return {}
-    message = detail
-    try:
-        parsed = json.loads(detail)
-        if isinstance(parsed, dict) and isinstance(parsed.get("error"), str):
-            message = parsed["error"]
-    except (ValueError, TypeError):
-        pass
-
-    info: dict[str, Any] = {"backend_message": message}
-    if match := _REJECTED_FILE.search(message):
-        info["file"] = f"csv_file{match.group(1)}"
-    if match := _REJECTED_ROW.search(message):
-        info["row"] = int(match.group(1))
-    if match := _REJECTED_FIELD.search(message):
-        info["field"] = match.group(1)
-    elif match := _REJECTED_COLUMNS.search(message):
-        info["field"] = match.group(1).replace("'", "").strip()
-    return info
-
-
-def _is_auth_error(exc: JwtRestClientError) -> bool:
-    """`401`/`403` del servicio, o credenciales sin configurar (D7)."""
-    return exc.http_status in (401, 403) or exc.missing_credentials
-
-
-def _is_protocol_error(exc: JwtRestClientError) -> bool:
-    """
-    La API no es la que espera el cliente: reintentar no sirve (D8, D14).
-
-    Un `404` con `job_id` no entra: la ruta existe y lo que falta es ese job o su resultado
-    (por ejemplo, lo borraron). Reintentar envía un job nuevo, porque el cliente descarta el
-    registro del anterior (H7).
-    """
-    if exc.invalid_response or exc.http_status == 405:
-        return True
-    return exc.http_status == 404 and exc.job_id is None
+    attrs = {"file": exc.file, "row": exc.row, "field": exc.field, "backend_message": exc.backend_message}
+    return {key: value for key, value in attrs.items() if value is not None}
 
 
 def classify_deduplicate(exc: BaseException, state: Mapping[str, Any]) -> Optional[Classification]:
     """
-    `Deduplicate`:
-      - vence el `TimeoutPolicy` del nodo o el polling del job → `DEDUP_JOB_TIMEOUT`;
-      - excepción de `packages.clients` del deduplicador → su code en `service_codes.py`;
-      - error de red o de sobrecarga → `DEDUP_SERVICE_UNAVAILABLE`;
-      - `400` sobre un CSV → `DEDUP_DATA_REJECTED` (revisión humana con la fila señalada);
-      - `400` sobre los parámetros del pedido → `DEDUP_REQUEST_INVALID` (bug del cliente);
-      - `401`/`403` o credenciales ausentes → `DEDUP_AUTH_REJECTED` (fatal);
-      - `404` de una ruta fija, `405` o respuesta sin id de job o sin token → `DEDUP_PROTOCOL_ERROR` (fatal);
-      - cualquier otro `DeduplicatorApiError` (`500`, job `FAILED` o `CANCELLED`, resultado
-        que ya no está) → `DEDUP_JOB_FAILED` (revisión: reintentar más tarde).
+    `Deduplicate`. El cliente ya tradujo el protocolo a `packages.clients.errors` (spec 018):
+      - vence el `TimeoutPolicy` del nodo → `DEDUP_JOB_TIMEOUT`;
+      - excepción del deduplicador → su code en la tabla de `service_codes.py`. Un `DataRejected`
+        (`400` que señala un CSV) suma al `context` el archivo, la fila y el campo, para la revisión;
+      - cualquier otra excepción no se reconoce: la ejecución falla (D7).
     """
     context = {"output_path": state.get("dedup_output_csv_path"), **_service_attrs(exc)}
-    if _is_job_timeout(exc):
+    if isinstance(exc, NodeTimeoutError):
         return Classification("DEDUP_JOB_TIMEOUT", f"La deduplicación superó el tiempo máximo de espera: {exc}", context)
     if isinstance(exc, ServiceError):
-        return classify_service_error(exc, ("deduplicator",), context)
-    if is_transient(exc):
-        return Classification("DEDUP_SERVICE_UNAVAILABLE", f"El deduplicador no responde: {exc}", context)
-    if not isinstance(exc, DeduplicatorApiError):
-        return None
-
-    if exc.http_status == 400:
-        rejection = parse_dedup_rejection(exc.detail)
-        message = rejection.get("backend_message", str(exc))
-        if "file" in rejection or message.startswith(_HEADERS_REJECTED):
-            return Classification(
-                "DEDUP_DATA_REJECTED", f"El deduplicador rechazó un CSV: {message}", {**context, **rejection},
-            )
-        return Classification(
-            "DEDUP_REQUEST_INVALID", f"El deduplicador rechazó los parámetros del pedido: {message}",
-            {**context, **rejection},
-        )
-    if _is_auth_error(exc):
-        return Classification("DEDUP_AUTH_REJECTED", f"Problema de credenciales en el deduplicador: {exc}", context)
-    if _is_protocol_error(exc):
-        return Classification("DEDUP_PROTOCOL_ERROR", f"La API del deduplicador no es la esperada: {exc}", context)
-    return Classification("DEDUP_JOB_FAILED", f"El job de deduplicación falló en el servidor: {exc}", context)
+        return classify_service_error(exc, ("deduplicator",), {**context, **_rejection_attrs(exc)})
+    return None
 
 
 def crosswalk_classifier(input_key: str, config_key: str) -> Classifier:
     """
     Clasificador de un nodo de crosswalk que lee `state[input_key]` con el config `state[config_key]`.
 
-    Aplica los mismos criterios que `classify_deduplicate`, con codes propios (D9):
-      - vence el `TimeoutPolicy` del nodo o el polling del job → `CROSSWALK_JOB_TIMEOUT`;
-      - excepción de `packages.clients` del crosswalk → su code en `service_codes.py`;
-      - error de red o de sobrecarga → `CROSSWALK_SERVICE_UNAVAILABLE`;
-      - `400` → `CROSSWALK_REQUEST_INVALID` (fatal);
-      - `401`/`403` o credenciales ausentes → `CROSSWALK_AUTH_REJECTED` (fatal);
-      - `404` de una ruta fija, `405` o respuesta sin id de job o sin token → `CROSSWALK_PROTOCOL_ERROR` (fatal);
-      - cualquier otro `CrosswalkApiError` (`500`, job `FAILED` o `CANCELLED`) → `CROSSWALK_JOB_FAILED`
-        (revisión: reintentar más tarde).
+    El cliente ya tradujo el protocolo a `packages.clients.errors` (spec 018):
+      - vence el `TimeoutPolicy` del nodo → `CROSSWALK_JOB_TIMEOUT`;
+      - excepción del servicio de crosswalk → su code en la tabla de `service_codes.py`;
+      - cualquier otra excepción no se reconoce: la ejecución falla (D7).
     """
     def classify(exc: BaseException, state: Mapping[str, Any]) -> Optional[Classification]:
         context = {
@@ -200,23 +114,11 @@ def crosswalk_classifier(input_key: str, config_key: str) -> Classifier:
             "config_path": state.get(config_key) or "",
             **_service_attrs(exc),
         }
-        if _is_job_timeout(exc):
+        if isinstance(exc, NodeTimeoutError):
             return Classification("CROSSWALK_JOB_TIMEOUT", f"El crosswalk superó el tiempo máximo de espera: {exc}", context)
         if isinstance(exc, ServiceError):
             return classify_service_error(exc, ("crosswalk",), context)
-        if is_transient(exc):
-            return Classification("CROSSWALK_SERVICE_UNAVAILABLE", f"El servicio de crosswalk no responde: {exc}", context)
-        if not isinstance(exc, CrosswalkApiError):
-            return None
-        if exc.http_status == 400:
-            return Classification("CROSSWALK_REQUEST_INVALID", f"El servicio de crosswalk rechazó el pedido: {exc}", context)
-        if _is_auth_error(exc):
-            return Classification(
-                "CROSSWALK_AUTH_REJECTED", f"Problema de credenciales en el servicio de crosswalk: {exc}", context,
-            )
-        if _is_protocol_error(exc):
-            return Classification("CROSSWALK_PROTOCOL_ERROR", f"La API de crosswalk no es la esperada: {exc}", context)
-        return Classification("CROSSWALK_JOB_FAILED", f"El crosswalk falló en el servidor: {exc}", context)
+        return None
 
     return classify
 

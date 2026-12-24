@@ -1,4 +1,4 @@
-"""Tests del registro de jobs en disco (packages/bulk_import/clients/job_record.py, H7)."""
+"""Tests del registro de jobs en disco (packages/clients/job_record.py, H7)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from packages.bulk_import.clients.job_record import JobRecord, JobRecordStore, fingerprint_files
+from packages.clients.job_record import JobRecord, JobRecordStore, fingerprint_files
 
 _RECORD = JobRecord(
     service="deduplicator", base_url="http://b", job_id=42, fingerprint="abc",

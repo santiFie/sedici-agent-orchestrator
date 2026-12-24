@@ -5,7 +5,7 @@ Módulo bajo prueba: packages/bulk_import/nodes/crosswalk_nodes.py
 Función principal: map_to_sedici_format
 
 Verifica:
-  - Invocación exitosa de map_to_sedici_format delegando en CrosswalkRunner.
+  - Invocación exitosa de map_to_sedici_format delegando en CrosswalkRunner (de `packages.clients.crosswalk`).
   - Creación automática de directorios de salida.
   - Propagación de excepciones sin envolver (D7 de H4).
   - Manejo de columnas espurias ('Unnamed: 0') junto con el filtro de saf_node.
@@ -20,13 +20,12 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 import pandas as pd
 import pytest
 
-from packages.bulk_import.clients.crosswalk_client import CrosswalkApiError
 from packages.bulk_import.nodes.crosswalk_nodes import (
-    CrosswalkRunner,
-    _run_crosswalk,
     _save_csv,
     map_to_sedici_format,
 )
+from packages.clients.crosswalk import CrosswalkRunner
+from packages.clients.errors import RequestRejected
 from packages.bulk_import.nodes.saf_node import _prepare_dataframe
 
 
@@ -72,7 +71,7 @@ async def test_map_to_sedici_format_success(mock_crosswalk_state):
         b"Mi Articulo,Perez Juan,2024\n"
     )
 
-    with patch("packages.bulk_import.nodes.crosswalk_nodes.CrosswalkClient", return_value=AsyncMock()) as mock_client_cls:
+    with patch("packages.bulk_import.nodes.crosswalk_nodes.crosswalk_client") as mock_client_cls:
         mock_client = AsyncMock()
         mock_client.run_crosswalk.return_value = expected_csv_content
         mock_client_cls.return_value = mock_client
@@ -106,17 +105,14 @@ async def test_crosswalk_runner_creates_parent_directories(tmp_path):
     si la ruta de salida apunta a un subdirectorio inexistente.
     """
     nested_output = tmp_path / "deeply" / "nested" / "dir" / "result.csv"
-    runner = CrosswalkRunner()
+    mock_client = AsyncMock()
+    mock_client.run_crosswalk.return_value = b"col1,col2\nval1,val2\n"
+    runner = CrosswalkRunner(lambda: mock_client)
 
-    with patch("packages.bulk_import.nodes.crosswalk_nodes.CrosswalkClient", return_value=AsyncMock()) as mock_client_cls:
-        mock_client = AsyncMock()
-        mock_client.run_crosswalk.return_value = b"col1,col2\nval1,val2\n"
-        mock_client_cls.return_value = mock_client
+    msg = await runner.run("dummy_in.csv", "dummy_cfg.json", str(nested_output))
 
-        msg = await runner.run("dummy_in.csv", "dummy_cfg.json", str(nested_output))
-
-        assert os.path.isfile(str(nested_output))
-        assert "Éxito: Mapeo realizado correctamente" in msg
+    assert os.path.isfile(str(nested_output))
+    assert "Éxito: Mapeo realizado correctamente" in msg
 
 
 # ===========================================================================
@@ -126,15 +122,15 @@ async def test_crosswalk_runner_creates_parent_directories(tmp_path):
 @pytest.mark.asyncio
 async def test_map_to_sedici_format_propagates_api_error(mock_crosswalk_state):
     """
-    Verifica que cuando la API de crosswalk falla arrojando CrosswalkApiError,
+    Verifica que cuando la API de crosswalk falla arrojando un `ServiceError`,
     el nodo map_to_sedici_format la propague sin envolver (la clasifica el error_handler).
     """
-    with patch("packages.bulk_import.nodes.crosswalk_nodes.CrosswalkClient", return_value=AsyncMock()) as mock_client_cls:
+    with patch("packages.bulk_import.nodes.crosswalk_nodes.crosswalk_client") as mock_client_cls:
         mock_client = AsyncMock()
-        mock_client.run_crosswalk.side_effect = CrosswalkApiError("400 Bad Request: Config inválido")
+        mock_client.run_crosswalk.side_effect = RequestRejected("crosswalk", "400 Bad Request: Config inválido")
         mock_client_cls.return_value = mock_client
 
-        with pytest.raises(CrosswalkApiError, match="400 Bad Request"):
+        with pytest.raises(RequestRejected, match="400 Bad Request"):
             await map_to_sedici_format(mock_crosswalk_state)
 
 
@@ -144,7 +140,7 @@ async def test_map_to_sedici_format_propagates_unexpected_exception(mock_crosswa
     Verifica que ante errores inesperados (ej. problemas de I/O) el nodo
     map_to_sedici_format propague la excepción original (D7 de H4).
     """
-    with patch("packages.bulk_import.nodes.crosswalk_nodes.CrosswalkClient", return_value=AsyncMock()) as mock_client_cls:
+    with patch("packages.bulk_import.nodes.crosswalk_nodes.crosswalk_client") as mock_client_cls:
         mock_client = AsyncMock()
         mock_client.run_crosswalk.side_effect = IOError("Error de disco simulado")
         mock_client_cls.return_value = mock_client
@@ -156,16 +152,6 @@ async def test_map_to_sedici_format_propagates_unexpected_exception(mock_crosswa
 # ===========================================================================
 # 3. Tests de helpers de compatibilidad
 # ===========================================================================
-
-@pytest.mark.asyncio
-async def test_run_crosswalk_helper_delegates_to_runner():
-    """Verifica que _run_crosswalk delegue en la instancia singleton _runner."""
-    with patch("packages.bulk_import.nodes.crosswalk_nodes._runner.run") as mock_run:
-        mock_run.return_value = "Éxito"
-        res = await _run_crosswalk("in.csv", "cfg.json", "out.csv")
-        mock_run.assert_called_once_with("in.csv", "cfg.json", "out.csv")
-        assert res == "Éxito"
-
 
 def test_save_csv_helper(tmp_path):
     """Verifica que _save_csv escriba correctamente y cuente filas."""

@@ -12,12 +12,14 @@ Frontera: este paquete no importa `langgraph`, `langchain*`, `packages.bulk_impo
 
 from packages.clients.errors import (
     AuthRejected,
+    DataRejected,
     JobTimedOut,
     ProtocolMismatch,
     RequestRejected,
     ResourceNotFound,
     ServiceError,
     ServiceFailed,
+    ServiceNotConfigured,
     ServiceTimeout,
     ServiceUnavailable,
 )
@@ -25,12 +27,14 @@ from packages.clients.transient import is_transient
 
 __all__ = [
     "AuthRejected",
+    "DataRejected",
     "JobTimedOut",
     "ProtocolMismatch",
     "RequestRejected",
     "ResourceNotFound",
     "ServiceError",
     "ServiceFailed",
+    "ServiceNotConfigured",
     "ServiceTimeout",
     "ServiceUnavailable",
     "is_transient",

@@ -37,7 +37,7 @@ import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from packages.bulk_import.clients.crosswalk_client import CrosswalkClient
+from packages.bulk_import.clients.backend import crosswalk_client
 from packages.bulk_import.state import State
 from packages.bulk_import.subgraphs.export import build_export_subgraph
 from mcps.dspace_mcp.src.dspace_client import DSpaceClient
@@ -230,7 +230,7 @@ class TestExportServicesHealth:
     @pytest.mark.asyncio
     async def test_servicio_crosswalk_disponible(self):
         """El servicio de backend de Crosswalk responde y permite autenticación JWT."""
-        async with CrosswalkClient() as client:
+        async with crosswalk_client() as client:
             await client.login()
             assert client._authenticated is True, "Debe haberse autenticado exitosamente contra Crosswalk."
 

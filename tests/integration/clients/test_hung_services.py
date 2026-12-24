@@ -13,7 +13,7 @@ Verifica:
   - el timeout por defecto de `DSpaceClient` y los nodos de DSpace sobre un DSpace colgado;
   - el reintento de los enrichers: espera lo que pide `Retry-After` y no repite un 401;
   - el timeout por falta de progreso del deduplicador: un job que deja de avanzar falla con
-    `timed_out` y se pide su cancelación; uno que avanza no se corta aunque dure más que el umbral.
+    `JobTimedOut` y se pide su cancelación; uno que avanza no se corta aunque dure más que el umbral.
 """
 
 from __future__ import annotations
@@ -39,8 +39,6 @@ from langgraph.types import TimeoutPolicy
 import packages.bulk_import.errors.profiles as profiles_module
 import packages.bulk_import.subgraphs.export as export_module
 import mcps.dspace_mcp.src.dspace_client as dspace_client_module
-from packages.bulk_import.clients.base_client import DEFAULT_HTTP_TIMEOUT
-from packages.bulk_import.clients.crosswalk_client import CrosswalkClient
 from packages.bulk_import.clients.dspace_import_client import DSpaceCredentials, classify_dspace_error
 from packages.bulk_import.errors.transient import is_transient
 from packages.bulk_import.errors.wiring import add_error_edges, add_node
@@ -48,6 +46,10 @@ from packages.bulk_import.nodes.crosswalk_nodes import map_source_to_generic
 from packages.bulk_import.nodes.dspace_target_node import validate_dspace_target
 from packages.bulk_import.state import State
 from packages.bulk_import.utils.config import config
+from packages.clients.crosswalk import CrosswalkClient
+from packages.clients.deduplicator import DeduplicatorClient
+from packages.clients.errors import JobTimedOut, ServiceTimeout
+from packages.clients.jwt_rest import DEFAULT_HTTP_TIMEOUT
 
 pytestmark = pytest.mark.integration
 
@@ -104,14 +106,15 @@ async def hung_server():
 @pytest.mark.asyncio
 async def test_rest_client_read_timeout_on_hung_service(hung_server):
     """Sin `timeout`, el login esperaba para siempre; ahora vence y el error es transitorio."""
-    client = CrosswalkClient(base_url=hung_server.url, http_timeout=httpx.Timeout(0.5, connect=0.5))
+    client = CrosswalkClient(hung_server.url, "user", "pass", http_timeout=httpx.Timeout(0.5, connect=0.5))
 
     started = time.monotonic()
-    with patch_credentials(), pytest.raises(httpx.ReadTimeout) as info:
+    with pytest.raises(ServiceTimeout) as info:
         await client.login()
     await client.aclose()
 
     assert time.monotonic() - started < 3
+    assert isinstance(info.value.__cause__, httpx.ReadTimeout)
     assert is_transient(info.value)
 
 
@@ -382,20 +385,18 @@ def _csv_files(tmp_path) -> tuple[str, str]:
 @pytest.mark.asyncio
 async def test_dedup_job_that_stops_advancing_fails_and_is_cancelled(tmp_path):
     """El job llega al 20 % y se cuelga: falla a los `stall_timeout`, con el job_id, y se pide cancelarlo."""
-    from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError, DeduplicatorClient
-
     server = _JobServer([5.0, 10.0, 20.0])
     seen: list[float] = []
     try:
         started = time.monotonic()
-        async with DeduplicatorClient(base_url=server.url, poll_interval=0.05, stall_timeout=0.4) as client:
-            with patch_credentials(), pytest.raises(DeduplicatorApiError) as info:
+        async with DeduplicatorClient(server.url, "user", "pass", poll_interval=0.05, stall_timeout=0.4) as client:
+            with pytest.raises(JobTimedOut) as info:
                 await client.detect_duplicates(*_csv_files(tmp_path), "fuente", on_progress=seen.append)
         elapsed = time.monotonic() - started
     finally:
         server.close()
 
-    assert info.value.timed_out is True and info.value.job_id == 1
+    assert info.value.job_cancelled is True and info.value.job_id == 1
     assert "20.00%" in str(info.value)
     assert seen == [0.0, 5.0, 10.0, 20.0]       # un latido por cambio de progreso, ninguno después de colgarse
     assert 0.4 <= elapsed < 3
@@ -405,12 +406,10 @@ async def test_dedup_job_that_stops_advancing_fails_and_is_cancelled(tmp_path):
 @pytest.mark.asyncio
 async def test_dedup_job_that_keeps_advancing_is_not_cut_off_by_the_stall_timeout(tmp_path):
     """El job dura 1,5 s contra un `stall_timeout` de 0,4 s, pero avanza en cada consulta: termina bien."""
-    from packages.bulk_import.clients.deduplicator_client import DeduplicatorClient
-
     server = _JobServer([float(i) for i in range(1, 30)], finish=True)
     try:
-        async with DeduplicatorClient(base_url=server.url, poll_interval=0.05, stall_timeout=0.4) as client:
-            with patch_credentials(), patch.object(client, "_download_results", return_value=b"id_document1\n"):
+        async with DeduplicatorClient(server.url, "user", "pass", poll_interval=0.05, stall_timeout=0.4) as client:
+            with patch.object(client, "_download_results", return_value=b"id_document1\n"):
                 result = await client.detect_duplicates(*_csv_files(tmp_path), "fuente")
     finally:
         server.close()

@@ -35,7 +35,7 @@ from packages.bulk_import.errors.artifacts import ArtifactReadError
 from packages.bulk_import.utils.config import config
 from packages.bulk_import.utils.llm_content import message_text
 from packages.bulk_import.utils.prompt_loader import load_agent_prompt
-from packages.bulk_import.clients.crosswalk_client import CrosswalkClient
+from packages.bulk_import.clients.backend import crosswalk_client
 from packages.bulk_import.nodes.crosswalk_base.helpers import detect_delimiter
 from packages.bulk_import.nodes.source_to_generic import separators
 from packages.bulk_import.nodes.source_to_generic.separators import SeparatorEvaluation, SeparatorKind
@@ -151,7 +151,7 @@ async def _create_validation_sample(
         Lista de dicts con las filas transformadas; vacía si el CSV no tiene filas.
 
     Raises:
-        CrosswalkApiError, httpx.HTTPError: si el servicio falla. No se convierten en una lista
+        ServiceError: si el servicio falla (`packages.clients.errors`). No se convierten en una lista
             vacía: el LLM recibiría "faltan columnas" por un problema que no es suyo (H6).
     """
     import csv as _csv_mod
@@ -162,7 +162,7 @@ async def _create_validation_sample(
         return []
 
     try:
-        async with CrosswalkClient() as client:
+        async with crosswalk_client() as client:
             result_bytes = await client.run_crosswalk(
                 csv_path=sample_path,
                 config_path=config_path,
@@ -470,7 +470,7 @@ async def _validate_config_deterministic(
     También verifica el separador multivalor con la heurística de 3 señales de `separators.py`.
 
     Raises:
-        CrosswalkApiError, httpx.HTTPError: si falla el servicio de crosswalk (no es un error del config).
+        ServiceError: si falla el servicio de crosswalk (no es un error del config).
 
     Args:
         csv_path:    Path al CSV fuente.

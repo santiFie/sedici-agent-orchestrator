@@ -16,7 +16,7 @@ from langgraph.types import Command
 
 import packages.bulk_import.graph as graph_module
 import packages.bulk_import.subgraphs.crosswalk_dedup as crosswalk_dedup_module
-from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError
+from packages.clients.errors import ServiceFailed
 from packages.bulk_import.errors.contract import ErrorCategory
 from packages.bulk_import.errors.report import build_error
 from packages.bulk_import.nodes.termination_node import build_termination
@@ -124,8 +124,8 @@ async def test_crosswalk_dedup_stops_after_unresolved_dedup_error(monkeypatch, t
 
     # Deduplicate real (con su error_handler), con el job fallando en el servidor (DEDUP_JOB_FAILED)
     client = AsyncMock()
-    client.detect_duplicates.side_effect = DeduplicatorApiError("deduplicador no disponible")
-    monkeypatch.setattr("packages.bulk_import.nodes.dedup_node.DeduplicatorClient", lambda: client)
+    client.detect_duplicates.side_effect = ServiceFailed("deduplicator", "La deduplicación 1 falló en el servidor: deduplicador no disponible")
+    monkeypatch.setattr("packages.bulk_import.nodes.dedup_node.deduplicator_client", lambda: client)
 
     dedup_output = tmp_path / "dedup.csv"
     subgraph = await crosswalk_dedup_module.build_crosswalk_dedup_subgraph()

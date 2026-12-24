@@ -11,21 +11,20 @@ from __future__ import annotations
 import httpx
 import pytest
 
-from packages.bulk_import.clients.base_client import DEFAULT_HTTP_TIMEOUT
-from packages.bulk_import.clients.deduplicator_client import DeduplicatorClient
-from packages.bulk_import.errors.transient import is_transient
+from packages.clients.deduplicator import DeduplicatorClient
+from packages.clients.errors import ServiceUnavailable
+from packages.clients.jwt_rest import DEFAULT_HTTP_TIMEOUT
+from packages.clients.transient import is_transient
 
 
 def _client_with(handler) -> DeduplicatorClient:
-    client = DeduplicatorClient(base_url="http://dedup.test", poll_interval=0.0, poll_timeout=1.0)
+    client = DeduplicatorClient("http://dedup.test", "user", "pass", poll_interval=0.0, poll_timeout=1.0)
     client._session = httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=DEFAULT_HTTP_TIMEOUT)
     return client
 
 
 @pytest.mark.asyncio
 async def test_full_flow_sends_multipart_and_bearer_token(tmp_path, monkeypatch):
-    monkeypatch.setattr("packages.bulk_import.clients.base_client.config.CROSSWALK_API_USERNAME", "user", raising=False)
-    monkeypatch.setattr("packages.bulk_import.clients.base_client.config.CROSSWALK_API_PASSWORD", "pass", raising=False)
     sedici = tmp_path / "sedici.csv"
     source = tmp_path / "source.csv"
     sedici.write_text("id,title\n1,A\n")
@@ -58,16 +57,19 @@ async def test_full_flow_sends_multipart_and_bearer_token(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_connection_error_is_transient():
+async def test_connection_error_is_translated_and_transient():
+    """El cliente no deja escapar el error de `httpx` (spec 018): lo traduce, y sigue siendo transitorio."""
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("conexión rechazada", request=request)
 
     client = _client_with(handler)
     client._authenticated = True
-    with pytest.raises(httpx.ConnectError) as info:
+    with pytest.raises(ServiceUnavailable) as info:
         await client._download_results(job_id=1)
     await client.aclose()
 
+    assert info.value.service == "deduplicator"
+    assert isinstance(info.value.__cause__, httpx.ConnectError)
     assert is_transient(info.value)
 
 

@@ -5,7 +5,7 @@ Verifican el contrato que usan las specs 018–022 al extraer clientes:
   - cada excepción lleva los datos que lee el `context` del `ErrorContract`;
   - la marca `transient` decide qué reintenta la `RetryPolicy`: solo lo que se arregla esperando;
   - `is_transient` de `packages.clients` mantiene el criterio para los errores de librería, y el
-    adaptador del grafo suma `JwtRestClientError` sin cambiar el resto.
+    grafo usa esa misma función (desde la spec 018 ya no suma excepciones propias).
 """
 
 from __future__ import annotations
@@ -16,7 +16,6 @@ import requests
 import urllib3.exceptions
 from minio.error import S3Error
 
-from packages.bulk_import.clients.crosswalk_client import CrosswalkApiError
 from packages.bulk_import.errors.transient import is_transient as graph_is_transient
 from packages.clients.errors import (
     AuthRejected,
@@ -95,14 +94,6 @@ def test_library_errors_keep_their_criterion(exc: BaseException, expected: bool)
     assert is_transient(exc) is expected
 
 
-class TestGraphAdapter:
-    """`packages.bulk_import.errors.transient` suma `JwtRestClientError` hasta la spec 018 (D3)."""
-
-    @pytest.mark.parametrize("status, expected", [(503, True), (429, True), (500, False), (None, False)])
-    def test_jwt_client_errors_are_recognized(self, status, expected):
-        exc = CrosswalkApiError("falla", http_status=status)
-        assert graph_is_transient(exc) is expected
-
-    def test_clients_package_does_not_know_jwt_client_errors(self):
-        """`packages.clients` no importa el pipeline: sin el adaptador, esa excepción no se reintenta."""
-        assert is_transient(CrosswalkApiError("falla", http_status=503)) is False
+def test_graph_uses_the_same_criterion():
+    """`packages.bulk_import.errors.transient` reexporta el `is_transient` de `packages.clients` (spec 018, D7)."""
+    assert graph_is_transient is is_transient

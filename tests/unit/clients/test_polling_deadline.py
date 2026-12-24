@@ -12,8 +12,9 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
-from packages.bulk_import.clients.crosswalk_client import CrosswalkApiError, CrosswalkClient
-from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError, DeduplicatorClient
+from packages.clients.crosswalk import CrosswalkClient
+from packages.clients.deduplicator import DeduplicatorClient
+from packages.clients.errors import JobTimedOut
 
 REQUEST_SECONDS = 0.05
 
@@ -41,11 +42,11 @@ async def test_deduplicator_poll_timeout_counts_request_time():
 
     started = time.monotonic()
     with patch.object(client._session, "get", new=get):
-        with pytest.raises(DeduplicatorApiError) as info:
+        with pytest.raises(JobTimedOut) as info:
             await client._wait_for_job(job_id=1)
     elapsed = time.monotonic() - started
 
-    assert info.value.timed_out is True
+    assert info.value.job_id == 1
     assert elapsed < 0.2 + 2 * REQUEST_SECONDS + 0.1          # vence cerca del deadline
     assert len(get.calls) <= 4                                 # con el contador viejo habrían sido ~20 consultas
     await client.aclose()
@@ -58,11 +59,11 @@ async def test_crosswalk_poll_timeout_counts_request_time():
 
     started = time.monotonic()
     with patch.object(client._session, "get", new=get):
-        with pytest.raises(CrosswalkApiError) as info:
+        with pytest.raises(JobTimedOut) as info:
             await client._download_result(job_id=1)
     elapsed = time.monotonic() - started
 
-    assert info.value.timed_out is True
+    assert info.value.job_id == 1
     assert elapsed < 0.2 + 2 * REQUEST_SECONDS + 0.1
     assert len(get.calls) <= 4
     await client.aclose()
@@ -74,7 +75,7 @@ async def test_zero_poll_timeout_fails_without_polling():
     get = _slow_get({"status": "FINISHED"}, 200)
 
     with patch.object(client._session, "get", new=get):
-        with pytest.raises(DeduplicatorApiError):
+        with pytest.raises(JobTimedOut):
             await client._wait_for_job(job_id=1)
 
     assert get.calls == []

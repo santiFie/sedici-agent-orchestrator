@@ -17,16 +17,18 @@ Cada excepción concreta MUST tener un code en alguna tabla del grafo: lo verifi
 
 from __future__ import annotations
 
-from typing import ClassVar, Optional
+from typing import Any, ClassVar, Optional
 
 __all__ = [
     "AuthRejected",
+    "DataRejected",
     "JobTimedOut",
     "ProtocolMismatch",
     "RequestRejected",
     "ResourceNotFound",
     "ServiceError",
     "ServiceFailed",
+    "ServiceNotConfigured",
     "ServiceTimeout",
     "ServiceUnavailable",
 ]
@@ -77,15 +79,57 @@ class ServiceTimeout(ServiceUnavailable):
 
 
 class JobTimedOut(ServiceError):
-    """El servicio responde, pero el job no terminó dentro del plazo del cliente."""
+    """
+    El servicio responde, pero el job no terminó dentro del plazo del cliente.
+
+    `job_cancelled` indica que el cliente pidió cancelar el job al abandonarlo: no se puede
+    retomar. Lo usa el propio cliente para descartar el registro del job; no cambia el code.
+    """
+
+    def __init__(self, service: str, message: str, *, job_cancelled: bool = False, **kwargs: Any) -> None:
+        super().__init__(service, message, **kwargs)
+        self.job_cancelled = job_cancelled
+
+
+class ServiceNotConfigured(ServiceError):
+    """Faltan la URL o las credenciales del servicio: no se llegó a llamarlo."""
 
 
 class AuthRejected(ServiceError):
-    """Credenciales rechazadas (401, 403) o sin configurar."""
+    """El servicio rechazó las credenciales (401, 403)."""
 
 
 class RequestRejected(ServiceError):
     """El servicio rechazó el pedido (otro 4XX)."""
+
+
+class DataRejected(RequestRejected):
+    """
+    El servicio rechazó los datos de un archivo enviado, y dice cuál.
+
+    Attributes:
+        file:            archivo señalado (por ejemplo, "csv_file2").
+        row:             fila de datos señalada, si la nombra.
+        field:           campo señalado, si lo nombra.
+        backend_message: mensaje del servicio, ya extraído de su formato de error.
+    """
+
+    def __init__(
+        self,
+        service: str,
+        message: str,
+        *,
+        file: Optional[str] = None,
+        row: Optional[int] = None,
+        field: Optional[str] = None,
+        backend_message: Optional[str] = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(service, message, **kwargs)
+        self.file = file
+        self.row = row
+        self.field = field
+        self.backend_message = backend_message
 
 
 class ResourceNotFound(ServiceError):

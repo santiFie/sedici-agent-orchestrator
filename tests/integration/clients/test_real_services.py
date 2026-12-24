@@ -7,7 +7,7 @@ para los enrichers, acceso a internet. Cada test se saltea si su servicio no res
 Qué verifican que los unitarios no pueden:
   - el multipart real de httpx (los archivos se leen en un hilo y se envían como bytes);
   - el login JWT, el polling y la descarga contra el backend de verdad;
-  - el timeout de negocio (`timed_out`) con un job real y su clasificación;
+  - el timeout de negocio (`JobTimedOut`) con un job real y su clasificación;
   - el cliente de MinIO con timeouts y el endpoint tomado de `config`;
   - PDFIngest contra el extractor real, con concurrencia y orden estable;
   - los enrichers async contra Crossref.
@@ -26,8 +26,8 @@ import pandas as pd
 import pytest
 import pytest_asyncio
 
-from packages.bulk_import.clients.crosswalk_client import CrosswalkClient
-from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError, DeduplicatorClient
+from packages.bulk_import.clients.backend import crosswalk_client, deduplicator_client
+from packages.clients.errors import JobTimedOut
 from packages.bulk_import.errors.classifiers import classify_deduplicate
 from packages.bulk_import.nodes.ingest_nodes import _build_minio_client, pdf_ingest_node
 from packages.bulk_import.utils.config import config
@@ -72,7 +72,7 @@ pytestmark = pytest.mark.integration
 @pytest.mark.asyncio
 async def test_crosswalk_client_real_roundtrip():
     """Login JWT, multipart con dos archivos, polling y descarga contra el backend real."""
-    async with CrosswalkClient(poll_interval=0.5, poll_timeout=60) as client:
+    async with crosswalk_client(poll_interval=0.5, poll_timeout=60) as client:
         result = await client.run_crosswalk(str(SPRINGER_CSV), str(SPRINGER_CONFIG))
 
     header = result.decode("utf-8").splitlines()[0].split(",")
@@ -84,7 +84,7 @@ async def test_crosswalk_client_real_roundtrip():
 async def test_crosswalk_rejects_an_invalid_config_with_its_http_status():
     """Un config inválido es un rechazo de datos del backend (400), no una falla de red."""
     wrong_config = SEDICI_TO_GENERIC_CONFIG  # sus columnas `left` no existen en el CSV de Springer
-    async with CrosswalkClient(poll_interval=0.5, poll_timeout=30) as client:
+    async with crosswalk_client(poll_interval=0.5, poll_timeout=30) as client:
         with pytest.raises(Exception) as info:
             await client.run_crosswalk(str(SPRINGER_CSV), str(wrong_config))
 
@@ -94,7 +94,7 @@ async def test_crosswalk_rejects_an_invalid_config_with_its_http_status():
 @pytest_asyncio.fixture
 async def sedici_generic_csv(tmp_path):
     """CSV de SEDICI en formato genérico, generado con el crosswalk real."""
-    async with CrosswalkClient(poll_interval=0.5, poll_timeout=60) as client:
+    async with crosswalk_client(poll_interval=0.5, poll_timeout=60) as client:
         content = await client.run_crosswalk(str(SEDICI_SAMPLE), str(SEDICI_TO_GENERIC_CONFIG))
     path = tmp_path / "generic_sedici.csv"
     path.write_bytes(content)
@@ -104,7 +104,7 @@ async def sedici_generic_csv(tmp_path):
 @requires_backend
 @pytest.mark.asyncio
 async def test_deduplicator_client_real_roundtrip(sedici_generic_csv):
-    async with DeduplicatorClient(poll_interval=0.5, poll_timeout=120) as client:
+    async with deduplicator_client(poll_interval=0.5, poll_timeout=120) as client:
         result = await client.detect_duplicates(str(sedici_generic_csv), str(PDF_INGEST_OUTPUT), "h5-integration")
 
     assert result.decode("utf-8").startswith("id_document1,id_document2")
@@ -115,13 +115,12 @@ async def test_deduplicator_client_real_roundtrip(sedici_generic_csv):
 async def test_real_polling_timeout_is_marked_and_classified_as_job_timeout(sedici_generic_csv):
     """
     H5: el job se envía de verdad y se vence el tiempo de espera. La excepción lleva el `job_id`
-    real y `timed_out`, y el clasificador la manda a `DEDUP_JOB_TIMEOUT`, no al agente de datos.
+    real (es un `JobTimedOut`), y el clasificador la manda a `DEDUP_JOB_TIMEOUT`, no al agente de datos.
     """
-    async with DeduplicatorClient(poll_interval=0.1, poll_timeout=0) as client:
-        with pytest.raises(DeduplicatorApiError) as info:
+    async with deduplicator_client(poll_interval=0.1, poll_timeout=0) as client:
+        with pytest.raises(JobTimedOut) as info:
             await client.detect_duplicates(str(sedici_generic_csv), str(PDF_INGEST_OUTPUT), "h5-integration")
 
-    assert info.value.timed_out is True
     assert isinstance(info.value.job_id, int)
     classification = classify_deduplicate(info.value, {})
     assert classification.code == "DEDUP_JOB_TIMEOUT"

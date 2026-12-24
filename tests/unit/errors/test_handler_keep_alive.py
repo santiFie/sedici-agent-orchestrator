@@ -16,7 +16,7 @@ import pytest
 from langgraph.errors import NodeError
 
 import packages.bulk_import.errors.handler as handler_module
-from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError
+from packages.clients.errors import ServiceFailed
 from packages.bulk_import.errors.handler import error_handler
 
 _STATE = {"node_errors": {}}
@@ -37,7 +37,7 @@ def empty_keep_alive(monkeypatch):
 
 def test_handled_exception_stays_alive_without_traceback():
     """Una excepción clasificada sigue viva después del handler, y sin sus frames."""
-    exc = _raised(DeduplicatorApiError("El proceso de deduplicación 1 fue cancelado.", job_id=1))
+    exc = _raised(ServiceFailed("deduplicator", "La deduplicación 1 fue cancelada.", job_id=1))
     ref = weakref.ref(exc)
     exc_id = id(exc)
 
@@ -65,7 +65,7 @@ def test_unclassified_exception_is_reraised_intact_and_not_retained():
 def test_keep_alive_is_bounded():
     """En un servidor con muchas ejecuciones, la cola no crece sin límite."""
     for job_id in range(5):
-        exc = DeduplicatorApiError(f"cancelado {job_id}", job_id=job_id)
+        exc = ServiceFailed("deduplicator", f"cancelada {job_id}", job_id=job_id)
         error_handler(_STATE, NodeError(node="Deduplicate", error=exc))
 
     assert [e.job_id for e in handler_module._keep_alive] == [2, 3, 4]

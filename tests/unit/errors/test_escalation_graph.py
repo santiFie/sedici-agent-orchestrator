@@ -30,7 +30,8 @@ from langgraph.types import Command, RetryPolicy, TimeoutPolicy
 
 import packages.bulk_import.errors.profiles as profiles_module
 import packages.bulk_import.subgraphs.crosswalk_dedup as crosswalk_dedup_module
-from packages.bulk_import.clients.deduplicator_client import DeduplicatorApiError
+from packages.clients.deduplicator import as_data_rejection
+from packages.clients.errors import AuthRejected, RequestRejected, ServiceFailed, ServiceUnavailable
 from packages.bulk_import.errors.contract import ErrorCategory
 from packages.bulk_import.errors.report import build_error
 from packages.bulk_import.errors.transient import is_transient
@@ -124,7 +125,7 @@ def pipeline(monkeypatch, tmp_path):
         monkeypatch.setattr(crosswalk_dedup_module, "map_source_to_generic", map_source or stub("MapSourceToGeneric"))
 
         service = _Service(service_outcomes)
-        monkeypatch.setattr("packages.bulk_import.nodes.dedup_node.DeduplicatorClient", lambda: service)
+        monkeypatch.setattr("packages.bulk_import.nodes.dedup_node.deduplicator_client", lambda: service)
 
         def finalize(state: dict) -> dict:
             calls.append("FinalizePipeline")
@@ -173,15 +174,16 @@ def _interrupt(values: dict) -> Optional[dict]:
     return interrupts[0].value if interrupts else None
 
 
-_DOWN = httpx.ConnectError("deduplicador caído")
+_DOWN = ServiceUnavailable("deduplicator", "No se pudo conectar con el deduplicador: deduplicador caído")
 _HANG = object()  # el servicio no responde nunca: solo lo corta el TimeoutPolicy del nodo
 # `400` de datos que el sanitizer no previó (mensaje real del backend develop)
-_REJECTED = DeduplicatorApiError(
-    "Error al enviar deduplicación: 400",
+_REJECTED = as_data_rejection(RequestRejected(
+    "deduplicator",
+    "Error al enviar la deduplicación: HTTP 400",
     http_status=400,
     detail='{"error": "En csv_file2 (fila 2): el campo obligatorio \'title\' no puede estar vacío."}',
-)
-_CANCELLED = DeduplicatorApiError("El proceso de deduplicación 7 fue cancelado.", job_id=7)
+))
+_CANCELLED = ServiceFailed("deduplicator", "La deduplicación 7 fue cancelada.", job_id=7)
 
 
 # ---------------------------------------------------------------------------
@@ -369,7 +371,7 @@ async def test_cancelled_job_offers_retry_later(pipeline):
 
 @pytest.mark.asyncio
 async def test_auth_rejection_ends_without_review(pipeline):
-    run = await pipeline([DeduplicatorApiError("Error de autenticación: 401", http_status=401)])
+    run = await pipeline([AuthRejected("deduplicator", "Error de autenticación en el deduplicador: HTTP 401", http_status=401)])
 
     values = await run(run.state)
 
@@ -386,8 +388,8 @@ async def test_auth_rejection_ends_without_review(pipeline):
 async def test_crosswalk_outage_goes_to_review_and_retries(pipeline, monkeypatch):
     """H6: con el crosswalk caído el nodo agota sus reintentos, pausa en su ErrorReview y se puede reintentar."""
     client = AsyncMock()
-    client.run_crosswalk.side_effect = httpx.ConnectError("crosswalk caído")
-    monkeypatch.setattr("packages.bulk_import.nodes.crosswalk_nodes.CrosswalkClient", lambda: client)
+    client.run_crosswalk.side_effect = ServiceUnavailable("crosswalk", "No se pudo conectar con el servicio de crosswalk")
+    monkeypatch.setattr("packages.bulk_import.nodes.crosswalk_nodes.crosswalk_client", lambda: client)
     from packages.bulk_import.nodes.crosswalk_nodes import map_source_to_generic
 
     run = await pipeline([], map_source=map_source_to_generic)
@@ -482,7 +484,7 @@ async def test_exhausted_transient_records_the_whole_recovery(pipeline):
 
 @pytest.mark.asyncio
 async def test_fatal_error_is_a_level_3_event(pipeline):
-    run = await pipeline([DeduplicatorApiError("Error de autenticación: 401", http_status=401)])
+    run = await pipeline([AuthRejected("deduplicator", "Error de autenticación en el deduplicador: HTTP 401", http_status=401)])
 
     values = await run(run.state)
 

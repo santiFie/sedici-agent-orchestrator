@@ -28,7 +28,7 @@ import pandas as pd
 import pytest
 from langgraph.types import Command
 
-from packages.bulk_import.clients.deduplicator_client import DeduplicatorClient
+from packages.clients.deduplicator import DeduplicatorClient
 from packages.bulk_import.utils.config import config
 from tests.integration.subgraphs.crosswalk_dedup_harness import (
     DOAJ_CONFIG,

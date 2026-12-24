@@ -26,8 +26,8 @@ from typing import Any, Awaitable, Callable, Optional, Sequence
 import httpx
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from packages.bulk_import.clients.base_client import JwtRestClientError
-from packages.bulk_import.errors.transient import TRANSIENT_HTTP_STATUSES
+from packages.clients.errors import AuthRejected, ServiceError, ServiceNotConfigured, ServiceUnavailable
+from packages.clients.http import error_for_response
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +36,8 @@ _CHUNK_SIZE = 1024 * 1024
 _HTTP_NOT_FOUND = 404
 # Con estos estados el job ya no puede dar un resultado: hay que enviar uno nuevo
 _DEAD_STATUSES = frozenset({"FAILED", "CANCELLED"})
-# Credenciales rechazadas: el problema es la sesión, no el job
-_AUTH_HTTP_STATUSES = frozenset({401, 403})
+# Fallas que no dicen nada sobre el job: el servicio no responde, o el problema es la sesión
+_KEEPS_JOB: tuple[type[ServiceError], ...] = (ServiceUnavailable, AuthRejected, ServiceNotConfigured)
 
 
 class JobRecord(BaseModel):
@@ -115,14 +115,15 @@ def fingerprint_files(paths: Sequence[str]) -> str:
     return combined.hexdigest()
 
 
-def download_error_discards_job(http_status: int) -> bool:
+def download_error_discards_job(exc: ServiceError) -> bool:
     """
     True si el error al descargar el resultado de un job `FINISHED` indica que el job ya no sirve.
 
-    Un error transitorio o de credenciales no dice nada sobre el job. Cualquier otro (archivo borrado,
-    conflicto, error interno) se repetiría en cada reintento si el registro se conservara.
+    Un servicio que no responde o un problema de credenciales no dice nada sobre el job. Cualquier
+    otro error (archivo borrado, conflicto, error interno) se repetiría en cada reintento si el
+    registro se conservara.
     """
-    return http_status not in TRANSIENT_HTTP_STATUSES and http_status not in _AUTH_HTTP_STATUSES
+    return not isinstance(exc, _KEEPS_JOB)
 
 
 async def find_resumable_job(
@@ -132,7 +133,6 @@ async def find_resumable_job(
     base_url: str,
     fingerprint: str,
     fetch_job: Callable[[int], Awaitable[httpx.Response]],
-    error_class: type[JwtRestClientError],
 ) -> Optional[JobRecord]:
     """
     Job registrado que se puede retomar (en curso o terminado), o None si hay que enviar uno nuevo.
@@ -141,11 +141,13 @@ async def find_resumable_job(
     credenciales) lo conserva y propaga el error: enviar otro job sería justo lo que se quiere evitar.
 
     Args:
-        fetch_job: consulta el estado de un job por id (`GET /jobs/{id}/`).
+        service:   servicio del job (`ServiceError.service` y `JobRecord.service`).
+        fetch_job: consulta el estado de un job por id (`GET /jobs/{id}/`), con los errores de red
+            ya traducidos a `ServiceUnavailable`.
 
     Raises:
-        httpx.TransportError: si no se puede conectar con el backend.
-        JwtRestClientError: (`error_class`) si el backend responde un error distinto de `404`.
+        ServiceUnavailable: si no se puede conectar con el backend.
+        ServiceError: la excepción de `error_for_response` si el backend responde un error distinto de `404`.
     """
     record = await asyncio.to_thread(store.load)
     if record is None:
@@ -157,12 +159,9 @@ async def find_resumable_job(
     if response.status_code == _HTTP_NOT_FOUND:
         return await _discard(store, record, "el backend ya no lo tiene")
     if not response.is_success:
-        raise error_class(
-            f"Error al consultar el job {record.job_id} que se iba a retomar: "
-            f"{response.status_code} — {response.text}",
-            http_status=response.status_code,
+        raise error_for_response(
+            service, response, f"Error al consultar el job {record.job_id} de {service} que se iba a retomar",
             job_id=record.job_id,
-            detail=response.text,
         )
 
     job: dict[str, Any] = response.json()

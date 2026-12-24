@@ -9,10 +9,7 @@ import shutil
 from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
-from packages.bulk_import.clients.crosswalk_client import CrosswalkApiError
 from packages.bulk_import.nodes.crosswalk_nodes import (
-    CrosswalkRunner,
-    _run_crosswalk,
     _save_csv,
     map_source_to_generic,
     prepare_separated_source,
@@ -20,6 +17,8 @@ from packages.bulk_import.nodes.crosswalk_nodes import (
     map_to_sedici_format,
 )
 from packages.bulk_import.subgraphs.crosswalk_dedup import bypass_source_crosswalk
+from packages.clients.crosswalk import CrosswalkRunner
+from packages.clients.errors import ServiceFailed
 from packages.bulk_import.nodes.source_to_generic.node import (
     generate_source_crosswalk_config,
     SourceToGenericCrosswalkGenerator,
@@ -42,38 +41,35 @@ class TestCrosswalkRunner:
 
         expected_bytes = b"id,title\n1,Test"
 
-        with patch("packages.bulk_import.nodes.crosswalk_nodes.CrosswalkClient", return_value=AsyncMock()) as mock_client_cls:
-            mock_client = AsyncMock()
-            mock_client.run_crosswalk.return_value = expected_bytes
-            mock_client_cls.return_value = mock_client
+        mock_client = AsyncMock()
+        mock_client.run_crosswalk.return_value = expected_bytes
 
-            runner = CrosswalkRunner()
-            msg = await runner.run(in_csv, cfg_json, out_csv)
+        runner = CrosswalkRunner(lambda: mock_client)
+        msg = await runner.run(in_csv, cfg_json, out_csv)
 
-            assert "Éxito" in msg
-            assert os.path.isfile(out_csv)
-            with open(out_csv, "rb") as fh:
-                assert fh.read() == expected_bytes
+        assert "Éxito" in msg
+        assert os.path.isfile(out_csv)
+        with open(out_csv, "rb") as fh:
+            assert fh.read() == expected_bytes
+        mock_client.aclose.assert_awaited_once()
 
     def test_run_creates_parent_directories(self, tmp_path):
         nested_out = str(tmp_path / "nested" / "subfolder" / "out.csv")
-        runner = CrosswalkRunner()
-        runner._write_output(b"dummy,content\n", nested_out)
+        CrosswalkRunner._write_output(b"dummy,content\n", nested_out)
 
         assert os.path.isfile(nested_out)
 
     @pytest.mark.asyncio
     async def test_run_propagates_api_error_unwrapped(self, tmp_path):
         """D7 de H4: la excepción del cliente se propaga tal cual, para que la clasifique el error_handler."""
-        with patch("packages.bulk_import.nodes.crosswalk_nodes.CrosswalkClient", return_value=AsyncMock()) as mock_client_cls:
-            mock_client = AsyncMock()
-            mock_client.run_crosswalk.side_effect = CrosswalkApiError("Job 42 failed", job_id=42)
-            mock_client_cls.return_value = mock_client
+        mock_client = AsyncMock()
+        mock_client.run_crosswalk.side_effect = ServiceFailed("crosswalk", "Job 42 failed", job_id=42)
 
-            runner = CrosswalkRunner()
-            with pytest.raises(CrosswalkApiError, match="Job 42 failed") as info:
-                await runner.run("in.csv", "cfg.json", "out.csv")
-            assert info.value.job_id == 42
+        runner = CrosswalkRunner(lambda: mock_client)
+        with pytest.raises(ServiceFailed, match="Job 42 failed") as info:
+            await runner.run("in.csv", "cfg.json", "out.csv")
+        assert info.value.job_id == 42
+        mock_client.aclose.assert_awaited_once()
 
 
 class TestCrosswalkNodes:
