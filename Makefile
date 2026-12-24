@@ -1,6 +1,7 @@
 .PHONY: up down build logs build-openalex \
         platform-up platform-down platform-logs platform-migrate platform-create-admin \
-        platform-create-admin-dev platform-psql platform-test
+        platform-create-admin-dev platform-psql platform-test test-flow \
+        platform-create-flow-test-user
 
 PROJECT_ROOT := $(shell pwd)
 COMPOSE := docker compose -f "$(PROJECT_ROOT)/docker-compose.yml"
@@ -103,6 +104,25 @@ platform-create-admin-dev:
 # Consola psql dentro del contenedor de Postgres.
 platform-psql:
 	$(PLATFORM_COMPOSE) exec postgres psql -U platform -d platform
+
+# Flujo completo, en lugar de la corrida manual: importación por la plataforma y por el servidor de
+# LangGraph hasta el dry-run en DSpace, rechazando la importación definitiva. Requiere `make up` y
+# `make platform-up`; usa un LLM real (consume tokens).
+# Inicia sesión con el usuario APP_FLOW_TEST_* del .env (`make platform-create-flow-test-user`).
+FLOW_TEST_EMAIL = $(shell sed -n 's/^APP_FLOW_TEST_EMAIL=//p' .env 2>/dev/null)
+FLOW_TEST_PASSWORD = $(shell sed -n 's/^APP_FLOW_TEST_PASSWORD=//p' .env 2>/dev/null)
+
+test-flow:
+	@test -n "$(FLOW_TEST_PASSWORD)" || (echo "Falta APP_FLOW_TEST_PASSWORD en .env"; exit 1)
+	APP_DEV_ADMIN_EMAIL="$(FLOW_TEST_EMAIL)" APP_DEV_ADMIN_PASSWORD="$(FLOW_TEST_PASSWORD)" \
+		pytest tests/integration/platform/test_platform_import.py -v -m integration -rs
+	pytest "tests/integration/server/test_langgraph_server.py::test_csv_pipeline_reaches_import_approval[sin_enriquecimiento]" -v -m integration -rs
+
+# Crea (o redefine) el usuario de `make test-flow` con los datos APP_FLOW_TEST_* del .env.
+platform-create-flow-test-user:
+	@test -n "$(FLOW_TEST_PASSWORD)" || (echo "Falta APP_FLOW_TEST_PASSWORD en .env"; exit 1)
+	@$(PLATFORM_COMPOSE) exec -T -e APP_ADMIN_PASSWORD="$(FLOW_TEST_PASSWORD)" api \
+		python -m apps.api.cli create-admin --email "$(FLOW_TEST_EMAIL)" --name "Test del flujo" --reset-password
 
 # Tests de la plataforma: unitarios (offline) + integración (requiere platform-up).
 platform-test:

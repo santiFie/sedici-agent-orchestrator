@@ -19,7 +19,8 @@ a servicios reales:
 Los casos de prueba están ordenados secuencialmente:
   - Topology & Diagnostics: Verificación de compilación y conectividad con servicios.
   - Caso 1 (Dry-Run / Validación): Ejecución completa hasta la aprobación posterior al dry-run.
-  - Caso 2 (Importación Real): Ingesta física y persistente en colección de pruebas.
+  - Caso 2 (Importación Real): Ingesta física y persistente en colección de pruebas. Solo corre
+    con `ALLOW_REAL_DSPACE_IMPORT=1`: por defecto ningún test importa en DSpace.
   - Caso 3 (Bypass LLM): Flujo con esquema genérico curado (resuelto 100% en Nivel 1).
   - Caso 4 (Idempotencia): Reutilización de configuración de crosswalk preexistente.
 """
@@ -338,6 +339,10 @@ class TestExportSubgraphDryRun:
 # ===========================================================================
 # 2. Caso de Prueba 2: Importación Real Persistente en Colección Test
 # ===========================================================================
+@pytest.mark.skipif(
+    os.getenv("ALLOW_REAL_DSPACE_IMPORT") != "1",
+    reason="Importa ítems en DSpace de forma definitiva: correr solo con ALLOW_REAL_DSPACE_IMPORT=1",
+)
 class TestExportSubgraphRealImport:
     """
     Ejecuta el subgrafo realizando una importación física real (aprobada en el HITL de ApproveImport).

@@ -161,7 +161,9 @@ TEST_CASES: list[dict] = [
 
 # Paso en el que se detiene la ejecución (inclusive).
 # Valores válidos: ver PIPELINE_STEPS en packages/bulk_import/graph.py
-STOP_AFTER_STEP = "ImportToDspace"
+# El paso a paso no ejecuta los HITL: llegar a "ImportToDspace" importa en DSpace SIN aprobación.
+# Por eso el valor por defecto se detiene en el dry-run.
+STOP_AFTER_STEP = "DryRunImport"
 
 # ---------------------------------------------------------------------------
 # Helpers para metadata del experimento
@@ -238,7 +240,7 @@ def predict_pipeline(inputs: dict) -> dict:
             shutil.copy(repo_csv, tmp_repo)
 
         # Priorizar STOP_AFTER_STEP actual del entorno sobre valores desactualizados del dataset
-        stop_after = STOP_AFTER_STEP or inputs.get("stop_after_step", "ImportToDspace")
+        stop_after = STOP_AFTER_STEP or inputs.get("stop_after_step", "DryRunImport")
 
         source_name = inputs.get("source_name", "test_source")
 
