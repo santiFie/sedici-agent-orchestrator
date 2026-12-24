@@ -149,6 +149,7 @@ Mejoras que no bloquean el MVP. Se retoman cuando F4 esté funcionando.
 | 044 | Monitor de runs | B+F | 006, 015 | Filtros, paginación y búsqueda de runs; métricas de errores por lote |
 | 045 | Revisión de metadatos y SAF antes de aprobar | B+F | 011, 013 | Vista previa navegable del CSV listo y del SAF dentro de `approve_import` |
 | 046 | Aprobación de tools desde el chat | B+F | 033 | Tarjeta de aprobación dentro de la conversación (mismo endpoint que la bandeja): `write` lo aprueba el dueño desde el chat, `destructive` sigue en la bandeja; cancelar la solicitud si el usuario escribe otro mensaje |
+| 049 | Rechazos de datos del deduplicador sin depender del texto | B | 018 | `DataRejected` saca el archivo, la fila y el campo del mensaje del backend con expresiones regulares (`parse_dedup_rejection`): si el servicio cambia una palabra, esos campos dejan de mostrarse sin que nada falle. Analizar ese acoplamiento y plantear un enfoque más robusto, por ejemplo un cuerpo de error estructurado acordado con `Modulo-Nacho/Backend` (código, archivo, fila, campo), un test de contrato contra el backend real, o, como mínimo, un aviso cuando un `400` no se puede interpretar |
 
 **Decisiones de F2 postergadas, sin spec todavía:** cancelar runs en `running` (D13.1-b);
 separación de funciones, es decir, que quien lanza un run no pueda aprobarlo (D6.3-c); permisos
