@@ -1,0 +1,839 @@
+{
+  "approve_claimed_task": {
+    "additionalProperties": false,
+    "properties": {
+      "claimed_task_id": {
+        "description": "Numeric ID of the claimed task to approve.",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "claimed_task_id"
+    ],
+    "type": "object"
+  },
+  "claim_pool_task": {
+    "additionalProperties": false,
+    "properties": {
+      "pool_task_id": {
+        "description": "Numeric ID of the pool task to claim.",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "pool_task_id"
+    ],
+    "type": "object"
+  },
+  "create_collection": {
+    "additionalProperties": false,
+    "properties": {
+      "abstract": {
+        "default": "",
+        "description": "Long description / abstract (dc.description.abstract).",
+        "type": "string"
+      },
+      "community_uuid": {
+        "description": "UUID of the parent community (required).",
+        "type": "string"
+      },
+      "description": {
+        "default": "",
+        "description": "Short description (dc.description).",
+        "type": "string"
+      },
+      "name": {
+        "description": "Display name of the new collection.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "community_uuid",
+      "name"
+    ],
+    "type": "object"
+  },
+  "create_community": {
+    "additionalProperties": false,
+    "properties": {
+      "abstract": {
+        "default": "",
+        "description": "Long description / abstract (dc.description.abstract).",
+        "type": "string"
+      },
+      "description": {
+        "default": "",
+        "description": "Short description (dc.description).",
+        "type": "string"
+      },
+      "name": {
+        "description": "Display name of the new community.",
+        "type": "string"
+      },
+      "parent_uuid": {
+        "default": "",
+        "description": "UUID of the parent community. Leave empty for a top-level community.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name"
+    ],
+    "type": "object"
+  },
+  "create_item": {
+    "additionalProperties": false,
+    "properties": {
+      "collection_uuid": {
+        "description": "UUID of the owning collection.",
+        "type": "string"
+      },
+      "discoverable": {
+        "default": true,
+        "description": "Whether the item is searchable (default True).",
+        "type": "boolean"
+      },
+      "metadata": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Dict of Dublin Core metadata fields and their values."
+      },
+      "name": {
+        "description": "The item name (also used for dc.title if not present in metadata).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "collection_uuid",
+      "name"
+    ],
+    "type": "object"
+  },
+  "create_workspace_item": {
+    "additionalProperties": false,
+    "properties": {
+      "collection_uuid": {
+        "description": "UUID of the target collection.",
+        "type": "string"
+      },
+      "metadata": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Optional dict of Dublin Core metadata fields.\n      Each key maps to a list of value dicts, e.g.:\n      {\"dc.description.abstract\": [{\"value\": \"Abstract text\"}]}"
+      },
+      "title": {
+        "description": "Item title (used as dc.title if not already in metadata).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "collection_uuid",
+      "title"
+    ],
+    "type": "object"
+  },
+  "delete_workflow_item": {
+    "additionalProperties": false,
+    "properties": {
+      "expunge": {
+        "default": false,
+        "description": "If True, permanently delete rather than return to workspace.",
+        "type": "boolean"
+      },
+      "workflow_item_id": {
+        "description": "Numeric ID of the workflow item.",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "workflow_item_id"
+    ],
+    "type": "object"
+  },
+  "delete_workspace_item": {
+    "additionalProperties": false,
+    "properties": {
+      "workspace_item_id": {
+        "description": "Numeric ID of the workspace item to delete.",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "workspace_item_id"
+    ],
+    "type": "object"
+  },
+  "export_collection_csv": {
+    "additionalProperties": false,
+    "properties": {
+      "collection_uuid": {
+        "description": "UUID of the collection to export.",
+        "type": "string"
+      },
+      "download_directory": {
+        "default": "/app/data",
+        "description": "Local directory where the downloaded CSV file will be saved (default \"/app/data\").",
+        "type": "string"
+      },
+      "timeout_seconds": {
+        "default": 120,
+        "description": "Maximum seconds to wait for the export to finish (default 120).",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "collection_uuid"
+    ],
+    "type": "object"
+  },
+  "get_collection": {
+    "additionalProperties": false,
+    "properties": {
+      "uuid": {
+        "description": "The UUID of the collection.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "uuid"
+    ],
+    "type": "object"
+  },
+  "get_community": {
+    "additionalProperties": false,
+    "properties": {
+      "uuid": {
+        "description": "The UUID of the community.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "uuid"
+    ],
+    "type": "object"
+  },
+  "get_community_collections": {
+    "additionalProperties": false,
+    "properties": {
+      "page": {
+        "default": 0,
+        "description": "Zero-based page number (default 0).",
+        "type": "integer"
+      },
+      "size": {
+        "default": 20,
+        "description": "Number of results per page (default 20).",
+        "type": "integer"
+      },
+      "uuid": {
+        "description": "UUID of the community.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "uuid"
+    ],
+    "type": "object"
+  },
+  "get_community_subcommunities": {
+    "additionalProperties": false,
+    "properties": {
+      "page": {
+        "default": 0,
+        "description": "Zero-based page number (default 0).",
+        "type": "integer"
+      },
+      "size": {
+        "default": 20,
+        "description": "Number of results per page (default 20).",
+        "type": "integer"
+      },
+      "uuid": {
+        "description": "UUID of the parent community.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "uuid"
+    ],
+    "type": "object"
+  },
+  "get_eperson": {
+    "additionalProperties": false,
+    "properties": {
+      "uuid": {
+        "description": "The UUID of the EPerson.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "uuid"
+    ],
+    "type": "object"
+  },
+  "get_item": {
+    "additionalProperties": false,
+    "properties": {
+      "uuid": {
+        "description": "The UUID of the item.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "uuid"
+    ],
+    "type": "object"
+  },
+  "get_item_bundles": {
+    "additionalProperties": false,
+    "properties": {
+      "uuid": {
+        "description": "The UUID of the item.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "uuid"
+    ],
+    "type": "object"
+  },
+  "get_process_status": {
+    "additionalProperties": false,
+    "properties": {
+      "process_id": {
+        "description": "The numeric process ID returned when a script was started.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "process_id"
+    ],
+    "type": "object"
+  },
+  "get_workflow_item": {
+    "additionalProperties": false,
+    "properties": {
+      "workflow_item_id": {
+        "description": "Numeric ID of the workflow item.",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "workflow_item_id"
+    ],
+    "type": "object"
+  },
+  "get_workflow_item_by_item_uuid": {
+    "additionalProperties": false,
+    "properties": {
+      "item_uuid": {
+        "description": "UUID of the underlying DSpace item.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "item_uuid"
+    ],
+    "type": "object"
+  },
+  "get_workspace_item": {
+    "additionalProperties": false,
+    "properties": {
+      "workspace_item_id": {
+        "description": "Numeric ID of the workspace item (not the item UUID).",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "workspace_item_id"
+    ],
+    "type": "object"
+  },
+  "get_workspace_item_by_item_uuid": {
+    "additionalProperties": false,
+    "properties": {
+      "item_uuid": {
+        "description": "UUID of the underlying DSpace item.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "item_uuid"
+    ],
+    "type": "object"
+  },
+  "import_saf_from_directory": {
+    "additionalProperties": false,
+    "properties": {
+      "action": {
+        "default": "add",
+        "description": "Import action — 'add' (default), 'replace', or 'delete'.",
+        "type": "string"
+      },
+      "collection_handle_or_id": {
+        "description": "Handle (e.g. '123456789/5') or database ID\n                     of the destination collection in DSpace.",
+        "type": "string"
+      },
+      "exclude_bitstreams": {
+        "default": false,
+        "description": "If True, skip loading bitstream files (-x flag).",
+        "type": "boolean"
+      },
+      "mapfile_name": {
+        "default": "mapfile",
+        "description": "Name for the output mapfile (default 'mapfile').\n          The mapfile maps each SAF item to its DSpace handle.",
+        "type": "string"
+      },
+      "resume": {
+        "default": false,
+        "description": "If True, resume a previously failed import (-R flag).",
+        "type": "boolean"
+      },
+      "saf_directory": {
+        "description": "Absolute path to the local SAF directory\n           (e.g. '/app/data/saf_output'). Must contain\n           item_001/, item_002/, ... subdirectories.",
+        "type": "string"
+      },
+      "send_notifications": {
+        "default": false,
+        "description": "If True, send workflow notification emails (-n flag).",
+        "type": "boolean"
+      },
+      "send_through_workflow": {
+        "default": false,
+        "description": "If True, send items through collection workflow\n                   before archiving (-w flag).",
+        "type": "boolean"
+      },
+      "timeout_seconds": {
+        "default": 300,
+        "description": "Maximum seconds to wait for the import to complete\n             (default 300; large imports may need more).",
+        "type": "integer"
+      },
+      "validate_only": {
+        "default": false,
+        "description": "If True, perform a dry-run without actually importing (-v).",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "saf_directory",
+      "collection_handle_or_id"
+    ],
+    "type": "object"
+  },
+  "import_saf_replace": {
+    "additionalProperties": false,
+    "properties": {
+      "collection_handle_or_id": {
+        "description": "Handle or ID of the destination collection.",
+        "type": "string"
+      },
+      "mapfile_name": {
+        "default": "mapfile",
+        "description": "Name of the mapfile from the original import.",
+        "type": "string"
+      },
+      "saf_directory": {
+        "description": "Absolute path to the SAF directory.",
+        "type": "string"
+      },
+      "timeout_seconds": {
+        "default": 300,
+        "description": "Maximum wait time (default 300).",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "saf_directory",
+      "collection_handle_or_id"
+    ],
+    "type": "object"
+  },
+  "list_claimed_tasks": {
+    "additionalProperties": false,
+    "properties": {
+      "page": {
+        "default": 0,
+        "description": "Zero-based page number (default 0).",
+        "type": "integer"
+      },
+      "size": {
+        "default": 20,
+        "description": "Results per page (default 20).",
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "list_collections": {
+    "additionalProperties": false,
+    "properties": {
+      "page": {
+        "default": 0,
+        "description": "Zero-based page number (default 0).",
+        "type": "integer"
+      },
+      "size": {
+        "default": 20,
+        "description": "Number of results per page (default 20).",
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "list_communities": {
+    "additionalProperties": false,
+    "properties": {
+      "page": {
+        "default": 0,
+        "description": "Zero-based page number (default 0).",
+        "type": "integer"
+      },
+      "size": {
+        "default": 20,
+        "description": "Number of results per page (default 20).",
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "list_epersons": {
+    "additionalProperties": false,
+    "properties": {
+      "page": {
+        "default": 0,
+        "description": "Zero-based page number (default 0).",
+        "type": "integer"
+      },
+      "size": {
+        "default": 20,
+        "description": "Number of results per page (default 20).",
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "list_items": {
+    "additionalProperties": false,
+    "properties": {
+      "page": {
+        "default": 0,
+        "description": "Zero-based page number (default 0).",
+        "type": "integer"
+      },
+      "size": {
+        "default": 20,
+        "description": "Number of results per page (default 20).",
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "list_pool_tasks": {
+    "additionalProperties": false,
+    "properties": {
+      "page": {
+        "default": 0,
+        "description": "Zero-based page number (default 0).",
+        "type": "integer"
+      },
+      "size": {
+        "default": 20,
+        "description": "Results per page (default 20).",
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "list_top_communities": {
+    "additionalProperties": false,
+    "properties": {
+      "page": {
+        "default": 0,
+        "description": "Zero-based page number (default 0).",
+        "type": "integer"
+      },
+      "size": {
+        "default": 20,
+        "description": "Number of results per page (default 20).",
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "list_workflow_items": {
+    "additionalProperties": false,
+    "properties": {
+      "page": {
+        "default": 0,
+        "description": "Zero-based page number (default 0).",
+        "type": "integer"
+      },
+      "size": {
+        "default": 20,
+        "description": "Results per page (default 20).",
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "list_workspace_items": {
+    "additionalProperties": false,
+    "properties": {
+      "page": {
+        "default": 0,
+        "description": "Zero-based page number (default 0).",
+        "type": "integer"
+      },
+      "size": {
+        "default": 20,
+        "description": "Results per page (default 20).",
+        "type": "integer"
+      }
+    },
+    "type": "object"
+  },
+  "reject_claimed_task": {
+    "additionalProperties": false,
+    "properties": {
+      "claimed_task_id": {
+        "description": "Numeric ID of the claimed task to reject.",
+        "type": "integer"
+      },
+      "reason": {
+        "description": "Mandatory rejection reason message sent to the submitter.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "claimed_task_id",
+      "reason"
+    ],
+    "type": "object"
+  },
+  "search_objects": {
+    "additionalProperties": false,
+    "properties": {
+      "dso_type": {
+        "default": "",
+        "description": "Filter by object type: 'ITEM', 'COLLECTION', or 'COMMUNITY'.",
+        "type": "string"
+      },
+      "page": {
+        "default": 0,
+        "description": "Zero-based page number (default 0).",
+        "type": "integer"
+      },
+      "query": {
+        "description": "Lucene/Solr query string. Use '*' to match everything.",
+        "type": "string"
+      },
+      "scope": {
+        "default": "",
+        "description": "Optional UUID of a community or collection to restrict the search.",
+        "type": "string"
+      },
+      "size": {
+        "default": 10,
+        "description": "Number of results per page (default 10).",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "query"
+    ],
+    "type": "object"
+  },
+  "submit_workspace_to_workflow": {
+    "additionalProperties": false,
+    "properties": {
+      "workspace_item_id": {
+        "description": "Numeric ID of the workspace item to submit.",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "workspace_item_id"
+    ],
+    "type": "object"
+  },
+  "unclaim_task": {
+    "additionalProperties": false,
+    "properties": {
+      "claimed_task_id": {
+        "description": "Numeric ID of the claimed task to release.",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "claimed_task_id"
+    ],
+    "type": "object"
+  },
+  "update_collection": {
+    "additionalProperties": false,
+    "properties": {
+      "abstract": {
+        "default": "",
+        "description": "New abstract (dc.description.abstract). Leave empty to keep existing.",
+        "type": "string"
+      },
+      "description": {
+        "default": "",
+        "description": "New short description (dc.description). Leave empty to keep existing.",
+        "type": "string"
+      },
+      "name": {
+        "default": "",
+        "description": "New name / title (dc.title). Leave empty to keep existing.",
+        "type": "string"
+      },
+      "uuid": {
+        "description": "UUID of the collection to update.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "uuid"
+    ],
+    "type": "object"
+  },
+  "update_community": {
+    "additionalProperties": false,
+    "properties": {
+      "abstract": {
+        "default": "",
+        "description": "New abstract (dc.description.abstract). Leave empty to keep existing.",
+        "type": "string"
+      },
+      "description": {
+        "default": "",
+        "description": "New short description (dc.description). Leave empty to keep existing.",
+        "type": "string"
+      },
+      "name": {
+        "default": "",
+        "description": "New name / title (dc.title). Leave empty to keep existing.",
+        "type": "string"
+      },
+      "uuid": {
+        "description": "UUID of the community to update.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "uuid"
+    ],
+    "type": "object"
+  },
+  "update_item": {
+    "additionalProperties": false,
+    "properties": {
+      "discoverable": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Set item visibility. None means preserve the current value."
+      },
+      "metadata": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "Complete replacement metadata dict. If omitted, current metadata is preserved."
+      },
+      "name": {
+        "default": "",
+        "description": "New name. Leave empty to preserve the existing name.",
+        "type": "string"
+      },
+      "uuid": {
+        "description": "UUID of the item to update.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "uuid"
+    ],
+    "type": "object"
+  },
+  "update_workspace_item": {
+    "additionalProperties": false,
+    "properties": {
+      "metadata": {
+        "additionalProperties": true,
+        "description": "Dict of Dublin Core fields to update.\n      Format: {\"dc.title\": [{\"value\": \"New title\", \"language\": None,\n                             \"authority\": None, \"confidence\": -1}],\n               \"dc.contributor.author\": [{\"value\": \"Author\"}]}",
+        "type": "object"
+      },
+      "section": {
+        "default": "traditionalpageone2",
+        "description": "Submission section to patch (default: 'traditionalpageone2').",
+        "type": "string"
+      },
+      "workspace_item_id": {
+        "description": "Numeric ID of the workspace item.",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "workspace_item_id",
+      "metadata"
+    ],
+    "type": "object"
+  },
+  "validate_saf_import": {
+    "additionalProperties": false,
+    "properties": {
+      "collection_handle_or_id": {
+        "description": "Handle or ID of the destination collection.",
+        "type": "string"
+      },
+      "exclude_bitstreams": {
+        "default": false,
+        "description": "If True, skip checking bitstream file presence (-x).",
+        "type": "boolean"
+      },
+      "saf_directory": {
+        "description": "Absolute path to the local SAF directory.",
+        "type": "string"
+      },
+      "timeout_seconds": {
+        "default": 180,
+        "description": "Maximum wait time (default 180).",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "saf_directory",
+      "collection_handle_or_id"
+    ],
+    "type": "object"
+  }
+}

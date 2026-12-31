@@ -15,6 +15,9 @@ CLAUDE.md
 *.json
 !tests/evals/datasets/**/*.json
 !tests/evals/datasets/*.json
+# Referencia de las tools del MCP de DSpace (spec 020) y su copia para el test
+!specs/020-dspace-import-client/contracts/mcp-tools-baseline.json
+!tests/fixtures/dspace_mcp_tools.json
 *.bin
 site/
 docs/architecture/*
