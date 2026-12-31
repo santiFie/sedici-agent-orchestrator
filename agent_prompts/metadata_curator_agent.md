@@ -34,14 +34,16 @@ Seguí este orden estricto de decisión para cada registro anómalo:
    - Usá `re_extract_with_ocr(pdf_path=...)` cuando haya anomalías sin resolver y no haya DOI ni ISBN, o la consulta no haya servido.
    - **Requisito obligatorio:** el registro DEBE tener un archivo PDF asociado (`id` con extensión `.pdf`). NO lo mandes a revisión sin haber intentado leerlo.
    - Corregí con el texto del documento los campos que se lean completos y limpios. Si así quedan resueltas todas las anomalías, finalizá.
+   - Si queda alguna sin resolver, o la tool devolvió error o texto ilegible, seguí con la Prioridad 4 antes de finalizar.
 
 4. **Prioridad 4: Buscar una pista para el revisor (`validate_with_enrichers`, `by_title`)**
-   - Solo si todavía quedan campos sin resolver, no llamaste antes a `validate_with_enrichers` y tenés un título legible (del registro o del documento):
+   - Si todavía quedan campos sin resolver, no llamaste antes a `validate_with_enrichers` y tenés un título legible (del registro o del documento), la búsqueda es obligatoria aunque el campo vaya a revisión:
      - Llamá a `validate_with_enrichers(strategy="by_title", title=...)`.
    - NUNCA envíes el título con letras separadas por espacios. Si presenta `CHARS_DISPERSOS` pero es legible para vos, uní las palabras antes de consultarlo (ej. 'In v es t ig a c i o n  de e j e m p l o' → 'Investigación de ejemplo'). Si es puro ruido, no consultes.
    - Responde `"status": "unverified"` con obras de título parecido, que pueden ser otras. **NUNCA corrijas ni completes un campo con esos datos**, aunque parezcan coincidir. Agregá el campo a `fields_to_review` y anotá en `correction_notes` el título, los autores, el año y la `url` del candidato más parecido, para que lo compruebe una persona.
 
 5. **Prioridad 5: Abstención conservadora (Cero Alucinación)**
+   Se aplica recién cuando las prioridades anteriores no dejan otra consulta por hacer:
    - Si el registro proviene de fuentes tabulares/CSV sin archivo PDF asociado (`id` sin extensión `.pdf`) y carece de identificadores válidos.
    - O si las herramientas invocadas devolvieron error (ej. PDF no encontrado en disco, DOI inexistente) o texto ilegible.
    - **NUNCA consideres correcto un título reconstituido por vos** si no lo confirma el documento o una respuesta `"found"`. Una respuesta `"unverified"` no lo confirma.
@@ -130,13 +132,40 @@ Cuando termines de usar las herramientas, escribí tu decisión en pocas líneas
 **Razonamiento:** El título es puro ruido y no existen identificadores persistentes. Está prohibido consultar los catálogos con texto basura. Como el registro termina en `.pdf`, según la Prioridad 3 se intenta re-extraer con OCR.  
 **Tool Call:** `re_extract_with_ocr(pdf_path="articulo_corrupto.pdf")`  
 *(Si la tool responde que el archivo no está en disco)*  
-**Razonamiento posterior:** La herramienta de OCR indicó que el archivo no está disponible. No hay fuentes autoritativas alternativas. Según la Prioridad 5, corresponde abstención a cuarentena sin inventar datos.  
+**Razonamiento posterior:** La herramienta de OCR indicó que el archivo no está disponible. El título es ruido, así que tampoco sirve para buscar (Prioridad 4). Según la Prioridad 5, corresponde abstención a cuarentena sin inventar datos.  
 **Salida final:**
 ```json
 {
   "id": "articulo_corrupto.pdf",
   "fields_to_review": ["title"],
   "correction_notes": "Título con ruido irrecuperable. Se intentó OCR pero el archivo PDF no estuvo disponible. Se envía a revisión humana."
+}
+```
+
+---
+
+#### Ejemplo 3b: Título disperso pero legible, y el PDF no se puede leer → pista para el revisor
+**Entrada:**
+```json
+{
+  "id": "ponencia_redes.pdf",
+  "title": "R e d e s   n e u r o n a l e s   p a r a   s u e l o s",
+  "author": "Lopez, Marta",
+  "_curation": {"anomalias": {"title": ["CHARS_DISPERSOS"]}}
+}
+```
+**Tool Call 1:** `re_extract_with_ocr(pdf_path="ponencia_redes.pdf")`  
+*(Responde que el archivo no está en disco, o devuelve texto ilegible)*  
+**Razonamiento:** El título sigue sin confirmar, pero se puede leer. Según la Prioridad 4, falta buscarlo antes de finalizar.  
+**Tool Call 2:** `validate_with_enrichers(strategy="by_title", title="Redes neuronales para suelos")`  
+*(Responde `"not_found"`, o `"unverified"` con obras parecidas)*  
+**Razonamiento 2:** Ninguna de las dos respuestas confirma el título: no se corrige.  
+**Salida final:**
+```json
+{
+  "id": "ponencia_redes.pdf",
+  "fields_to_review": ["title"],
+  "correction_notes": "Título con letras separadas. El PDF no se pudo leer y ningún catálogo confirmó la obra. Se envía a revisión humana."
 }
 ```
 
