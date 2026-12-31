@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from packages.bulk_import.nodes.enrichment_rules import (
-    GENERIC_COLUMNS,
+    ENRICHABLE_COLUMNS,
     generic_columns,
     is_part_of_volume,
     is_same_title,
@@ -75,10 +75,24 @@ def test_isbn_of_the_volume_is_not_a_datum_of_the_chapter(document_type, isbn):
     assert generic_columns(_metadata(document_type=document_type, isbn="978-1")).get("isbn") == isbn
 
 
+@pytest.mark.parametrize("values, column, expected", [
+    ({"volume": "7", "issue": "2"}, "volume_issue", "vol. 7, no. 2"),  # el formato de SEDICI
+    ({"volume": "7"}, "volume_issue", "vol. 7"), ({"issue": "2"}, "volume_issue", "no. 2"),
+    ({}, "volume_issue", None),
+    ({"pages": "123-133", "extent": "246 p."}, "pages", "123-133"), ({"extent": "246 p."}, "pages", "246 p."),
+    ({"extent": "246 p.", "document_type": "book-chapter"}, "pages", None),  # la extensión del libro
+    ({"language": "es", "abstract": "R"}, "description", "R"), ({"language": "es-AR", "abstract": "R"}, "description", "R"),
+    ({"language": "en", "abstract": "R"}, "description", None), ({"abstract": "R"}, "description", None),
+])
+def test_catalog_only_data(values, column, expected):
+    assert generic_columns(_metadata(**values)).get(column) == expected
+
+
 def test_every_completed_column_reaches_the_reviewer():
-    """`review_columns` recorre `GENERIC_COLUMNS`: un campo que falte ahí no se mostraría."""
-    full = _metadata(authors=("A",), year=2020, document_type="book", journal="J", doi="D", isbn="I", issn="S")
-    assert set(generic_columns(full)) == set(GENERIC_COLUMNS)
+    """`review_columns` recorre `ENRICHABLE_COLUMNS`: un campo que falte ahí no se mostraría."""
+    full = _metadata(authors=("A",), year=2020, document_type="book", journal="J", doi="D", isbn="I", issn="S",
+                     volume="7", issue="2", pages="1-9", publisher="P", language="es", abstract="R")
+    assert set(generic_columns(full)) == set(ENRICHABLE_COLUMNS)
 
 
 def test_missing_columns_never_replaces_a_value():

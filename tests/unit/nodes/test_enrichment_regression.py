@@ -52,6 +52,12 @@ class Work:
     journal: Optional[str] = None
     issn: Optional[str] = None
     type: Optional[str] = None
+    volume: Optional[str] = None
+    issue: Optional[str] = None
+    pages: Optional[str] = None
+    publisher: Optional[str] = None
+    language: Optional[str] = None
+    abstract: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -76,6 +82,8 @@ class Catalog(FakeAira):
             identifier: {
                 "title": work.title or "", "authors": list(work.authors), "year": int(work.year) if work.year else None,
                 "journal": work.journal, "issn": work.issn, "document_type": work.type,
+                "volume": work.volume, "issue": work.issue, "pages": work.pages, "publisher": work.publisher,
+                "language": work.language, "abstract": work.abstract,
             }
             for work in self._works for identifier in (work.doi, work.isbn) if identifier
         }
@@ -378,9 +386,10 @@ def export(catalog):
     client = AsyncMock()
     client.run_crosswalk.side_effect = lambda csv_path, config_path, job_store: _run_engine(csv_path, config_path)
 
-    async def run(state: dict[str, Any]) -> list[str]:
+    async def run(state: dict[str, Any], llm: tuple[dict[str, str], ...] = ()) -> list[str]:
+        """`llm`: mapeos que propone el LLM para las columnas que el código no reconoce."""
         with patch("packages.bulk_import.nodes.crosswalk_nodes.crosswalk_client", return_value=client), \
-             patch.object(TargetSediciCrosswalkGenerator, "map_with_llm", AsyncMock(return_value=[])):
+             patch.object(TargetSediciCrosswalkGenerator, "map_with_llm", AsyncMock(return_value=list(llm))):
             state.update(await generate_sedici_target_crosswalk_config(state))
             state.update(await map_to_sedici_format(state))
         assert "termination" not in state, state["termination"]
@@ -444,3 +453,66 @@ async def test_r12_titles_of_the_source_do_not_change(catalog, batch, export, ti
         mapping={**_NO_TITLE, title_column: "title"},
     ).run()
     assert await export(state) == ["Mi título", GELMAN.title]
+
+
+# --- R13: los datos que solo tiene el catálogo llegan a SEDICI (commit 9) -----
+
+FULL = Work(
+    doi="10.1/full", title="Obra", authors=("Ana Gómez",), year="2020", type="article", journal="Revista", volume="7",
+    issue="2", pages="123-133", publisher="Editorial del catálogo", language="es", abstract="Resumen; del catálogo",
+)
+_ROW = {"Titulo": "Obra", "Autores": "Gómez, Ana", "Tipo": "Articulo", "DOI": FULL.doi}
+_BASE = {"Clave": "id", "Titulo": "title", "Autores": "author", "Tipo": "type", "DOI": "doi"}
+
+
+@pytest.mark.asyncio
+async def test_r13_catalog_only_fields_reach_sedici(catalog, batch, export):
+    catalog.works = [FULL]
+    state = await batch({"Clave": "a", **_ROW}, mapping=_BASE).run()
+    await export(state)
+    (row,) = _read(state["sedici_ready_csv_path"]).to_dict("records")
+    expected = {
+        "sedici.relation.journalVolumeAndIssue[es]": "vol. 7, no. 2", "dc.format.extent[es]": "123-133",
+        "dc.publisher[es]": "Editorial del catálogo", "dc.language[es]": "es",
+        "dc.description.abstract[es]": "Resumen; del catálogo",
+    }
+    assert {key: row[key] for key in expected} == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("column, llm, second", [
+    ("Editorial", ({"left": "Editorial", "replace": "dc.publisher[es]"},), ""),
+    ("Editorial", ({"left": "Editorial", "replace": "dc.publisher"},), ""),
+    ("Publisher", (), ""),
+    ("publisher", (), FULL.publisher),  # es la misma columna: se completa la celda vacía
+], ids=["la mapea el LLM", "sin calificador", "otras mayúsculas", "mismo nombre"])
+async def test_r13_the_source_value_wins(catalog, batch, export, column, llm, second):
+    """Dos columnas con el mismo destino: el motor se queda con la última, y no puede ser la del catálogo."""
+    catalog.works = [FULL]
+    state = await batch(
+        {"Clave": "a", **_ROW, column: "Editorial propia"}, {"Clave": "b", **_ROW, "Titulo": "Otra"},
+        mapping=_BASE, extra=(column,),
+    ).run()
+    await export(state, llm)
+    df = _read(state["sedici_ready_csv_path"])
+    (target,) = [name for name in df.columns if name.startswith("dc.publisher")]
+    assert list(df[target]) == ["Editorial propia", second]
+
+
+@pytest.mark.asyncio
+async def test_r13_abstract_of_the_source_is_not_altered(catalog, batch, export):
+    """El CSV genérico puede tener el resumen partido por el separador de autores: vale el de la fuente."""
+    catalog.works = [FULL]
+    lote = batch(
+        {"Clave": "a", **_ROW, "Resumen": "Primero; segundo"}, {"Clave": "b", **_ROW, "Titulo": "Otra"},
+        mapping={**_BASE, "Resumen": "description"},
+    )
+    generic = Path(lote.state["generic_source_csv_path"])
+    df = _read(generic)
+    df["description"] = ["Primero| segundo", ""]
+    df.to_csv(generic, index=False)
+    state = await lote.run()
+    await export(state)
+    assert list(_read(state["sedici_ready_csv_path"])["dc.description.abstract[es]"]) == [
+        "Primero; segundo", FULL.abstract,
+    ]

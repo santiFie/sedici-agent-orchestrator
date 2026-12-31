@@ -18,8 +18,12 @@ from packages.csv_rules import ENRICHED_PREFIX, SUGGESTED_PREFIX
 
 AUTHOR_SEPARATOR = " || "
 
+# Datos que solo tiene el catálogo: el crosswalk de la fuente no los mapea y su LLM no los conoce (D12)
+CATALOG_ONLY_COLUMNS = ("volume_issue", "pages", "publisher", "language")
 # Columnas genéricas que puede completar AIRA, en el orden en que las ve el revisor
-GENERIC_COLUMNS = ("title", "author", "date", "type", "citation", "doi", "isbn", "issn")
+ENRICHABLE_COLUMNS = (
+    "title", "author", "date", "type", "citation", "doi", "isbn", "issn", *CATALOG_ONLY_COLUMNS, "description",
+)
 
 # Tipos de obras que son parte de un volumen: su ISBN es el del volumen, no el de la obra (D15)
 _PART_OF_VOLUME = re.compile(
@@ -110,9 +114,21 @@ def generic_columns(metadata: WorkMetadata) -> dict[str, str]:
     """
     Datos de una obra en las columnas del formato genérico, solo las que tienen valor.
 
-    No incluye las materias (D13): son temas generales en inglés.
+    No incluye las materias (D13): son temas generales en inglés. El resumen, solo si la obra está en
+    español: la columna genérica va a `dc.description.abstract[es]`.
     """
-    return _with_value({**_work_columns(metadata, metadata.document_type), "issn": metadata.issn})
+    volume_issue = (f"{label} {value}" for label, value in (("vol.", metadata.volume), ("no.", metadata.issue)) if value)
+    extent = None if is_part_of_volume(metadata.document_type) else metadata.extent
+    in_spanish = (metadata.language or "").lower().partition("-")[0] == "es"
+    return _with_value({
+        **_work_columns(metadata, metadata.document_type),
+        "issn": metadata.issn,
+        "volume_issue": ", ".join(volume_issue),
+        "pages": metadata.pages or extent,
+        "publisher": metadata.publisher,
+        "language": metadata.language,
+        "description": metadata.abstract if in_spanish else None,
+    })
 
 
 def is_other_work(row: Mapping[str, Any], result: ConfirmedMetadata) -> bool:
@@ -211,9 +227,9 @@ def review_columns(
     suggested = candidate_columns(best) if best else {}
     return {
         f"{ENRICHED_PREFIX}estado": result["status"] if result else "",
-        **{f"{ENRICHED_PREFIX}{name}": completed.get(name, "") for name in GENERIC_COLUMNS},
+        **{f"{ENRICHED_PREFIX}{name}": completed.get(name, "") for name in ENRICHABLE_COLUMNS},
         f"{SUGGESTED_PREFIX}estado": suggestion["status"] if suggestion else "not_searched",
-        **{f"{SUGGESTED_PREFIX}{name}": suggested.get(name, "") for name in (*GENERIC_COLUMNS, "url")},
+        **{f"{SUGGESTED_PREFIX}{name}": suggested.get(name, "") for name in (*ENRICHABLE_COLUMNS, "url")},
         f"{SUGGESTED_PREFIX}evidencia": _evidence(row, best) if best else "",
         f"{SUGGESTED_PREFIX}alternativas": " | ".join(_alternative(item) for item in candidates[1:1 + _MAX_ALTERNATIVES]),
     }

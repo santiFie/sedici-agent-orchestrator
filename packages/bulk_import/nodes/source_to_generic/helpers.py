@@ -38,7 +38,7 @@ from packages.bulk_import.utils.prompt_loader import load_agent_prompt
 from packages.bulk_import.clients.aira import aira_client
 from packages.bulk_import.clients.backend import crosswalk_client
 from packages.bulk_import.nodes.crosswalk_base.helpers import detect_delimiter
-from packages.bulk_import.nodes.enrichment_rules import GENERIC_COLUMNS, generic_columns
+from packages.bulk_import.nodes.enrichment_rules import ENRICHABLE_COLUMNS, generic_columns
 from packages.bulk_import.nodes.source_to_generic import separators
 from packages.bulk_import.nodes.source_to_generic.separators import SeparatorEvaluation, SeparatorKind
 from packages.clients.aira import AiraEnricher, WorkRecord
@@ -513,7 +513,7 @@ async def _validate_config_deterministic(
     parts = [f"Columnas ({len(cols)}): {', '.join(cols)}"]
     if missing:
         parts.append(f"FALTAN columnas críticas: {', '.join(missing)}")
-        enrichable_missing = [f for f in missing if f in GENERIC_COLUMNS]
+        enrichable_missing = [f for f in missing if f in ENRICHABLE_COLUMNS]
         if enrichable_missing:
             parts.append(
                 f"Tip: Si el CSV contiene una columna con DOI, podés usar la herramienta "

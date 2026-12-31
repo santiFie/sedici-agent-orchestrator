@@ -23,11 +23,14 @@ from packages.bulk_import.nodes.crosswalk_base.helpers import (
     multi_value_source_columns,
     read_crosswalk_config,
 )
+from packages.bulk_import.nodes.enrichment_rules import CATALOG_ONLY_COLUMNS
 
 logger = logging.getLogger(__name__)
 
-# Columnas que pueden ser propagadas desde el CSV genérico enriquecido. `title` va aparte (`_fill_title`)
-_ENRICHABLE_COLUMNS = ["author", "date", "doi", "issn", "isbn", "citation", "subject", "type"]
+# Columnas que pueden ser propagadas desde el CSV genérico enriquecido
+_ENRICHABLE_COLUMNS = ["author", "date", "doi", "issn", "isbn", "citation", "subject", "type", *CATALOG_ONLY_COLUMNS]
+# Las que además no se pueden repetir con el nombre genérico si la fuente ya las tiene (`_fill_existing`)
+_SINGLE_COLUMNS = ["title", "description"]
 
 # Valores que pandas interpreta como vacíos pero debemos tratar como tales
 _EMPTY_VALUES = {"", "nan", "None"}
@@ -145,8 +148,9 @@ class MetadataReconciler:
             df_out = self._fill_column(df_out, col, mapped_values)
             df_out = self._fill_source_column(df_out, col, mapped_values)
 
-        if "title" in df_generic_indexed.columns:
-            df_out = self._fill_title(df_out, df_out[id_col_source].map(df_generic_indexed["title"]))
+        for col in _SINGLE_COLUMNS:
+            if col in df_generic_indexed.columns:
+                df_out = self._fill_existing(df_out, col, df_out[id_col_source].map(df_generic_indexed[col]))
         return df_out
 
     # ------------------------------------------------------------------
@@ -285,18 +289,19 @@ class MetadataReconciler:
         df.loc[mask_empty, col] = mapped_values[mask_empty]
         return df
 
-    def _fill_title(self, df: pd.DataFrame, titles: pd.Series) -> pd.DataFrame:
+    def _fill_existing(self, df: pd.DataFrame, col: str, mapped_values: pd.Series) -> pd.DataFrame:
         """
-        Completa el título en todas las columnas de título que ya tenga la fuente, y solo crea `title`
-        si no hay ninguna.
+        Completa el dato en todas las columnas que la fuente ya tenga para él, y solo crea la genérica si
+        no hay ninguna.
 
-        Dos columnas de título van al mismo metadato de SEDICI y el motor de crosswalk no las combina:
-        gana la última, aunque esté vacía. Por eso no puede quedar una completa y la otra no.
+        Dos columnas del mismo dato van al mismo metadato de SEDICI y el motor de crosswalk no las combina:
+        gana la última, aunque esté vacía. Además, el valor del CSV genérico puede no ser el de la fuente:
+        el separador de autores también se aplicó al título y al resumen.
         """
-        source_col = self._generic_to_source.get("title")
-        if "title" in df.columns or source_col not in df.columns:
-            df = self._fill_column(df, "title", titles)
-        return self._fill_source_column(df, "title", titles)
+        source_col = self._generic_to_source.get(col)
+        if col in df.columns or source_col not in df.columns:
+            df = self._fill_column(df, col, mapped_values)
+        return self._fill_source_column(df, col, mapped_values)
 
     def _fill_source_column(
         self,

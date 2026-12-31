@@ -25,6 +25,7 @@ from packages.bulk_import.nodes.crosswalk_base.helpers import (
     resolve_left,
     save_crosswalk_config_json,
 )
+from packages.bulk_import.nodes.enrichment_rules import CATALOG_ONLY_COLUMNS
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,7 @@ SEDICI_SCHEMA_PATH = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "..", "schemas", "sedici_metadata_schema.json")
 )
 
-# Mapeo canónico estándar: Formato Genérico (12 campos) → Metadato oficial de SEDICI
+# Mapeo canónico estándar: Formato Genérico → Metadato oficial de SEDICI
 CANONICAL_GENERIC_TO_SEDICI: dict[str, str] = {
     "title": "dc.title[es]",
     "author": "sedici.creator.person[es]",
@@ -46,6 +47,11 @@ CANONICAL_GENERIC_TO_SEDICI: dict[str, str] = {
     "isbn": "sedici.identifier.isbn",
     "type": "dc.type",
     "subtitle": "sedici.title.subtitle[es]",
+    # Solo los completa el enriquecimiento (`CATALOG_ONLY_COLUMNS`)
+    "volume_issue": "sedici.relation.journalVolumeAndIssue[es]",
+    "pages": "dc.format.extent[es]",
+    "publisher": "dc.publisher[es]",
+    "language": "dc.language[es]",
 }
 
 
@@ -136,6 +142,20 @@ def map_generic_to_sedici_level1(
 
     return level1_mappings, covered_source_cols
 
+
+
+def prefer_source_columns(mappings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """
+    Quita los datos del catálogo (`CATALOG_ONLY_COLUMNS`) que van al mismo metadato que otra columna.
+
+    La fuente puede traer el dato con su nombre (`Publisher`, `Journal Volume`), que se mapea por otra vía. El
+    motor no combina dos columnas con el mismo destino: gana la última, y podría pisar un valor de la fuente.
+    """
+    def target(mapping: dict[str, Any]) -> str:
+        return mapping["replace"].partition("[")[0]
+
+    from_source = {target(m) for m in mappings if m["left"] not in CATALOG_ONLY_COLUMNS}
+    return [m for m in mappings if m["left"] not in CATALOG_ONLY_COLUMNS or target(m) not in from_source]
 
 
 def identify_remnant_columns(

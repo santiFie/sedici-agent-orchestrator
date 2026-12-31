@@ -212,14 +212,18 @@ Cambian las prioridades y los ejemplos 2 y 5. Lo valida la eval del curador, que
 
 | AIRA | Genérico | SEDICI |
 |---|---|---|
-| `language` | `language` | `dc.language` |
-| `publisher` | `publisher` | `dc.publisher` |
-| `volume`, `issue` | `volume_issue` | `sedici.relation.journalVolumeAndIssue` |
-| `pages`, o `extent` en libros | `pages` | `dc.format.extent` |
+| `language` | `language` | `dc.language[es]` |
+| `publisher` | `publisher` | `dc.publisher[es]` |
+| `volume`, `issue` | `volume_issue` (`vol. 7, no. 2`) | `sedici.relation.journalVolumeAndIssue[es]` |
+| `pages`, o `extent` en libros | `pages` | `dc.format.extent[es]` |
 | `abstract`, solo si `language` es `es` | `description` | `dc.description.abstract[es]` |
 
 Un resumen en otro idioma no se propaga: la columna genérica va siempre a `[es]`. El LLM del crosswalk
-de la fuente no recibe las columnas nuevas, así su prompt no cambia.
+de la fuente no recibe las columnas nuevas, así su prompt no cambia. El formato y el calificador `[es]` son los
+del export de SEDICI.
+
+Si la fuente ya trae el dato con su nombre (`Publisher`, `Journal Volume`), vale el suyo y el del catálogo no
+se usa: el motor no combina dos columnas con el mismo destino y podría pisar el valor de la fuente.
 
 **D13. Las materias no se completan.** AIRA devuelve los temas de OpenAlex, en inglés y generales
 («Spanish Literature and Culture Studies»), para casi todas las obras. La columna `subject` va a

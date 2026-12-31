@@ -31,6 +31,7 @@ from packages.bulk_import.nodes.target_crosswalk_agent.helpers import (
     identify_remnant_columns,
     load_sedici_catalog,
     map_generic_to_sedici_level1,
+    prefer_source_columns,
     read_remnant_samples,
     separator_settings_from_source,
     validate_and_filter_target_mappings,
@@ -261,6 +262,14 @@ class TargetSediciCrosswalkGenerator(BaseCrosswalkGenerator):
         else:
             logger.info("[GenerateSediciTargetConfig] Todas las columnas fueron cubiertas en Nivel 1. Se omite LLM.")
         return level1_mappings, remnant_cols
+
+    def merge_mappings(
+        self,
+        deterministic_mappings: list[dict[str, Any]],
+        llm_mappings: list[dict[str, Any]],
+        context: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        return prefer_source_columns(super().merge_mappings(deterministic_mappings, llm_mappings, context))
 
     def build_prompt(
         self,
