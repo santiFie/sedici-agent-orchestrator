@@ -100,7 +100,7 @@ def test_curator_llm_decisions_on_anomalies(caso: dict[str, Any], agente_curador
     Evalúa la toma de decisiones y el uso de herramientas del LLM real frente a anomalías sin mocks:
       1. Focalización: la corrección se centra en el campo afectado y preserva campos válidos.
       2. No-alucinación y abstención: si el campo es irrecuperable o el DOI no existe, reporta curation_needed.
-      3. Reparación efectiva: si hay PDF disponible o DOI real en Crossref, repara el valor con éxito.
+      3. Reparación efectiva: si hay PDF disponible o DOI real en los catálogos, repara el valor con éxito.
       4. Evaluación de Tool Calls: valida que se invoquen las herramientas requeridas sin llamadas prohibidas.
       5. Notas: incluye correction_notes no vacío explicando el criterio aplicado.
     """

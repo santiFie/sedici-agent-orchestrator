@@ -12,7 +12,7 @@ El sistema aborda desafíos críticos en la gestión de repositorios académicos
 1. **Heterogeneidad de Fuentes**: Ingesta tanto de fuentes estructuradas (CSVs con metadatos de DOAJ, Springer, SciELO, etc.) como no estructuradas (documentos PDF almacenados en MinIO que requieren extracción y curación de metadatos).
 2. **Mapeo Semántico Adaptativo (Crosswalk)**: Inferencia dinámica y validación con Modelos de Lenguaje (LLMs) para mapear esquemas dispares hacia un formato genérico común y posteriormente hacia el esquema calificado de SEDICI.
 3. **Curación y Detección de Anomalías**: Verificación heurística y mediante agentes LLM de la calidad de metadatos extraídos de PDFs, aislando registros inconsistentes en cuarentena para revisión humana.
-4. **Enriquecimiento Automatizado**: Consulta paralela y jerárquica a fuentes académicas externas (Crossref, OpenAlex, OpenLibrary y negociación de contenido DOI) para subsanar metadatos incompletos antes de la deduplicación.
+4. **Enriquecimiento Automatizado**: Consulta a AIRA, el servicio que busca en los catálogos académicos (Crossref, OpenAlex, OpenLibrary y negociación de contenido DOI), para completar metadatos por DOI o ISBN antes de la deduplicación.
 5. **Deduplicación y Reconciliación**: Detección de registros duplicados contra el catálogo histórico de SEDICI mediante microservicios especializados con umbrales de confianza configurables.
 6. **Empaquetado Estándar y Carga**: Generación automática de paquetes en estructura **SAF (*Simple Archive Format*)** e importación directa en DSpace mediante su Scripts API.
 
@@ -46,7 +46,7 @@ graph TD
         GenCW --> MapSrc[MapSourceToGeneric]
         R_CW -- "No (PDF ya curado)" --> BypassCW[BypassSourceCrosswalk]
         
-        MapSrc --> Enrich[EnrichmentSubgraph: Crossref / OpenAlex / OpenLibrary]
+        MapSrc --> Enrich[EnrichmentSubgraph: AIRA]
         BypassCW --> Enrich
         
         Enrich --> MapSed[MapSediciToGeneric: Catálogo SEDICI]
@@ -76,10 +76,10 @@ graph TD
 
 3. **`CrosswalkDedupSubgraph` (`packages/bulk_import/subgraphs/crosswalk_dedup.py`)**:
    - **Generación de Crosswalk**: Si el origen es un CSV externo con columnas desconocidas, el agente `crosswalk_agent` analiza las cabeceras, tipos y separadores para construir un archivo de mapeo semántico hacia las columnas genéricas unificadas.
-   - **`EnrichmentSubgraph` (`packages/bulk_import/subgraphs/enrichment.py`)**: Si `enrichment_enabled=True`, evalúa cada ítem según su identificador disponible:
-     - Con **DOI** $\rightarrow$ Consulta autoritativa a Crossref (con fallback a DOI Content Negotiation).
-     - Sin DOI pero con **ISSN** o **Título** $\rightarrow$ Consulta a OpenAlex.
-     - Libros con **ISBN** $\rightarrow$ Consulta a OpenLibrary.
+   - **`EnrichmentSubgraph` (`packages/bulk_import/subgraphs/enrichment.py`)**: Si `enrichment_enabled=True`, consulta AIRA según el identificador de cada ítem:
+     - Con **DOI** o, si no lo tiene, con **ISBN** $\rightarrow$ Completa las celdas vacías con los datos del catálogo. Nunca reemplaza un valor de la fuente.
+     - Sin identificador y con datos obligatorios faltantes $\rightarrow$ Busca por **título** obras parecidas. Pueden ser otras, así que no se escriben en los metadatos: van como `sugerencia_*` a `pending_to_review.csv`, para el revisor.
+     - Si AIRA no responde, el run se pausa: reintentar, seguir sin enriquecer o cancelar.
    - **Deduplicación**: Cruza los metadatos genéricos del lote contra la base exportada de SEDICI mediante el microservicio deduplicador. Aplica umbrales seguros (por debajo del 10% de similitud) y de revisión (por encima del 30%).
    - **Reconciliación**: Realiza el cruce (*join*) reteniendo únicamente los ítems no duplicados y preservando la integridad de los metadatos originales.
 
@@ -105,7 +105,7 @@ graph TD
 - **DSpace MCP**: Interacción con DSpace 7+ (autenticación REST, endpoints administrativos y ejecución de scripts SAF).
 - **Deduplicator MCP**: Microservicio para cálculo de distancias y similitud textual entre registros.
 - **MinIO MCP**: Cliente S3 para manipulación de buckets, subida y descarga de archivos PDF.
-- **OpenAlex MCP & Crossref MCP**: Consultas bibliográficas para enriquecimiento de registros científicos.
+- **OpenAlex MCP & Crossref MCP**: Consultas bibliográficas desde los agentes. El pipeline no los usa: enriquece con AIRA.
 - **Springer MCP**: Integración con APIs de metadatos editoriales de Springer Nature.
 
 ### Extracción de Texto y RAG
@@ -138,7 +138,7 @@ Modulo-Marta/
 │   ├── graph.py               # Ensamblador del pipeline principal (ImportPipelineGraph)
 │   ├── state.py               # Definición del TypedDict State centralizado
 │   ├── agent/                 # Agentes especializados (curador, extractor, dspace, minio, etc.)
-│   ├── clients/               # Clientes de servicios externos y conectores de enriquecimiento
+│   ├── clients/               # Fábricas de los clientes de `packages/clients`, configuradas desde el entorno
 │   ├── nodes/                 # Nodos de LangGraph (pipeline_nodes, crosswalk_agent, etc.)
 │   ├── scripts/               # Scripts legacy y librerías auxiliares (crosswalk, SAF packager)
 │   ├── subgraphs/             # Subgrafos modulares (ingest, crosswalk_dedup, enrichment, export)
@@ -212,7 +212,10 @@ DSPACE_PASSWORD="admin"
 MINIO_ROOT_USER="admin"
 MINIO_ROOT_PASSWORD="adminpassword"
 
-# APIs de Enriquecimiento
+# Enriquecimiento: servicio AIRA. Las claves de los catálogos se configuran en el .env de AIRA
+AIRA_API_URL="http://localhost:8020"
+
+# MCPs bibliográficos
 OPENALEX_EMAIL="tu-email@institucion.edu.ar"
 SPRINGER_API_KEY="tu-clave-springer"
 ```
@@ -230,7 +233,7 @@ make up
 ```
 
 Este comando:
-1. Inicia los contenedores de DSpace y el servicio externo de deduplicación.
+1. Inicia los contenedores de DSpace, el servicio externo de deduplicación y AIRA (puerto 8020).
 2. Inicia los contenedores de los servidores MCP definidos en `docker-compose.yml`.
 3. Lanza el servidor de desarrollo de LangGraph (`langgraph dev --allow-blocking`).
 

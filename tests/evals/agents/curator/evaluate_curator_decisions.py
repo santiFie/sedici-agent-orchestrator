@@ -5,7 +5,7 @@ Módulo: tests/evals/agents/curator/evaluate_curator_decisions.py
 Dataset en LangSmith: Metadata_Curator_Decision_Cases
 
 Este script ejecuta una evaluación formal y sistemática en LangSmith usando `client.evaluate()`.
-A diferencia de los tests con mocks, conecta el agente real con sus tools genuinas (OCR y Crossref).
+A diferencia de los tests con mocks, conecta el agente real con sus tools genuinas (OCR y AIRA).
 
 Ventajas:
   - Dataset canónico de 5 casos sin duplicados.

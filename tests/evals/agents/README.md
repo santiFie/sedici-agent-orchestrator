@@ -60,7 +60,7 @@ Evalúa la toma de decisiones, la preservación de información válida y la cor
 Evalúa la interpretación semántica de encabezados tabulares desconocidos y su alineación con el esquema intermedio:
 
 - **`test_source_doi_enrichment_trajectory.py` (Pytest + LangSmith):**
-  - **Objetivo:** Evaluar la trayectoria y uso de herramientas (`doi_lookup` en Crossref / OpenAlex) para enriquecer o desambiguar metadatos incompletos.
+  - **Objetivo:** Evaluar la trayectoria y uso de herramientas (la búsqueda por DOI, a través de AIRA) para enriquecer o desambiguar metadatos incompletos.
   - **Dataset:** [`source_doi_enrichment_cases.json`](../datasets/README.md#source_doi_enrichment_casesjson-7-casos) (7 casos).
 - **`test_source_feedback_recovery.py` (Pytest + LangSmith):**
   - **Objetivo:** Evaluar la resiliencia y autorreparación del agente ante mensajes de error o feedback de validación (e.g., columnas obligatorias omitidas).

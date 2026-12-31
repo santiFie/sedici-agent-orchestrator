@@ -131,7 +131,9 @@ Cada opción devuelve una intención (`RETRY`, `RESUME_AT(p)`, `CONTINUE`, `TERM
    - un code `transient` MUST ofrecer `retry_later`;
    - un code `fatal` no lleva revisión;
    - si una opción reanuda, el punto tiene que existir en los `resume_points` del perfil del
-     nodo.
+     nodo;
+   - si el nodo es opcional, conviene una opción para seguir sin él. Modelo: `EnrichMetadata` y
+     `SuggestMatches`, con `continue_without_aira`.
 4. Emitilo desde un nodo (camino 1) o desde un clasificador (camino 2).
    - `test_every_catalog_code_is_emitted` busca `build_error("X"`, `Classification("X"`, etc.
    - Un code que aparece en una tabla de `service_codes.py` cuenta como emitido: el clasificador
@@ -167,7 +169,12 @@ Cada opción devuelve una intención (`RETRY`, `RESUME_AT(p)`, `CONTINUE`, `TERM
    - `timeout`, si corresponde.
 3. En el subgrafo, cablealo con `add_node`, `add_error_edges` y, si tiene revisión,
    `add_error_review`.
-4. Si es un nodo nuevo del pipeline: `PIPELINE_STEPS` y `_NODE_FUNCTIONS` en
+4. Si consulta el servicio por tandas:
+   - late al terminar cada una (`node_heartbeat`, `utils/heartbeat.py`) y su `TimeoutPolicy` usa
+     `idle_timeout`, no `run_timeout`;
+   - guarda cada tanda en un `RowResultStore` (`utils/row_results.py`), así un reintento no repite
+     las ya respondidas.
+5. Si es un nodo nuevo del pipeline: `PIPELINE_STEPS` y `_NODE_FUNCTIONS` en
    `packages/bulk_import/graph.py`.
 
 ## 5. Prohibiciones
@@ -189,6 +196,7 @@ Cada opción devuelve una intención (`RETRY`, `RESUME_AT(p)`, `CONTINUE`, `TERM
 | `tests/unit/clients/test_service_errors.py` | Marca `transient` de cada clase; criterio de `is_transient` |
 | `tests/unit/test_package_boundaries.py` | `packages/clients` o `packages/transforms` cargan módulos prohibidos |
 | `tests/unit/errors/test_wiring.py` | `RetryPolicy` o `error_handler` de un nodo distintos de su perfil; `ImportToDspace` que se reintenta |
+| `tests/unit/errors/test_enrichment_review.py` | Con AIRA caída: opciones de cada code, reintentar desde la tanda que falló, seguir sin AIRA y cancelar, en el grafo compilado |
 | `tests/unit/errors/test_escalation.py` y `test_escalation_graph.py` | Clasificación y destinos del escalamiento, en funciones y en el grafo compilado |
 
 Todos son unitarios y offline: `pytest tests/unit/errors tests/unit/clients

@@ -64,11 +64,28 @@ La imagen 1 nunca importa `packages/bulk_import` ni `pipeline_tasks.py`: lo veri
 | `dspace_collection` | UUID de la colección destino |
 | `input_source_type` | `csv` (exige `source_csv`) o `pdf_minio` (exige `minio_bucket`) |
 | `repository_csv` | CSV exportado de SEDICI. **Obligatorio en cada run**: no siempre se deduplica contra todo el repositorio |
-| `enrichment_enabled` | Enriquecer con Crossref/OpenAlex antes de deduplicar |
+| `enrichment_enabled` | Completar metadatos con AIRA antes de deduplicar (ver «Enriquecimiento», abajo) |
 | `umbral_seguro`, `umbral_revision` | Defaults 10 y 30; el seguro no puede superar al de revisión |
 | bitstreams | Por defecto no se importan (`import_exclude_bitstreams = true`) |
 
 **Validación antes de encolar.** Los CSV pasan por las mismas reglas que el nodo `ValidateInputCSVs` (`packages/csv_rules`): archivo legible en UTF-8, con encabezado y filas, columna de título o DOI en el de origen, y columnas de título e identificador SEDICI en la exportación. Si algo falla, el formulario muestra el error y no se crea el run. El nodo del pipeline sigue haciendo la validación completa (unicidad del identificador, columna sintética).
+
+**Enriquecimiento.** Necesita AIRA (`PIPELINE_AIRA_API_URL`, por defecto `http://host.docker.internal:8020`).
+
+- **Con DOI o ISBN**, se completan las celdas vacías de la fila. Un valor de la fuente nunca se reemplaza.
+- **Sin DOI ni ISBN**, la fila no se enriquece.
+- **Si después falta título, autor, fecha o tipo**, la fila va a revisión manual, con una obra parecida como sugerencia si AIRA la encuentra por título.
+- **Si AIRA falla**, el run se pausa en la bandeja: reintentar, seguir sin enriquecer (o sin sugerencias) o cancelar. Al reintentar no se repiten las consultas ya respondidas.
+
+**`pending_to_review.csv`** tiene las filas apartadas, con las columnas de la fuente, el motivo (`quarantine_reason`) y lo que encontró AIRA:
+
+| Columnas | Qué son | Qué hacer |
+|---|---|---|
+| `enriquecido_<campo>` | Datos hallados por el DOI o el ISBN de la fila | Son confiables: copiarlos si faltan |
+| `sugerencia_<campo>` | Una obra con un título parecido. **Puede ser otra**, aunque `sugerencia_estado` diga `matched` | Comprobarla en `sugerencia_url`. `sugerencia_evidencia` dice en qué se parece |
+| `sugerencia_alternativas` | Hasta dos obras más | Comprobarlas si la primera no es |
+
+Para volver a importar las filas corregidas: completar las columnas de la fuente y lanzar otra importación con ese archivo. Si la sugerencia es correcta y tiene DOI, alcanza con copiarlo a la columna de DOI e importar con el enriquecimiento activado. Las columnas de revisión se descartan solas al importar.
 
 **`run.input`** guarda los parámetros y los nombres de los archivos, no rutas absolutas:
 

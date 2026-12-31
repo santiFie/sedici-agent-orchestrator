@@ -52,7 +52,7 @@ tests/evals/datasets/
 │   └── curator_decision_cases.json       (8 casos)  ← Ruteo de decisiones y preservación de campos
 ├── source_to_generic/
 │   ├── source_mapping_cases.json         (10 casos) ← Mapeo conceptual de fuentes heterogéneas
-│   ├── source_doi_enrichment_cases.json  (7 casos)  ← Trayectoria de tools (DOI Crossref/OpenAlex)
+│   ├── source_doi_enrichment_cases.json  (7 casos)  ← Trayectoria de tools (DOI a través de AIRA)
 │   ├── source_feedback_recovery_cases.json (5 casos) ← Resiliencia y autorreparación ante feedback
 │   └── source_regex_react_cases.json     (6 casos)  ← Inferencia y aplicación de Regex con ReAct
 └── target_crosswalk/
@@ -97,7 +97,7 @@ tests/evals/datasets/
 - **Métrica Clave:** Exactitud campo a campo (`field_mapping_accuracy`).
 
 #### 📄 `source_doi_enrichment_cases.json` (7 casos)
-- **Objetivo Central:** Evaluar la **trayectoria y despacho de herramientas de enriquecimiento**. Verifica que cuando el esquema fuente incluye identificadores persistentes (DOI) pero carece de metadatos bibliográficos clave (autores, afiliación, ISSN), el agente invoque las tools de consulta externa (`doi_lookup` en Crossref / OpenAlex) para completar el registro.
+- **Objetivo Central:** Evaluar la **trayectoria y despacho de herramientas de enriquecimiento**. Verifica que cuando el esquema fuente incluye identificadores persistentes (DOI) pero carece de metadatos bibliográficos clave (autores, afiliación, ISSN), el agente invoque las tools de consulta externa (la búsqueda por DOI, a través de AIRA) para completar el registro.
 - **Validaciones:** Herramientas requeridas presentes, sin herramientas redundantes.
 
 #### 📄 `source_feedback_recovery_cases.json` (5 casos)

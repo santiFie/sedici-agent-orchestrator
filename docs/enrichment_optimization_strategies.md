@@ -1,5 +1,7 @@
 # Estrategias de Optimización para el Enriquecimiento de Metadatos Pre-Deduplicación
 
+> **Nota (31/12/2026):** este análisis es anterior a la spec 019. Los catálogos ahora los consulta AIRA, que se ocupa de los límites de tasa y los reintentos, y el pipeline envía las filas por tandas. El pre-filtro de duplicados (solución A) sigue siendo aplicable.
+
 ## 1. Contexto y Planteo de la Problemática
 
 En el pipeline de importación masiva (*Bulk Importation Workflow*) hacia SEDICI / DSpace, la ubicación del enriquecimiento de metadatos (**`EnrichmentSubgraph`**) con anterioridad a la deduplicación (**`Deduplicate`**) proporciona una ventaja analítica sustancial: **permite que el deduplicador compare registros con la mayor cantidad de atributos canónicos completos posible** (título normalizado, autores limpios, DOI, ISSN, año de publicación, editorial/revista).

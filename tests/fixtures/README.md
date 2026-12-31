@@ -26,9 +26,7 @@ Su propósito arquitectónico es:
 3. **Estados Sintéticos de LangGraph (`State`):**
    - Diccionarios base con valores por defecto validados según la definición tipada en `packages/bulk_import/state.py`.
    - Modificadores fluidos para inyectar errores controlados en campos como `node_errors`, `input_source_type` o `dspace_collection`.
-4. **Emulación de Respuestas de Enriquecimiento:**
-   - Payloads JSON congelados de las APIs de Crossref, OpenAlex y OpenLibrary para casos canónicos de prueba (artículos con DOI, libros con ISBN).
-5. **Respuestas reales de AIRA (`aira/`):**
+4. **Respuestas reales de AIRA (`aira/`):**
    - Solicitudes y respuestas de `/enrich` y `/resolve`, copiadas de la guía para clientes de AIRA: una por cada estado posible, y un `422`.
    - `fake_aira.py`: AIRA simulada sobre `httpx.MockTransport`. Valida la entrada como el servicio y permite programar fallas.
 
