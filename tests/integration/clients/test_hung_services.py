@@ -122,7 +122,7 @@ def test_default_http_timeout_is_bounded():
 
 
 @pytest.mark.asyncio
-async def test_node_timeout_policy_on_hung_crosswalk(hung_server, monkeypatch):
+async def test_node_timeout_policy_on_hung_crosswalk(hung_server, monkeypatch, tmp_path):
     """
     `MapSourceToGeneric` real en un grafo compilado, con el servicio colgado y un `TimeoutPolicy`
     corto: el error queda como `CROSSWALK_JOB_TIMEOUT` y el nodo **no se reintenta** (una sola
@@ -140,12 +140,17 @@ async def test_node_timeout_policy_on_hung_crosswalk(hung_server, monkeypatch):
     add_error_edges(graph, "MapSourceToGeneric", END)
     compiled = graph.compile()
 
+    # El nodo lee la fuente y el config para separar autores y temas antes de llamar al servicio
+    source, crosswalk_config = tmp_path / "source.csv", tmp_path / "config.json"
+    source.write_text("title\nUn título\n", encoding="utf-8")
+    crosswalk_config.write_text(json.dumps([[], {}]), encoding="utf-8")
+
     started = time.monotonic()
     with patch_credentials(), _config_url(hung_server.url):
         result = await compiled.ainvoke({
-            "source_csv_path": "/tmp/no-se-lee.csv",
-            "source_crosswalk_config": "/tmp/no-se-lee.json",
-            "generic_source_csv_path": "/tmp/no-se-escribe.csv",
+            "source_csv_path": str(source),
+            "source_crosswalk_config": str(crosswalk_config),
+            "generic_source_csv_path": str(tmp_path / "generic.csv"),
             "node_errors": {},
         })
 
