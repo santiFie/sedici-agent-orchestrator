@@ -7,7 +7,7 @@ heurísticos) y aplica correcciones usando tools especializadas.
 
 Herramientas disponibles:
     - re_extract_with_ocr:      Re-extrae el PDF con OCR (Tesseract + PyMuPDF).
-    - validate_with_enrichers:  Consulta Crossref/OpenAlex para validar/completar.
+    - validate_with_enrichers:  Consulta los catálogos bibliográficos, a través de AIRA.
 
 Diseño deliberadamente conservador: el agente solo interviene en campos
 con anomalías claras; si no puede corregir con certeza, marca el campo
@@ -36,12 +36,14 @@ from langgraph.graph.message import add_messages
 from langgraph.prebuilt import ToolNode, tools_condition
 from pydantic import BaseModel, Field
 
-from packages.bulk_import.clients.enrichers.base_enricher import EnricherServiceError
-from packages.bulk_import.clients.enrichers.provider_factory import EnricherFactory
+from packages.bulk_import.clients.aira import aira_client
+from packages.bulk_import.nodes.enrichment_rules import candidate_columns, generic_columns
 from packages.bulk_import.utils.config import config
 from packages.bulk_import.utils.get_local_model import FallbackLLM
 from packages.bulk_import.utils.llm_content import message_text
 from packages.bulk_import.utils.prompt_loader import load_agent_prompt
+from packages.clients.aira import AiraEnricher, ConfirmedMetadata, MatchSuggestion, WorkRecord
+from packages.clients.errors import ServiceError
 
 
 logger = logging.getLogger(__name__)
@@ -280,89 +282,87 @@ def re_extract_with_ocr(pdf_path: str) -> dict[str, Any]:
         return {"error": str(exc), "ocr_applied": False}
 
 
+# Una sola obra: alcanza aunque varios catálogos no respondan (unos 30 s cada uno)
+_LOOKUP_TIMEOUT = 90.0
+_MAX_CANDIDATES = 2
+
+
 @tool
 async def validate_with_enrichers(
     strategy: str,
     doi: str = "",
-    issn: str = "",
+    isbn: str = "",
     title: str = "",
 ) -> dict[str, Any]:
     """
-    Consulta la fuente bibliográfica más apropiada para obtener metadatos
-    autoritativos del ítem y compararlos/completar los extraídos del PDF.
+    Consulta los catálogos bibliográficos (Crossref, OpenAlex, OpenLibrary) para un registro.
 
-    Estrategias disponibles (elegir la más pertinente según los campos disponibles):
-      - "by_doi":   Consulta Crossref usando el DOI. Más precisa. Usar si el DOI es legible.
-      - "by_issn":  Consulta OpenAlex usando el ISSN. Usar si no hay DOI pero hay ISSN.
-      - "by_title": Consulta OpenAlex usando el título. Baja confianza; solo si el título es legible.
+    Estrategias disponibles:
+      - "by_doi":   datos oficiales de la obra. Usar si el DOI es legible.
+      - "by_isbn":  datos oficiales del libro. Usar si no hay DOI. El ISBN de un capítulo o de una ponencia
+                    es el del libro que lo contiene: comprobar que el título sea el del registro.
+      - "by_title": obras con un título parecido, que pueden ser otras. NO sirve para corregir: es una pista
+                    para la persona que revisa.
 
-    NO llamar si los identificadores también están corruptos.
+    NO llamar si el dato a consultar está corrupto.
     NO llamar más de una vez por registro.
 
     Args:
-        strategy: Una de "by_doi", "by_issn", "by_title".
+        strategy: Una de "by_doi", "by_isbn", "by_title".
         doi:      DOI del documento (requerido si strategy="by_doi").
-        issn:     ISSN de la revista (requerido si strategy="by_issn").
+        isbn:     ISBN del libro (requerido si strategy="by_isbn").
         title:    Título del documento (requerido si strategy="by_title").
 
     Returns:
         Dict con `status`:
-          - "found":           `data` trae los metadatos de la fuente autoritativa.
-          - "not_found":       la fuente respondió que no tiene el ítem.
-          - "service_error":   no se pudo consultar la fuente. NO significa que el identificador sea inválido.
+          - "found":           `data` trae los metadatos oficiales de la obra con ese DOI o ISBN.
+          - "unverified":      `candidates` trae obras parecidas, sin verificar. NO usar para corregir.
+          - "not_found":       ningún catálogo tiene la obra.
+          - "service_error":   no se pudieron consultar. NO significa que el identificador sea inválido.
           - "invalid_request": la estrategia no existe o falta su parámetro.
         Salvo en "found", `reason` explica el motivo.
     """
     strategy = strategy.lower().strip()
-    value = {"by_doi": doi, "by_issn": issn, "by_title": title}.get(strategy)
+    value = {"by_doi": doi, "by_isbn": isbn, "by_title": title}.get(strategy, "").strip()
     if not value:
-        return {
-            "found": False,
-            "status": "invalid_request",
-            "reason": f"Estrategia '{strategy}' no válida o parámetros vacíos. "
-                      "Usar: by_doi (con doi), by_issn (con issn), by_title (con title).",
-        }
-
-    service_errors: list[str] = []
-    for provider, method, label in _LOOKUPS[strategy]:
-        try:
-            data = await _enrich_with(provider, method, value)
-        except EnricherServiceError as exc:
-            logger.warning("[MetadataCuratorAgent] %s", exc)
-            service_errors.append(str(exc))
-            continue
-        if data:
-            return {"found": True, "status": "found", "strategy": label, "data": data}
-
-    if service_errors:
-        return {"found": False, "status": "service_error", "reason": "; ".join(service_errors)}
-    providers = ", ".join(provider for provider, _, _ in _LOOKUPS[strategy])
-    return {
-        "found": False,
-        "status": "not_found",
-        "reason": f"{strategy}: '{value[:60]}' no encontrado ({providers})",
-    }
-
-
-# Consultas de cada estrategia de `validate_with_enrichers`, en orden: (proveedor, método, etiqueta).
-# DOI Negotiation es el respaldo de Crossref, que no tiene los DOI de otras agencias
-_LOOKUPS: dict[str, list[tuple[str, str, str]]] = {
-    "by_doi": [
-        ("crossref", "enrich_by_doi", "crossref_doi"),
-        ("doi_negotiation", "enrich_by_doi", "doi_negotiation"),
-    ],
-    "by_issn": [("openalex", "enrich_by_issn", "openalex_issn")],
-    "by_title": [("openalex", "enrich_by_title", "openalex_title")],
-}
-
-
-async def _enrich_with(provider: str, method: str, value: str) -> dict:
-    """Consulta un enriquecedor y cierra su cliente HTTP."""
-    enricher = EnricherFactory.create(provider)
+        return _no_answer(
+            "invalid_request",
+            f"Estrategia '{strategy}' no válida o parámetros vacíos. "
+            "Usar: by_doi (con doi), by_isbn (con isbn), by_title (con title).",
+        )
     try:
-        return await getattr(enricher, method)(value)
-    finally:
-        await enricher.aclose()
+        async with aira_client(timeout=_LOOKUP_TIMEOUT) as client:
+            result = await _look_up(AiraEnricher(client), strategy, value)
+    except ServiceError as exc:
+        # El agente puede seguir con el OCR: la falla no corta la curación
+        logger.warning("[MetadataCuratorAgent] %s", exc)
+        return _no_answer("service_error", str(exc))
+
+    if result.status == "error":
+        failed = ", ".join(result.sources_failed) or "falla interna del servicio"
+        return _no_answer("service_error", f"No se pudieron consultar los catálogos: {failed}")
+    if isinstance(result, ConfirmedMetadata) and result.metadata:
+        return {"found": True, "status": "found", "strategy": strategy, "data": generic_columns(result.metadata)}
+    if isinstance(result, MatchSuggestion) and result.candidates:
+        return {
+            **_no_answer("unverified", "Obras con un título parecido: pueden ser otras. No las uses para corregir."),
+            "candidates": [candidate_columns(item) for item in result.candidates[:_MAX_CANDIDATES]],
+        }
+    return _no_answer("not_found", f"{strategy}: '{value[:60]}' no está en los catálogos")
+
+
+def _no_answer(status: str, reason: str) -> dict[str, Any]:
+    return {"found": False, "status": status, "reason": reason}
+
+
+async def _look_up(enricher: AiraEnricher, strategy: str, value: str) -> ConfirmedMetadata | MatchSuggestion:
+    """Consulta de una sola obra. Solo por DOI o ISBN la respuesta es confiable."""
+    if strategy == "by_doi":
+        return await enricher.enrich_by_doi(value)
+    if strategy == "by_isbn":
+        return await enricher.enrich_by_isbn(value)
+    ((suggestion,),) = [batch async for batch in enricher.suggest([WorkRecord("1", title=value)])]
+    return suggestion
 
 
 # ---------------------------------------------------------------------------

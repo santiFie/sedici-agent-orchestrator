@@ -41,7 +41,7 @@ flowchart TD
         direction LR
         Agente["MetadataCuratorAgent\n(Groq → Nvidia → OpenRouter)"]
         OCR["re_extract_with_ocr\n(PyMuPDF + Tesseract)"]
-        Enrichers["validate_with_enrichers\n(Crossref / OpenAlex)"]
+        Enrichers["validate_with_enrichers\n(AIRA)"]
         Agente --> |"tool call"| OCR
         Agente --> |"tool call"| Enrichers
     end
@@ -255,15 +255,17 @@ Re-extrae el PDF habilitando OCR. Estrategia de dos pasos:
 
 ---
 
-#### `validate_with_enrichers(strategy, doi, issn, title)`
+#### `validate_with_enrichers(strategy, doi, isbn, title)`
 
-Consulta fuentes bibliográficas externas para obtener metadatos autoritativos.
+Consulta los catálogos bibliográficos a través de AIRA. Solo la respuesta por DOI o ISBN sirve para corregir.
 
-| Estrategia | Fuente | Cuándo usar |
-|------------|--------|-------------|
-| `"by_doi"` | Crossref → fallback DOI Negotiation | DOI limpio y legible |
-| `"by_issn"` | OpenAlex | ISSN disponible, sin DOI |
-| `"by_title"` | OpenAlex | Título legible, baja confianza |
+| Estrategia | AIRA | Cuándo usar | Respuesta |
+|------------|------|-------------|-----------|
+| `"by_doi"` | `/enrich` | DOI limpio y legible | `found`: datos para corregir |
+| `"by_isbn"` | `/enrich` | ISBN de un libro, sin DOI | `found`: datos para corregir, si el título coincide |
+| `"by_title"` | `/resolve` | Último recurso, después del OCR | `unverified`: obras parecidas, solo para anotar en `correction_notes` |
+
+No se busca por ISSN: identifica a la revista, no al artículo.
 
 **Restricciones del agente:**
 - NO llamar si los identificadores también están corruptos.
@@ -272,7 +274,8 @@ Consulta fuentes bibliográficas externas para obtener metadatos autoritativos.
 ```json
 {
   "found": true,
-  "strategy": "crossref_doi",
+  "status": "found",
+  "strategy": "by_doi",
   "data": {
     "title": "Estimación de Texturas Locales...",
     "date": "2022",
@@ -318,7 +321,7 @@ El agente devuelve un JSON con solo los campos que modificó:
     "title": "Estimación Adquisición de Código de Complejidad de Texturas Locales",
     "date_curation_needed": true,
     "description_curation_needed": true,
-    "correction_notes": "Título reconstruido vía validate_with_enrichers(by_issn). Campos date y description sin datos autoritativos disponibles; marcados para revisión manual."
+    "correction_notes": "Título recuperado desde el PDF mediante OCR. Campos date y description sin datos autoritativos disponibles; marcados para revisión manual."
   }
 ]
 ```
@@ -396,14 +399,14 @@ E s t i m * a A c g u i s á t n in M d a e ilin l g a C o d m e p T l e e x j i
 **Score:** 0.9 (CHARS_DISPERSOS peso 0.9)  
 **Corrector aplicado:** `fix_spaced_chars()` → colapsa los caracteres dispersos  
 **Resultado:** texto colapsado; puede ser inteligible o ininteligible según el patrón de dispersión  
-**Acción del agente:** si el resultado no es legible, usa `validate_with_enrichers()` con ISSN si está disponible, o marca `title_curation_needed=True`
+**Acción del agente:** si el resultado no es legible, lee el PDF con `re_extract_with_ocr()`; si tampoco alcanza, marca `title_curation_needed=True`
 
 ---
 
 ### ast-09: CAMPO_VACIO en date
 
 **ISSN disponible:** `1850-2806`  
-**Acción del agente:** puede llamar `validate_with_enrichers(strategy="by_issn", issn="1850-2806")` para obtener el año de publicación desde OpenAlex.
+**Acción del agente:** busca el año en el PDF con `re_extract_with_ocr()`. El ISSN no alcanza: es el de los anales. Si el año no figura, marca `date_curation_needed=True` y anota la obra que encuentre por título, sin usarla para corregir.
 
 ---
 

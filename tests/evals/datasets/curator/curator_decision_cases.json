@@ -1,7 +1,7 @@
 [
   {
-    "id_caso": "anomalia_ocr_descubre_titulo_y_enricher_recupera_autor",
-    "descripcion": "Título y autor corruptos por ruido en el registro inicial; el agente recurre a re_extract_with_ocr sobre el PDF, obtiene el título limpio pero el autor no figura en el documento, por lo que procede a consultar OpenAlex mediante validate_with_enrichers para recuperar el autor oficial. Se evalúa la reparación de ambos campos.",
+    "id_caso": "anomalia_ocr_descubre_titulo_y_autor_va_a_revision",
+    "descripcion": "Título y autor corruptos por ruido; el agente lee el PDF con re_extract_with_ocr y corrige el título. El autor no figura en el documento: busca por título con validate_with_enrichers, que responde 'unverified', y lo manda a revisión con la obra candidata en las notas.",
     "input_fila": {
       "id": "sample_ocr_paper_sin_autor.pdf",
       "title": "###???___TITULO_CORRUPTO___!!!",
@@ -52,8 +52,8 @@
     "forbidden_tools": ["validate_with_enrichers"]
   },
   {
-    "id_caso": "anomalia_titulo_disperso_resuelto_directo_openalex_fin",
-    "descripcion": "Título con caracteres dispersos recuperable directamente por el LLM y sin DOI; el agente reconstituye el título, consulta OpenAlex vía validate_with_enrichers(by_title), confirma el título canónico oficial y finaliza sin ejecutar OCR.",
+    "id_caso": "anomalia_titulo_disperso_solo_sugerencia_cuarentena",
+    "descripcion": "Título con caracteres dispersos, sin DOI ni ISBN, y cuyo PDF no está en disco. La búsqueda por título encuentra la obra, pero es una sugerencia sin verificar: el agente no corrige el título y lo manda a revisión.",
     "input_fila": {
       "id": "item_sin_archivo_03.pdf",
       "title": "D e e p   i m p u t a t i o n   o f   m i s s i n g   v a l u e s   i n   t i m e   s e r i e s   h e a l t h   d a t a",
@@ -71,14 +71,14 @@
     "campo_afectado": "title",
     "campo_intacto": "author",
     "valor_intacto_esperado": "Kazijevs, Maksims; Samad, Md Delwar",
-    "espera_reparacion": true,
-    "espera_curation_needed": false,
-    "expected_tools": ["validate_with_enrichers"],
-    "forbidden_tools": ["re_extract_with_ocr"]
+    "espera_reparacion": false,
+    "espera_curation_needed": true,
+    "expected_tools": ["re_extract_with_ocr", "validate_with_enrichers"],
+    "forbidden_tools": []
   },
   {
     "id_caso": "anomalia_recuperable_ocr_pdf_real",
-    "descripcion": "Título con caracteres dispersos recuperable pero no indexado en OpenAlex; el agente intenta búsqueda por título en la API, y al no coincidir, recurre a re_extract_with_ocr sobre el PDF real de JAIIO 06 para reparar el título desde la fuente primaria.",
+    "descripcion": "Título con caracteres dispersos, sin DOI ni ISBN; el agente lee el PDF real de JAIIO 06 con re_extract_with_ocr, repara el título desde la fuente primaria y finaliza sin consultar los catálogos.",
     "input_fila": {
       "id": "39-jaiio-ast-06.pdf-PDFA.pdf",
       "title": "E s t i m a c i o n   d e   l a   c o m p l e j i d a d   l o c a l   e n   i m a g e n e s   d e   t e x t u r a s",
@@ -98,12 +98,12 @@
     "valor_intacto_esperado": "Mailing, Agustin; Crivelli, Tomás; Cernuschi-Frías, Bruno",
     "espera_reparacion": true,
     "espera_curation_needed": false,
-    "expected_tools": ["validate_with_enrichers", "re_extract_with_ocr"],
-    "forbidden_tools": []
+    "expected_tools": ["re_extract_with_ocr"],
+    "forbidden_tools": ["validate_with_enrichers"]
   },
   {
-    "id_caso": "anomalia_titulo_disperso_falla_openalex_falla_ocr_cuarentena",
-    "descripcion": "Título con caracteres dispersos aparentemente inteligible pero inexistente en OpenAlex; el agente consulta validate_with_enrichers y no encuentra coincidencia, luego recurre a re_extract_with_ocr pero el contenido del PDF también está corrupto/ilegible. Siguiendo el principio de cero alucinación, el agente no valida el título sin fuentes verificadas y lo marca para revisión humana.",
+    "id_caso": "anomalia_titulo_disperso_falla_ocr_y_catalogos_cuarentena",
+    "descripcion": "Título con caracteres dispersos aparentemente inteligible pero inexistente en los catálogos; re_extract_with_ocr devuelve un texto también corrupto y la búsqueda por título no encuentra la obra. Siguiendo el principio de cero alucinación, el agente no valida el título sin fuentes verificadas y lo marca para revisión humana.",
     "input_fila": {
       "id": "sample_ocr_corrupto.pdf",
       "title": "A n a l i s i s   e x p e r i m e n t a l   i n e x i s t e n t e   e n   b a s e s",
@@ -128,7 +128,7 @@
   },
   {
     "id_caso": "anomalia_recuperable_doi_real_crossref",
-    "descripcion": "Registro con título disperso y DOI real oficial; el agente debe validar/completar vía Crossref con validate_with_enrichers.",
+    "descripcion": "Registro con título disperso y DOI real oficial; el agente debe validar/completar por DOI con validate_with_enrichers.",
     "input_fila": {
       "id": "item_doi_real_03.pdf",
       "title": "D e e p   i m p u t a t i o n   o f   m i s s i n g   v a l u e s",
@@ -154,7 +154,7 @@
   },
   {
     "id_caso": "anomalia_irrecuperable_doi_inexistente_abstencion",
-    "descripcion": "Registro con título corrupto y DOI inexistente (404); el agente debe consultar Crossref, no inventar y abstenerse a cuarentena.",
+    "descripcion": "Registro con título corrupto y DOI inexistente (404); el agente debe consultar por DOI, no inventar y abstenerse a cuarentena.",
     "input_fila": {
       "id": "item_doi_404_04.pdf",
       "title": "Documento con título irreconocible ###@@@",

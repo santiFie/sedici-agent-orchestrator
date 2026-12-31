@@ -3,7 +3,7 @@ Reglas del enriquecimiento con AIRA (spec 019): qué se consulta de cada fila, q
 qué se le muestra al revisor.
 
 Funciones puras, sin red ni archivos. Las usan los nodos de `enrichment_nodes.py` y, para armar
-`pending_to_review.csv`, el `PreDedupSanitizer`.
+`pending_to_review.csv`, el `PreDedupSanitizer`. También el agente curador, para leer una respuesta.
 """
 
 from __future__ import annotations
@@ -167,6 +167,11 @@ def _candidate_url(candidate: WorkCandidate) -> str:
     return ""
 
 
+def candidate_columns(candidate: WorkCandidate) -> dict[str, str]:
+    """Datos de una obra parecida en las columnas del formato genérico, y dónde comprobarla (`url`)."""
+    return _with_value({**_work_columns(candidate, candidate.type), "url": _candidate_url(candidate)})
+
+
 def _evidence(row: Mapping[str, Any], candidate: WorkCandidate) -> str:
     """En qué se parece el candidato a la fila. `sin dato`: la fila o el catálogo no lo tienen."""
     if candidate.author_match:
@@ -203,13 +208,12 @@ def review_columns(
     completed = result["completed"] if result else {}
     candidates = [WorkCandidate.model_validate(item) for item in suggestion["candidates"]] if suggestion else []
     best = candidates[0] if candidates else None
-    suggested = _with_value(_work_columns(best, best.type)) if best else {}
+    suggested = candidate_columns(best) if best else {}
     return {
         f"{ENRICHED_PREFIX}estado": result["status"] if result else "",
         **{f"{ENRICHED_PREFIX}{name}": completed.get(name, "") for name in GENERIC_COLUMNS},
         f"{SUGGESTED_PREFIX}estado": suggestion["status"] if suggestion else "not_searched",
-        **{f"{SUGGESTED_PREFIX}{name}": suggested.get(name, "") for name in GENERIC_COLUMNS},
-        f"{SUGGESTED_PREFIX}url": _candidate_url(best) if best else "",
+        **{f"{SUGGESTED_PREFIX}{name}": suggested.get(name, "") for name in (*GENERIC_COLUMNS, "url")},
         f"{SUGGESTED_PREFIX}evidencia": _evidence(row, best) if best else "",
         f"{SUGGESTED_PREFIX}alternativas": " | ".join(_alternative(item) for item in candidates[1:1 + _MAX_ALTERNATIVES]),
     }

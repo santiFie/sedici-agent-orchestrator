@@ -8,7 +8,7 @@ Esta guía describe en profundidad la **estrategia de testing en 3 niveles** imp
 
 El proceso de curación de metadatos aborda dos tipos de anomalías detectadas en los PDFs:
 1. **Anomalías Solucionables Programáticamente (Capa 2a - `text_fixers.py`):** Errores deterministas de espaciado, ligaduras de fuentes, duplicaciones cíclicas o autores concatenados. Se resuelven con expresiones regulares y transformaciones puras en milisegundos.
-2. **Anomalías No Solucionables Programáticamente (Capa 2b - `metadata_curator_agent.py`):** Textos gravemente corrompidos, campos faltantes que requieren consultar APIs autoritativas (Crossref / OpenAlex) o layouts en columnas que exigen re-extracción vía OCR con Tesseract.
+2. **Anomalías No Solucionables Programáticamente (Capa 2b - `metadata_curator_agent.py`):** Textos gravemente corrompidos, campos faltantes que requieren consultar los catálogos (a través de AIRA) o layouts en columnas que exigen re-extracción vía OCR con Tesseract.
 
 Para garantizar robustez, reproducibilidad y velocidad, se estableció una **arquitectura de testing híbrida en 3 niveles**:
 
@@ -113,7 +113,7 @@ class TestAgenteCurador_DatasetEval:
 Si el JSON contiene 3 entradas, pytest crea:
 
 ```
-TestAgenteCurador_DatasetEval::test_evaluacion_caso[Completa date vacio usando enrichers por ISSN]
+TestAgenteCurador_DatasetEval::test_evaluacion_caso[Completa date vacio con el ISBN de un libro]
 TestAgenteCurador_DatasetEval::test_evaluacion_caso[Resuelve titulo residual con OCR]
 TestAgenteCurador_DatasetEval::test_evaluacion_caso[Marca titulo como curation_needed si falla OCR y Enrichers]
 ```
@@ -192,7 +192,7 @@ Cada entrada en el array JSON representa un caso de prueba independiente con la 
     "title": "Texto del título (puede incluir anomalías)",
     "description": "Resumen o abstract",
     "author": "Autores normalizados",
-    "issn": "XXXX-XXXX",
+    "isbn": "XXX-X-XXX-XXXXX-X",
     "doi": "10.xxxx/yyyy",
     "_curation": {
       "anomalias": {
@@ -208,7 +208,8 @@ Cada entrada en el array JSON representa un caso de prueba independiente con la 
     },
     "validate_with_enrichers": {
       "found": true,
-      "strategy": "openalex_issn",
+      "status": "found",
+      "strategy": "by_isbn",
       "data": {
         "date": "2010",
         "publisher": "SADIO"
@@ -232,6 +233,7 @@ Cada entrada en el array JSON representa un caso de prueba independiente con la 
 | `description` | `string` | **Sí** | Contexto del caso para documentación y trazabilidad. |
 | `input` | `dict` | **Sí** | El estado de la fila que recibirá el agente. Debe incluir `id`, los metadatos relevantes y `_curation.anomalias`. |
 | `mock_tools` | `dict` | No | Respuestas simuladas para las herramientas (`re_extract_with_ocr` y/o `validate_with_enrichers`). Si el caso no requiere invocar tools, se omite o se deja `{}`. |
+| `forbidden_output_fields` | `list` | No | Campos que el agente no puede devolver. Sirve para comprobar que no corrige con una respuesta `unverified`. |
 | `expected_output` | `dict` | **Sí** | Valores exactos que deben verificarse en la respuesta del agente (ej. el campo corregido o el flag `_curation_needed`). |
 
 ---
@@ -251,30 +253,32 @@ Al configurar el campo `_curation.anomalias`, utiliza los identificadores canón
 
 ### Ejemplos Prácticos de Casos
 
-#### Ejemplo 1: Completar Fecha Faltante vía Enricher (OpenAlex / Crossref)
+#### Ejemplo 1: Completar la fecha faltante por ISBN
 ```json
 {
-  "case_name": "Completa date vacio usando enrichers por ISSN",
-  "description": "Fila con CAMPO_VACIO en date pero con ISSN valido. El agente debe usar validate_with_enrichers y completar date.",
+  "case_name": "Completa date vacio con el ISBN de un libro",
+  "description": "Fila con CAMPO_VACIO en date y un ISBN válido. El agente debe usar validate_with_enrichers(by_isbn) y completar date.",
   "input": {
-    "id": "39-jaiio-ast-09.pdf-PDFA.pdf",
-    "title": "Sistema de navegación para robots autónomos",
-    "author": "Perez, Juan ||| Gomez, Maria",
-    "issn": "1850-2806",
+    "id": "registro_csv_12",
+    "title": "Evaluación de un modelo de calidad de software",
+    "author": "Juan Perez",
+    "type": "Libro",
+    "isbn": "978-950-34-0000-1",
     "_curation": {
       "anomalias": {
         "date": ["CAMPO_VACIO"]
       },
-      "score": 0.5
+      "score": 0.6
     }
   },
   "mock_tools": {
     "validate_with_enrichers": {
       "found": true,
-      "strategy": "openalex_issn",
+      "status": "found",
+      "strategy": "by_isbn",
       "data": {
-        "date": "2010",
-        "source": "Anales de JAIIO"
+        "title": "Evaluación de un modelo de calidad de software",
+        "date": "2010"
       }
     }
   },
@@ -333,7 +337,7 @@ Al configurar el campo `_curation.anomalias`, utiliza los identificadores canón
     },
     "validate_with_enrichers": {
       "found": false,
-      "strategy": "none"
+      "status": "not_found"
     }
   },
   "expected_output": {

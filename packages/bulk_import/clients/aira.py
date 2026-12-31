@@ -7,10 +7,12 @@ el único lugar del pipeline que la lee de su `config`.
 
 from __future__ import annotations
 
+from typing import Optional
+
 from packages.bulk_import.utils.config import config
 from packages.clients.aira import AiraClient
 
 
-def aira_client() -> AiraClient:
-    """`AiraClient` con la URL y el tiempo de espera del entorno."""
-    return AiraClient(config.AIRA_API_URL, timeout=config.AIRA_REQUEST_TIMEOUT)
+def aira_client(timeout: Optional[float] = None) -> AiraClient:
+    """`AiraClient` con la URL del entorno. `timeout`: por defecto el del entorno, pensado para una tanda."""
+    return AiraClient(config.AIRA_API_URL, timeout=timeout or config.AIRA_REQUEST_TIMEOUT)

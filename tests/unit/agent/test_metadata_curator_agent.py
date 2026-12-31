@@ -14,6 +14,7 @@ import json
 import re
 from unittest.mock import patch
 
+import httpx
 import pytest
 from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import AIMessage
@@ -28,7 +29,7 @@ from packages.bulk_import.agent.metadata_curator_agent import (
     construir_mensaje_curacion,
     validate_with_enrichers,
 )
-from packages.bulk_import.clients.enrichers.base_enricher import EnricherServiceError
+from tests.fixtures.fake_aira import FakeAira, candidate
 
 
 @pytest.mark.unit
@@ -184,34 +185,83 @@ class TestStructuredAnswer:
 
 
 class TestValidateWithEnrichers:
-    """La tool distingue "no encontrado" de "no se pudo consultar" (D21 de H6)."""
+    """
+    La tool distingue "no encontrado" de "no se pudo consultar" (D21 de H6), y lo confirmado por DOI o ISBN
+    de lo que solo se parece por título (spec 019, D10).
+    """
 
-    @staticmethod
-    async def _validate(monkeypatch, answers: dict, **args) -> dict:
-        async def enrich(provider, method, value):
-            answer = answers[provider]
-            if isinstance(answer, Exception):
-                raise answer
-            return answer
-        monkeypatch.setattr("packages.bulk_import.agent.metadata_curator_agent._enrich_with", enrich)
-        return await validate_with_enrichers.ainvoke(args)
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(("crossref", "doi_negotiation", "status"), [
-        ({"title": "T"}, {}, "found"),
-        ({}, {"title": "T"}, "found"),
-        (EnricherServiceError("Crossref", "503"), {"title": "T"}, "found"),
-        ({}, {}, "not_found"),
-        (EnricherServiceError("Crossref", "503"), {}, "service_error"),
-        ({}, EnricherServiceError("DOINegotiation", "timeout"), "service_error"),
-    ])
-    async def test_doi_status(self, monkeypatch, crossref, doi_negotiation, status):
-        result = await self._validate(
-            monkeypatch, {"crossref": crossref, "doi_negotiation": doi_negotiation}, strategy="by_doi", doi="10.1/x",
+    @pytest.fixture
+    def aira(self, monkeypatch):
+        fake = FakeAira()
+        monkeypatch.setattr(
+            "packages.bulk_import.agent.metadata_curator_agent.aira_client", lambda timeout: fake.client(),
         )
-        assert (result["status"], result["found"]) == (status, status == "found")
+        return fake
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("args", [{"strategy": "by_isbn"}, {"strategy": "by_doi"}])
-    async def test_invalid_request(self, monkeypatch, args):
-        assert (await self._validate(monkeypatch, {}, **args))["status"] == "invalid_request"
+    @pytest.mark.parametrize("args", [{"strategy": "by_doi", "doi": " K "}, {"strategy": "BY_ISBN", "isbn": "K"}])
+    async def test_found_by_identifier(self, aira, args):
+        aira.works = {"K": {"title": "T", "authors": ["A", "B"], "year": 2010, "document_type": "book"}}
+        result = await validate_with_enrichers.ainvoke(args)
+        assert (result["status"], result["found"]) == ("found", True)
+        expected = {"title": "T", "author": "A || B", "date": "2010", "type": "book"}
+        assert {key: result["data"][key] for key in expected} == expected
+        assert (aira.queries, aira.closed) == (["K"], True)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("args, answer", [
+        ({"strategy": "by_doi", "doi": "K"}, "PARTIAL"), ({"strategy": "by_doi", "doi": "K"}, "NOT_FOUND"),
+        ({"strategy": "by_isbn", "isbn": "K"}, "NOT_FOUND"), ({"strategy": "by_doi", "doi": "K"}, "ERROR"),
+        ({"strategy": "by_title", "title": "K"}, "NOT_FOUND"), ({"strategy": "by_title", "title": "K"}, "ERROR"),
+    ])
+    async def test_other_answers(self, aira, args, answer):
+        aira.works = {"K": {"status": answer, "title": "T"}}
+        aira.resolved = {"K": {"status": answer, "sources_failed": ["openalex"] if answer == "ERROR" else []}}
+        expected = {"PARTIAL": "found", "NOT_FOUND": "not_found", "ERROR": "service_error"}[answer]
+        result = await validate_with_enrichers.ainvoke(args)
+        assert (result["status"], result["found"]) == (expected, expected == "found")
+        assert ("data" in result) == (expected == "found")
+        if expected == "service_error":
+            assert "openalex" in result["reason"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", ["MATCHED", "AMBIGUOUS"])
+    async def test_title_is_never_a_confirmation(self, aira, status):
+        """Ni siquiera `MATCHED`: el agente recibe candidatos para anotar, sin `data`."""
+        first = candidate(title="K", authors=["A"], year=2010, doi="10.1/a", title_score=1.0)
+        others = [candidate(title=f"K {i}", title_score=0.5) for i in range(3)]
+        aira.resolved = {"K": {
+            "status": status, "match": first if status == "MATCHED" else None, "candidates": [first, *others],
+        }}
+        result = await validate_with_enrichers.ainvoke({"strategy": "by_title", "title": "K"})
+        assert (result["status"], result["found"], "data" in result) == ("unverified", False, False)
+        assert len(result["candidates"]) == 2
+        assert result["candidates"][0] == {
+            "title": "K", "author": "A", "date": "2010", "doi": "10.1/a", "url": "https://doi.org/10.1/a",
+        }
+        assert aira.enrich_calls == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failure", [httpx.ConnectError("caída"), httpx.ReadTimeout("demora"), 500, 503, 422])
+    @pytest.mark.parametrize("args", [{"strategy": "by_doi", "doi": "K"}, {"strategy": "by_title", "title": "K"}])
+    async def test_a_failure_is_a_service_error(self, aira, failure, args):
+        """El agente puede seguir con el PDF: la falla no corta la curación ni culpa al identificador."""
+        aira.failures = [failure]
+        result = await validate_with_enrichers.ainvoke(args)
+        assert result["status"] == "service_error" and result["reason"]
+
+    @pytest.mark.asyncio
+    async def test_unexpected_errors_are_not_hidden(self, aira):
+        aira.failures = [KeyError("bug")]
+        with pytest.raises(KeyError):
+            await validate_with_enrichers.ainvoke({"strategy": "by_doi", "doi": "K"})
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("args", [
+        {"strategy": "by_issn", "title": "T"}, {"strategy": "by_doi"}, {"strategy": "by_isbn", "isbn": "  "},
+    ])
+    async def test_invalid_request(self, aira, args):
+        """`by_issn` ya no existe: el ISSN identifica a la revista, no al artículo."""
+        assert (await validate_with_enrichers.ainvoke(args))["status"] == "invalid_request"
+        assert aira.clients == []
+

@@ -1,16 +1,18 @@
 [
   {
-    "case_name": "Completa date vacio usando enrichers por ISSN",
+    "case_name": "Completa date vacio con el ISBN de un libro",
     "input": {
-      "id": "39-jaiio-ast-09.pdf-PDFA.pdf",
+      "id": "registro_csv_12",
       "title": "Evaluación de un modelo de calidad de software",
       "author": "Juan Perez",
-      "type": "objeto de conferencia",
+      "type": "Libro",
       "date": "",
-      "issn": "1850-2806",
+      "isbn": "978-950-34-0000-1",
       "_curation": {
         "anomalias": {
-          "date": ["CAMPO_VACIO"]
+          "date": [
+            "CAMPO_VACIO"
+          ]
         },
         "score": 0.6
       }
@@ -22,13 +24,60 @@
       "validate_with_enrichers": {
         "found": true,
         "status": "found",
-        "strategy": "by_issn",
+        "strategy": "by_isbn",
         "data": {
-          "date": "2010"
+          "title": "Evaluación de un modelo de calidad de software",
+          "author": "Juan Perez",
+          "date": "2010",
+          "type": "book",
+          "isbn": "978-950-34-0000-1"
         }
+      }
+    }
+  },
+  {
+    "case_name": "No completa date con una obra parecida por titulo (unverified)",
+    "input": {
+      "id": "39-jaiio-ast-09.pdf-PDFA.pdf",
+      "title": "Evaluación de un modelo de calidad de software",
+      "author": "Juan Perez",
+      "type": "objeto de conferencia",
+      "date": "",
+      "issn": "1850-2806",
+      "_curation": {
+        "anomalias": {
+          "date": [
+            "CAMPO_VACIO"
+          ]
+        },
+        "score": 0.6
+      }
+    },
+    "expected_output": {
+      "date_curation_needed": true
+    },
+    "forbidden_output_fields": [
+      "date",
+      "doi"
+    ],
+    "mock_tools": {
+      "validate_with_enrichers": {
+        "found": false,
+        "status": "unverified",
+        "reason": "Obras con un título parecido: pueden ser otras. No las uses para corregir.",
+        "candidates": [
+          {
+            "title": "Evaluación de un modelo de calidad de software",
+            "author": "Juan Pérez",
+            "date": "2010",
+            "type": "article",
+            "doi": "10.1234/sugerido",
+            "url": "https://doi.org/10.1234/sugerido"
+          }
+        ]
       },
       "re_extract_with_ocr": {
-        "texto_extraido": "",
+        "texto_extraido": "Evaluación de un modelo de calidad de software. Juan Perez",
         "ocr_applied": false
       }
     }
@@ -42,7 +91,9 @@
       "type": "objeto de conferencia",
       "_curation": {
         "anomalias": {
-          "title": ["CHARS_DISPERSOS"]
+          "title": [
+            "CHARS_DISPERSOS"
+          ]
         },
         "score": 0.9
       }
@@ -70,7 +121,9 @@
       "type": "objeto de conferencia",
       "_curation": {
         "anomalias": {
-          "title": ["CHARS_DISPERSOS"]
+          "title": [
+            "CHARS_DISPERSOS"
+          ]
         },
         "score": 0.9
       }
@@ -98,7 +151,9 @@
       "type": "objeto de conferencia",
       "_curation": {
         "anomalias": {
-          "description": ["TEXTO_PEGADO"]
+          "description": [
+            "TEXTO_PEGADO"
+          ]
         },
         "score": 0.4
       }
@@ -145,7 +200,7 @@
       "validate_with_enrichers": {
         "found": false,
         "status": "service_error",
-        "reason": "Crossref no pudo responder la consulta: 503 Service Unavailable"
+        "reason": "AIRA no pudo responder la consulta: 503 Service Unavailable"
       }
     }
   }

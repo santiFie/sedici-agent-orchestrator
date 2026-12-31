@@ -196,8 +196,9 @@ dos solicitudes (DOI y después ISBN), así que su `idle_timeout` es dos veces e
 
 `by_title` devuelve un estado propio, `unverified`, nunca `found`. Hoy el prompt permite corregir con esa
 respuesta si título, autores y año coinciden, así que **más PDF sin DOI ni ISBN van a ir a revisión**.
+Por eso el OCR del propio PDF pasa antes que la búsqueda por título, que queda como último recurso.
 Cambian las prioridades y los ejemplos 2 y 5. Lo valida la eval del curador, que gasta tokens; uno de sus
-5 casos usa `by_issn` y hay que rehacerlo.
+5 casos usaba `by_issn`: ahora usa `by_isbn`, y se suma uno que no debe corregir con `unverified`.
 
 **D11. Entorno.** AIRA usa por defecto el puerto 8000, que es el del deduplicador.
 
