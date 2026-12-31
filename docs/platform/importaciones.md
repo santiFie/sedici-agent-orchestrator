@@ -118,10 +118,16 @@ stateDiagram-v2
 | Finalización `empty_batch` | `succeeded` (resultado «nada para importar») | — |
 | Finalización `human_abort` | `cancelled` | No |
 | Finalización `fatal` o errores sin resolver | `failed` | No: el grafo llegó a `END` |
-| Excepción en un nodo | `failed` | **Sí**, salvo dentro de `ImportToDspace` |
-| El worker murió | `interrupted` | **Sí**, salvo dentro de `ImportToDspace` (queda `failed`) |
+| Excepción en un nodo | `failed` | **Sí** |
+| El worker murió | `interrupted` | **Sí** |
 
-**Por qué `ImportToDspace` no se retoma (N4).** El nodo lanza el proceso de importación en DSpace y espera su resultado dentro del mismo nodo; el `processId` no queda en el estado. Si el worker muere mientras espera, retomar re-ejecutaría el nodo y lanzaría **una segunda importación**. Por eso el run queda `failed` con el aviso de verificar en DSpace qué se importó.
+**Retomar un run cortado en `ImportToDspace` (N4).** No reenvía el lote. Antes de enviarlo, el nodo deja un registro en `work/` (`import_launch_<hash>.json`) y después le agrega el id del proceso de DSpace. Al retomar:
+
+- **con el id del proceso:** espera ese mismo proceso e informa su resultado real;
+- **sin el id** (el worker murió entre el envío y la respuesta): el run termina en `failed` con `IMPORT_OUTCOME_UNKNOWN`, y hay que verificar en DSpace si se crearon ítems;
+- **sin registro** (el lote no se había enviado): lo envía normalmente.
+
+`work/` se conserva mientras el run no termine en `succeeded` o `cancelled`. No hay que borrarlo a mano en un run que se vaya a retomar: sin el registro, el lote se enviaría de nuevo. Los runs que quedaron en `failed` por este motivo antes de la spec 020 siguen sin poder retomarse.
 
 ## 6. Eventos de un run
 
@@ -137,14 +143,14 @@ El worker recorre `graph.astream(..., stream_mode=["updates", "tasks"], subgraph
 
 **Nunca** se guarda el estado del grafo en un evento: tiene rutas del servidor y, a veces, datos voluminosos. Los nodos que no están en `PIPELINE_STEPS` no mueven la barra de progreso.
 
-Además, el worker guarda en `runs.current_node` el último nodo que empezó: lo usan la detección de huérfanos y la regla de N4.
+Además, el worker guarda en `runs.current_node` el último nodo que empezó: la detección de huérfanos lo informa en el mensaje de error.
 
 **Errores manejados por el `error_handler`.** Cuando un nodo lanza una excepción y su `error_handler` la traduce a un `ErrorContract`, LangGraph ejecuta el handler como otra tarea, `__error_handler__<nodo>`. El error y los pasos de recuperación vienen en esa tarea, no en la del nodo (que termina con `error`). `SegmentTracker` (`apps/worker/pipeline_events.py`) la informa como el fin de `<nodo>`: emite su `progress` con la duración desde que empezó el nodo y sus `recovery`. El runner solo persiste lo que el tracker devuelve.
 
 ## 7. Retomar y runs huérfanos
 
 - **«Retomar»** (`POST /runs/{id}/resume`): vuelve a poner el run en cola y encola `bulk_import_resume` con `resume = None`. El grafo continúa desde el último checkpoint: solo se re-ejecuta el nodo que falló, no los HITL ya respondidos.
-- **Runs huérfanos** (`detect_orphan_runs`, cada minuto en el worker liviano): si el worker-pipeline muere de golpe (OOMKilled, reinicio del contenedor) no puede marcar su propio run. El chequeo busca los jobs de la cola `bulk_import` en `doing` cuyo worker no manda heartbeat hace más de `APP_STALLED_WORKER_SECONDS` (60), marca el run como `interrupted` (o `failed` si murió en `ImportToDspace`) y cierra el job como fallido. El umbral es el mismo que usa Procrastinate para dar de baja workers (`worker_defaults`, ver [worker.md](worker.md) §5). Si el tramo seguía vivo, al terminar no pisa el estado: deja un aviso en la bitácora y «Retomar» continúa desde el checkpoint. También marca `interrupted` un run que quedó en `queued` porque el worker murió antes de empezar el tramo, salvo que ya tenga otro job en cola (ver [worker.md](worker.md), «Runs huérfanos»).
+- **Runs huérfanos** (`detect_orphan_runs`, cada minuto en el worker liviano): si el worker-pipeline muere de golpe (OOMKilled, reinicio del contenedor) no puede marcar su propio run. El chequeo busca los jobs de la cola `bulk_import` en `doing` cuyo worker no manda heartbeat hace más de `APP_STALLED_WORKER_SECONDS` (60), marca el run como `interrupted` y cierra el job como fallido. El umbral es el mismo que usa Procrastinate para dar de baja workers (`worker_defaults`, ver [worker.md](worker.md) §5). Si el tramo seguía vivo, al terminar no pisa el estado: deja un aviso en la bitácora y «Retomar» continúa desde el checkpoint. También marca `interrupted` un run que quedó en `queued` porque el worker murió antes de empezar el tramo, salvo que ya tenga otro job en cola (ver [worker.md](worker.md), «Runs huérfanos»).
 - **Acciones a la vez sobre el mismo run:** cancelar, responder un HITL y «Retomar» bloquean la fila del run (`SELECT ... FOR UPDATE`) antes de cambiar su estado. Si dos personas actúan a la vez, la segunda ve el estado que dejó la primera: por ejemplo, responder un HITL de un run que otra persona acaba de cancelar devuelve `409` y no encola la reanudación.
 - En desarrollo, `watchfiles` reinicia el worker-pipeline al cambiar el código: un run en curso queda `interrupted` y se puede retomar.
 
@@ -185,7 +191,7 @@ Tomadas el 2026-12-01.
 | N1 | Detección de pausas HITL | El worker toma los interrupts del stream, nunca del snapshot después de un error (ver la sección siguiente) |
 | N2 | Validación de CSV en la api | Las reglas de `validate_input_csvs_node` pasan a un módulo compartido sin pandas, que usan el nodo y la api |
 | N3 | Artefactos durante una pausa | Rutas de artefactos explícitas en el input del run. `curate_metadata_node` respeta `pending_to_review_csv_path` del estado (corregido) |
-| N4 | Retomar dentro de `ImportToDspace` | Bloqueado: el run pasa a `failed` con aviso de verificar en DSpace. Partir el nodo en lanzar + esperar queda para más adelante |
+| N4 | Retomar dentro de `ImportToDspace` | Permitido desde la spec 020: el nodo no reenvía un lote ya enviado, espera el mismo proceso (ver la sección 5). Antes estaba bloqueado |
 | N5 | Imagen del pipeline | torch para CPU y volumen para la caché de modelos de HuggingFace |
 | N6 | `dspace_target_review` | **No** queda solo para admin: se resuelve con el permiso `hitl:dspace_target`, asignable a cualquier rol (reemplaza a D10.1). Desde la spec 015 la revisión del destino es un `error_review` y el permiso es `hitl:error_review` |
 | N7 | Detalles | Api en el puerto `8010`; botón «Retomar» + detección de huérfanos con estado `interrupted`; `work/` se borra al cerrar el run en `succeeded`/`cancelled`, el resto de la limpieza queda para más adelante; los nodos fuera de `PIPELINE_STEPS` se informan sin `n/16` |

@@ -23,21 +23,15 @@ from packages.platform.artifacts import RunPaths
 
 BULK_IMPORT_KIND = "bulk_import"
 
-# Nodo con efectos externos no idempotentes: si un run muere adentro, «Retomar»
-# lanzaría una segunda importación (N4). Hay que verificar en DSpace a mano.
-NON_RESUMABLE_NODES = frozenset({"ImportToDspace"})
-NON_RESUMABLE_MESSAGE = (
-    "El run se interrumpió durante la importación a DSpace. No se puede retomar: "
-    "DSpace pudo haber importado ítems. Verificá en DSpace qué se importó antes de lanzar otra importación."
-)
 
-
-def orphan_outcome(status: str, current_node: str | None, *, has_queued_job: bool) -> tuple[str, bool] | None:
+def orphan_outcome(status: str, current_node: str | None, *, has_queued_job: bool) -> str | None:
     """
-    Qué hacer con el run de un job colgado (D14-C): `(mensaje, resumable)` o None si no se toca.
+    Mensaje con el que se interrumpe el run de un job colgado (D14-C), o None si no se toca.
 
-    - `running`: el worker murió en medio del tramo. Se retoma salvo que haya
-      muerto dentro de un nodo no idempotente (N4).
+    Un run interrumpido siempre se puede retomar. También si murió en ImportToDspace: al volver a
+    correr, el nodo no reenvía un lote ya enviado (spec 020, D8).
+
+    - `running`: el worker murió en medio del tramo.
     - `queued` sin otro job en cola: el worker tomó el job y murió antes de
       marcar el run como `running` (el tramo no llegó a empezar). Sin esto el
       run quedaría en `queued` para siempre, sin job que lo ejecute.
@@ -47,12 +41,9 @@ def orphan_outcome(status: str, current_node: str | None, *, has_queued_job: boo
     - Cualquier otro estado: el run ya está cerrado o en pausa.
     """
     if status == "running":
-        message = f"El worker del pipeline dejó de responder durante el nodo {current_node or '(desconocido)'}."
-        if current_node in NON_RESUMABLE_NODES:
-            return f"{message}\n{NON_RESUMABLE_MESSAGE}", False
-        return message, True
+        return f"El worker del pipeline dejó de responder durante el nodo {current_node or '(desconocido)'}."
     if status == "queued" and not has_queued_job:
-        return "El worker del pipeline tomó el job pero dejó de responder antes de empezar el tramo.", True
+        return "El worker del pipeline tomó el job pero dejó de responder antes de empezar el tramo."
     return None
 
 

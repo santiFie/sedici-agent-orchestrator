@@ -9,7 +9,7 @@ Cubren lo que no se puede probar sin base:
 - **Reanudación:** responder la solicitud y correr otro tramo lleva el run a `succeeded`, y `work/` se borra.
 - **Rechazo:** la opción `reject` termina el run en `cancelled`.
 - **«Retomar»:** una falla deja el run `failed` y `resumable`, sin solicitudes fantasma (N1), y se puede retomar desde el último checkpoint.
-- **N4:** una falla dentro de `ImportToDspace` deja el run **no** retomable.
+- **Falla dentro de `ImportToDspace`:** el run también queda retomable, conserva `work/` (donde está el registro de envío) y, al retomarlo, termina.
 - **Run cerrado por otro proceso:** si `detect_orphan_runs` marca el run mientras el tramo sigue vivo, el tramo no pisa ese estado y «Retomar» continúa desde el checkpoint.
 
 ## Cómo correrlos

@@ -47,7 +47,7 @@ flowchart LR
 - **[e2e/](e2e/README.md):** Pruebas de extremo a extremo que ejecutan el pipeline completo ensamblado:
   - `test_metadata_curator_e2e.py`: Integración completa del agente curador con PDFs reales, almacenamiento MinIO y extracción OCR.
   - `test_pipeline_evaluation.py`: Ejecución de punta a punta hasta la generación del paquete SAF (*Simple Archive Format*).
-- **[imports/](imports/README.md):** Runner de importaciones de la plataforma contra PostgreSQL real, con un grafo de prueba con un HITL: pausa, reanudación, «Retomar» y el bloqueo de `ImportToDspace`.
+- **[imports/](imports/README.md):** Runner de importaciones de la plataforma contra PostgreSQL real, con un grafo de prueba con un HITL: pausa, reanudación, «Retomar», también después de una falla en `ImportToDspace`.
 - **[platform/](platform/README.md):** Plataforma web contra el stack real (`docker-compose.platform.yml`): login y sesiones, invitaciones, permisos y runs de diagnóstico por la cola con streaming SSE.
 
 ### Suites Adicionales en la Raíz de `tests/integration/`:

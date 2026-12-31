@@ -110,10 +110,10 @@ grafo compilado.
 
 **Independent Test**: un run huérfano o fallido en `ImportToDspace` queda retomable.
 
-- [ ] T027 [US1] Cambiar en `tests/unit/platform/test_imports_contract.py` los casos de `orphan_outcome`: devuelve solo el mensaje y no distingue `ImportToDspace`
-- [ ] T028 [US1] Aplicar D8 en `packages/platform/imports/__init__.py`, `apps/worker/pipeline_runner.py` y `apps/worker/tasks.py`, y actualizar el comentario de `current_node` en `packages/platform/db/models/runs.py`. Actualizar en el mismo commit `docs/platform/importaciones.md` (estados, N4) y `docs/platform/worker.md`
-- [ ] T029 [US1] Cambiar el caso de N4 en `tests/integration/imports/test_import_runner.py` (y su `README.md`) para que espere un run retomable, sin correrlo
-- [ ] T030 [US1] Correr la suite unitaria y comprobar que `grep -rn NON_RESUMABLE packages apps tests` no encuentra nada
+- [X] T027 [US1] Cambiar en `tests/unit/platform/test_imports_contract.py` los casos de `orphan_outcome`: devuelve solo el mensaje y no distingue `ImportToDspace`
+- [X] T028 [US1] Aplicar D8 en `packages/platform/imports/__init__.py`, `apps/worker/pipeline_runner.py` y `apps/worker/tasks.py`, y actualizar el comentario de `current_node` en `packages/platform/db/models/runs.py`. Actualizar en el mismo commit `docs/platform/importaciones.md` (estados, N4) y `docs/platform/worker.md`
+- [X] T029 [US1] Cambiar el caso de N4 en `tests/integration/imports/test_import_runner.py` (y su `README.md`) para que espere un run retomable, sin correrlo
+- [X] T030 [US1] Correr la suite unitaria y comprobar que `grep -rn NON_RESUMABLE packages apps tests` no encuentra nada
 
 **Commit 4**: `feat(platform): allow resuming runs interrupted during the DSpace import` (T027–T030).
 

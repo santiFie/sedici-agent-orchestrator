@@ -156,13 +156,13 @@ async def diagnostic_run(run_id: str, user_id: str, steps: int = 5, fail: bool =
 
 ### Runs huérfanos
 
-`detect_orphan_runs` corre cada minuto (`@queue_app.periodic`) en el worker liviano. Busca jobs de `bulk_import` en `doing` cuyo worker no manda heartbeat hace más de `APP_STALLED_WORKER_SECONDS` (60): el run pasa a `interrupted` (retomable) o a `failed` si murió dentro de `ImportToDspace`, y el job se cierra como fallido. Lo usa la plataforma porque un worker que muere de golpe (OOMKilled) no puede marcar su propio run.
+`detect_orphan_runs` corre cada minuto (`@queue_app.periodic`) en el worker liviano. Busca jobs de `bulk_import` en `doing` cuyo worker no manda heartbeat hace más de `APP_STALLED_WORKER_SECONDS` (60): el run pasa a `interrupted` (retomable) y el job se cierra como fallido. Lo usa la plataforma porque un worker que muere de golpe (OOMKilled) no puede marcar su propio run.
 
 La regla está en `packages.platform.imports.orphan_outcome`:
 
 | Estado del run | ¿Hay otro job del run en cola (`todo`)? | Qué hace |
 |---|---|---|
-| `running` | — | `interrupted`, o `failed` si murió en `ImportToDspace` |
+| `running` | — | `interrupted` |
 | `queued` | No | `interrupted`: el worker tomó el job y murió antes de marcar el run como `running`. Sin esto el run quedaría en `queued` para siempre |
 | `queued` | Sí | Nada: el job colgado es uno viejo (el worker murió después de pausar el run y alguien ya respondió). El job nuevo corre cuando se libera el lock `run:{id}` |
 | Otro | — | Nada: el run ya está cerrado o en pausa |

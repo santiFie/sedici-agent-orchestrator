@@ -81,22 +81,17 @@ def test_final_state_maps_to_run_status(values, expected):
 # ─── Runs huérfanos (detect_orphan_runs) ──────────────────────────────────────
 
 
-def test_orphan_running_run_is_resumable():
-    message, resumable = orphan_outcome("running", "Deduplicate", has_queued_job=False)
-    assert resumable is True
-    assert "Deduplicate" in message
-
-
-def test_orphan_running_inside_import_to_dspace_is_not_resumable():
-    message, resumable = orphan_outcome("running", "ImportToDspace", has_queued_job=False)
-    assert resumable is False
-    assert "DSpace" in message
+@pytest.mark.parametrize("node", ["Deduplicate", "ImportToDspace"])
+def test_orphan_running_run_is_interrupted(node):
+    """También en ImportToDspace: al retomar no reenvía el lote (spec 020)."""
+    message = orphan_outcome("running", node, has_queued_job=False)
+    assert node in message
+    assert "No se puede retomar" not in message
 
 
 def test_orphan_queued_run_without_another_job_is_interrupted():
     # El worker tomó el job y murió antes de marcar el run como running.
-    message, resumable = orphan_outcome("queued", "ImportToDspace", has_queued_job=False)
-    assert resumable is True  # el tramo no llegó a empezar: el nodo anterior no cuenta
+    message = orphan_outcome("queued", "ImportToDspace", has_queued_job=False)
     assert "antes de empezar" in message
 
 

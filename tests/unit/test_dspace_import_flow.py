@@ -35,7 +35,7 @@ import packages.clients.dspace_import as importer_module
 from packages.bulk_import.nodes.import_node import import_to_dspace
 from packages.clients.dspace import DSpaceClient
 from packages.clients.errors import ServiceNotConfigured
-from tests.unit.clients.dspace_server import PASSWORD, FakeDSpaceServer
+from tests.unit.clients.dspace_server import PASSWORD, FakeDSpaceServer, ProcessDied
 
 
 VALID_COLLECTION = "556c4151-fbb8-4b3a-84b5-d2a8eb12a19f"
@@ -560,6 +560,29 @@ async def test_import_is_never_launched_twice(dspace, base_state, script, second
 
     assert dspace.dry_runs == [False]
     assert result.get("termination", {}).get("code") == second_code
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("step", "expected_code"),
+    [("process", None), ("launch", "IMPORT_OUTCOME_UNKNOWN")],
+    ids=["process_id_known", "process_id_lost"],
+)
+async def test_resuming_an_interrupted_import_does_not_send_it_again(export_flow, dspace, base_state, step, expected_code):
+    """
+    Qué verifica: el nodo se corta con el lote ya enviado y se retoma desde el checkpoint, como hace «Retomar».
+    Por qué importa: la plataforma permite retomar un run cortado en ImportToDspace (spec 020, D8) y
+    una segunda importación duplicaría ítems.
+    """
+    await export_flow(base_state)
+    dspace.script[step] = [ProcessDied()]
+    with pytest.raises(ProcessDied):
+        await export_flow(Command(resume={"option_id": "approve"}))
+
+    result = await export_flow(None)
+
+    assert dspace.dry_runs == [True, False]
+    assert (result.get("termination") or {}).get("code") == expected_code
 
 
 @pytest.mark.asyncio

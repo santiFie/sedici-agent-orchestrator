@@ -31,8 +31,8 @@ class Run(Base):
     error: Mapped[str | None] = mapped_column(Text)
     # Thread de LangGraph asociado (lo usan los runs de grafos a partir de la fase 2).
     thread_id: Mapped[str | None] = mapped_column(String(128))
-    # Último nodo del grafo que empezó a ejecutarse. Lo usa la detección de runs
-    # huérfanos: un run que murió dentro de ImportToDspace no se puede retomar.
+    # Último nodo del grafo que empezó a ejecutarse. La detección de runs huérfanos
+    # lo informa en el mensaje de error.
     current_node: Mapped[str | None] = mapped_column(String(128))
     # Si el botón «Retomar» puede continuarlo desde el último checkpoint.
     resumable: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")

@@ -94,8 +94,8 @@ async def detect_orphan_runs(context: JobContext, timestamp: int) -> None:
     Si el worker-pipeline muere de golpe (OOMKilled, reinicio del contenedor),
     no puede marcar su propio run: el job queda en `doing` y su worker deja de
     mandar heartbeats. Este chequeo busca esos jobs, marca el run como
-    `interrupted` (se puede retomar desde el último checkpoint) o `failed` si
-    murió dentro de un nodo no idempotente (N4), y cierra el job como fallido.
+    `interrupted` (se puede retomar desde el último checkpoint) y cierra el job
+    como fallido.
     También cubre el run que quedó en `queued` porque el worker murió antes de
     empezar el tramo (ver `orphan_outcome`).
     """
@@ -108,12 +108,11 @@ async def detect_orphan_runs(context: JobContext, timestamp: int) -> None:
             queued_jobs = await job_manager.list_jobs_async(lock=f"run:{run_id}", status=Status.TODO.value)
             async with session_scope() as session:
                 run = await runs.get_run_for_update(session, uuid.UUID(run_id))
-                outcome = None
+                message = None
                 if run is not None:
-                    outcome = orphan_outcome(run.status, run.current_node, has_queued_job=bool(list(queued_jobs)))
-                if run is not None and outcome is not None:
-                    message, resumable = outcome
-                    await runs.interrupt_run(session, run, message, resumable=resumable)
+                    message = orphan_outcome(run.status, run.current_node, has_queued_job=bool(list(queued_jobs)))
+                if run is not None and message is not None:
+                    await runs.interrupt_run(session, run, message)
                     logger.warning("Run %s huérfano: %s", run_id, message)
         assert job.id is not None
         await job_manager.finish_job_by_id_async(job_id=job.id, status=Status.FAILED, delete_job=False)
