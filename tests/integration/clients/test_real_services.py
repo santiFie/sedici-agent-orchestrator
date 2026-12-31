@@ -208,28 +208,3 @@ async def test_crossref_enricher_real_lookup():
         await enricher.aclose()
 
     assert result.get("title")
-
-
-@pytest.mark.skipif(not _internet(), reason="Sin acceso a internet")
-@pytest.mark.asyncio
-async def test_enrich_metadata_node_real_providers_concurrently(tmp_path):
-    """EnrichMetadata contra Crossref real: las filas con DOI se enriquecen en paralelo y el CSV queda completo."""
-    from packages.bulk_import.nodes.enrichment_nodes import enrich_metadata_node
-
-    dois = ["10.1038/nature14539", "10.1126/science.169.3946.635", "10.1007/978-3-642-33715-4_54"]
-    csv_path = tmp_path / "generic.csv"
-    pd.DataFrame([
-        {"id": f"item_{i}", "title": "", "author": "", "date": "", "doi": doi, "issn": "", "isbn": "", "citation": ""}
-        for i, doi in enumerate(dois)
-    ]).to_csv(csv_path, index=False)
-
-    with patch("packages.bulk_import.nodes.enrichment_nodes.config.ENRICHMENT_MAX_CONCURRENCY", 3):
-        result = await enrich_metadata_node({"generic_source_csv_path": str(csv_path)})
-
-    stats = result["enrichment_stats"]
-    assert stats["total"] == 3
-    assert stats["errors"] == 0
-    assert stats["enriched_crossref"] + stats["enriched_doi_negotiation"] >= 2
-    df = pd.read_csv(csv_path, dtype=str).fillna("")
-    assert list(df["id"]) == ["item_0", "item_1", "item_2"]  # el orden de las filas no cambia
-    assert (df["title"] != "").sum() >= 2

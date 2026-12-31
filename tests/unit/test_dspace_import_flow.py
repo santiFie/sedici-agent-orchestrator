@@ -377,7 +377,7 @@ async def test_approval_shows_the_batch_summary(export_flow, fake_dspace, base_s
         "dedup_source_csv_path": _write_rows(tmp_path / "dedup_source.csv", 9),
         "reconciled_csv_path": _write_rows(tmp_path / "reconciled.csv", 6),
         "enrichment_enabled": True,
-        "enrichment_stats": {"enriched_crossref": 4, "errors": 1},
+        "enrichment_stats": {"total": 10, "enriched": 4, "errors": 1},
     }
 
     payload = _interrupt(await export_flow(state))
@@ -391,7 +391,9 @@ async def test_approval_shows_the_batch_summary(export_flow, fake_dspace, base_s
         "Descartadas como duplicadas": 3,
         "Filas que quedan para importar": 6,
     }
-    assert blocks["Enriquecimiento"]["items"] == {"enriched_crossref": 4, "errors": 1}
+    assert blocks["Enriquecimiento"]["items"] == {
+        "Filas del lote": 10, "Encontradas en los catálogos": 4, "No se pudieron consultar": 1,
+    }
 
 
 def test_batch_summary_omits_the_stages_that_did_not_run(tmp_path):

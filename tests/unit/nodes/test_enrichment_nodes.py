@@ -1,294 +1,246 @@
 """
-Tests unitarios para los nodos de Enriquecimiento (packages/bulk_import/nodes/enrichment_nodes.py).
+Tests de `EnrichMetadata` con AIRA simulada (spec 019, plan, nivel 4).
+
+Lo que el nodo garantiza con cualquier catálogo está en `test_enrichment_regression.py`. Acá: las
+diferencias aceptadas respecto de los enriquecedores propios (C1–C10), las estadísticas, el archivo de
+resultados y la reanudación.
 """
 
-import asyncio
-import os
+from __future__ import annotations
+
+import json
+from unittest.mock import patch
+
+import httpx
 import pandas as pd
-from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
-from packages.bulk_import.nodes.enrichment_nodes import (
-    EnrichmentChain,
-    EnrichmentStrategy,
-    enrich_metadata_node,
-    route_enrichment,
-)
-from packages.bulk_import.clients.enrichers.crossref_enricher import CrossrefEnricherError
-from packages.bulk_import.clients.enrichers.base_enricher import BaseEnricher, EnricherServiceError
+from packages.bulk_import.nodes.enrichment_nodes import enrich_metadata_node, route_enrichment
+from packages.clients.errors import ServiceFailed, ServiceNotConfigured, ServiceUnavailable
+from tests.fixtures.fake_aira import FakeAira
+
+COLUMNS = ["id", "title", "author", "date", "type", "doi", "isbn", "issn", "citation", "subject"]
 
 
-class TestRouteEnrichment:
-    """Verifica el enrutador condicional del subgrafo de enriquecimiento."""
-
-    def test_route_enrichment_enabled(self):
-        assert route_enrichment({"enrichment_enabled": True}) == "enrich"
-
-    def test_route_enrichment_disabled(self):
-        assert route_enrichment({"enrichment_enabled": False}) == "skip"
-        assert route_enrichment({}) == "skip"
+@pytest.fixture
+def aira():
+    fake = FakeAira()
+    with patch("packages.bulk_import.nodes.enrichment_nodes.aira_client", fake.client):
+        yield fake
 
 
-class TestEnrichMetadataNode:
-    """Verifica la ejecución de enrich_metadata_node con mocks de APIs externas."""
+@pytest.fixture
+def generic_csv(tmp_path):
+    def write(*rows: dict[str, str]):
+        path = tmp_path / "generic_source.csv"
+        pd.DataFrame(rows, columns=COLUMNS).fillna("").to_csv(path, index=False)
+        return path
 
-    @pytest.mark.asyncio
-    async def test_enrich_by_doi_crossref(self, tmp_path):
-        generic_csv = tmp_path / "generic_source.csv"
-        df_init = pd.DataFrame([
-            {
-                "id": "item_1",
-                "title": "Existing Title",
-                "author": "",
-                "date": "",
-                "doi": "10.1000/123",
-                "issn": "",
-                "isbn": "",
-                "citation": "",
-            }
-        ])
-        df_init.to_csv(generic_csv, index=False)
-
-        state = {
-            "generic_source_csv_path": str(generic_csv),
-            "enrichment_enabled": True,
-        }
-
-        mock_crossref = MagicMock(spec=BaseEnricher)
-        mock_crossref.enrich_by_doi.return_value = {
-            "title": "Crossref Title",
-            "author": "Perez, Juan",
-            "date": "2024",
-            "citation": "Revista Cientifica",
-            "doi": "10.1000/123",
-        }
-
-        with patch("packages.bulk_import.nodes.enrichment_nodes.EnricherFactory.create") as mock_factory, \
-             patch("packages.bulk_import.nodes.enrichment_nodes._check_provider_health") as mock_health:
-
-            mock_health.return_value = {
-                "crossref": True,
-                "openalex": True,
-                "doi_negotiation": True,
-                "openlibrary": True,
-            }
-            mock_factory.side_effect = lambda name: mock_crossref if name == "crossref" else MagicMock(spec=BaseEnricher)
-
-            res = await enrich_metadata_node(state)
-
-            assert res["enrichment_stats"]["enriched_crossref"] == 1
-            df_out = pd.read_csv(generic_csv)
-            assert df_out.iloc[0]["title"] == "Existing Title"  # Preservado
-            assert df_out.iloc[0]["author"] == "Perez, Juan"    # Enriquecido
-            assert str(df_out.iloc[0]["date"]) == "2024"        # Enriquecido
-
-    @pytest.mark.asyncio
-    async def test_enrichment_fallback_to_openalex_by_issn(self, tmp_path):
-        generic_csv = tmp_path / "generic_source.csv"
-        df_init = pd.DataFrame([
-            {
-                "id": "item_2",
-                "title": "",
-                "author": "",
-                "date": "",
-                "doi": "",
-                "issn": "0028-0836",
-                "isbn": "",
-                "citation": "",
-            }
-        ])
-        df_init.to_csv(generic_csv, index=False)
-
-        state = {"generic_source_csv_path": str(generic_csv)}
-
-        mock_openalex = MagicMock(spec=BaseEnricher)
-        mock_openalex.enrich_by_issn.return_value = {
-            "title": "Nature Article",
-            "author": "Smith, J.",
-            "issn": "0028-0836",
-        }
-
-        with patch("packages.bulk_import.nodes.enrichment_nodes.EnricherFactory.create") as mock_factory, \
-             patch("packages.bulk_import.nodes.enrichment_nodes._check_provider_health") as mock_health:
-
-            mock_health.return_value = {"crossref": True, "openalex": True, "doi_negotiation": True, "openlibrary": True}
-            mock_factory.side_effect = lambda name: mock_openalex if name == "openalex" else MagicMock(spec=BaseEnricher)
-
-            res = await enrich_metadata_node(state)
-
-            assert res["enrichment_stats"]["enriched_openalex"] == 1
-            df_out = pd.read_csv(generic_csv)
-            assert df_out.iloc[0]["title"] == "Nature Article"
-
-    @pytest.mark.asyncio
-    async def test_enrichment_handles_provider_errors_gracefully(self, tmp_path):
-        generic_csv = tmp_path / "generic_source.csv"
-        df_init = pd.DataFrame([
-            {
-                "id": "item_err",
-                "title": "Title",
-                "author": "",
-                "doi": "10.1000/broken_doi",
-                "issn": "",
-                "isbn": "",
-                "citation": "",
-                "date": "",
-            }
-        ])
-        df_init.to_csv(generic_csv, index=False)
-
-        state = {"generic_source_csv_path": str(generic_csv)}
-
-        mock_crossref = MagicMock(spec=BaseEnricher)
-        mock_crossref.enrich_by_doi.side_effect = CrossrefEnricherError("429 Rate Limit Exceeded")
-
-        with patch("packages.bulk_import.nodes.enrichment_nodes.EnricherFactory.create") as mock_factory, \
-             patch("packages.bulk_import.nodes.enrichment_nodes._check_provider_health") as mock_health:
-
-            mock_health.return_value = {"crossref": True, "openalex": True, "doi_negotiation": True, "openlibrary": True}
-            # Los demás proveedores no encuentran el ítem: la fila queda sin enriquecer por el error de Crossref
-            not_found = MagicMock(spec=BaseEnricher)
-            for method in ("enrich_by_doi", "enrich_by_title", "enrich_by_issn", "enrich_by_isbn"):
-                getattr(not_found, method).return_value = {}
-            mock_factory.side_effect = lambda name: mock_crossref if name == "crossref" else not_found
-
-            res = await enrich_metadata_node(state)
-
-            assert res["enrichment_stats"]["errors"] == 1
-            assert res["enrichment_stats"]["total"] == 1
-            # El archivo no se corrompe
-            assert os.path.isfile(generic_csv)
-
-    @pytest.mark.asyncio
-    async def test_missing_generic_file_reports_fatal_error(self, tmp_path):
-        """Antes de H4 quedaba en `enrichment_stats["error"]` y nadie lo leía."""
-        state = {"generic_source_csv_path": str(tmp_path / "no_existe.csv")}
-        res = await enrich_metadata_node(state)
-        assert res["termination"]["code"] == "GENERIC_CSV_MISSING"
-        assert res["termination"]["phase"] == "CrosswalkDedup"
+    return write
 
 
-class TestEnrichmentChainFallback:
-    """Un proveedor caído no corta la cadena (D21 de H6)."""
-
-    @staticmethod
-    def _chain(crossref: AsyncMock, openalex: AsyncMock) -> EnrichmentChain:
-        strategies = [
-            EnrichmentStrategy("crossref", ["doi"], "enrich_by_doi", "enriched_crossref"),
-            EnrichmentStrategy("openalex", ["title"], "enrich_by_title", "enriched_openalex"),
-        ]
-        providers = {"crossref": MagicMock(enrich_by_doi=crossref), "openalex": MagicMock(enrich_by_title=openalex)}
-        return EnrichmentChain(strategies, providers, {})
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(("found", "expected"), [
-        ({"title": "T"}, ({"title": "T"}, "enriched_openalex")),  # el siguiente proveedor la resuelve: no es un error
-        ({}, ({}, "errors")),                                     # nadie la resolvió y uno falló
-    ])
-    async def test_next_strategy_runs_after_a_service_error(self, found, expected):
-        chain = self._chain(AsyncMock(side_effect=EnricherServiceError("Crossref", "503")), AsyncMock(return_value=found))
-        assert await chain.enrich(pd.Series({"doi": "10.1/x", "title": "T"})) == expected
-
-    @pytest.mark.asyncio
-    async def test_not_found_is_skipped_not_an_error(self):
-        chain = self._chain(AsyncMock(return_value={}), AsyncMock(return_value={}))
-        assert await chain.enrich(pd.Series({"doi": "10.1/x", "title": "T"})) == ({}, "skipped")
+async def _run(path) -> tuple[dict, list[dict]]:
+    result = await enrich_metadata_node({"generic_source_csv_path": str(path), "enrichment_enabled": True})
+    return result, pd.read_csv(path, dtype=str, keep_default_na=False).to_dict("records")
 
 
-class TestEnrichMetadataConcurrency:
-    """Verifica la concurrencia acotada del nodo (semáforo global)."""
+def _stats(**counts: int) -> dict[str, int]:
+    keys = ("enriched", "partial", "not_found", "isbn_mismatch", "skipped", "errors")
+    return {"total": sum(counts.values()), **{key: counts.get(key, 0) for key in keys}}
 
-    @staticmethod
-    def _write_rows(path, count: int) -> None:
-        pd.DataFrame([
-            {"id": f"item_{i}", "title": "", "author": "", "date": "", "doi": f"10.1000/{i}", "issn": "", "isbn": "", "citation": ""}
-            for i in range(count)
-        ]).to_csv(path, index=False)
 
-    @pytest.mark.asyncio
-    async def test_concurrency_is_bounded_and_results_match_rows(self, tmp_path):
-        """Nunca hay más de `ENRICHMENT_MAX_CONCURRENCY` filas en vuelo, y cada fila recibe sus propios datos."""
-        import asyncio
+def _results(path) -> list[dict]:
+    lines = [json.loads(line) for line in open(path, encoding="utf-8")]
+    return [line for line in lines if "row" in line]
 
-        generic_csv = tmp_path / "generic_source.csv"
-        self._write_rows(generic_csv, 8)
-        in_flight = 0
-        peak = 0
 
-        async def by_doi(doi, schema="generic"):
-            nonlocal in_flight, peak
-            in_flight += 1
-            peak = max(peak, in_flight)
-            # Las filas pares tardan más: terminan en otro orden que el del CSV
-            await asyncio.sleep(0.02 if doi.endswith(("0", "2", "4", "6")) else 0.0)
-            in_flight -= 1
-            return {"title": f"Titulo {doi}"}
+def test_route_enrichment():
+    assert route_enrichment({"enrichment_enabled": True}) == "enrich"
+    assert route_enrichment({"enrichment_enabled": False}) == "skip"
+    assert route_enrichment({}) == "skip"
 
-        mock_crossref = MagicMock(spec=BaseEnricher)
-        mock_crossref.enrich_by_doi.side_effect = by_doi
 
-        with patch("packages.bulk_import.nodes.enrichment_nodes.EnricherFactory.create") as mock_factory, \
-             patch("packages.bulk_import.nodes.enrichment_nodes._check_provider_health") as mock_health, \
-             patch("packages.bulk_import.nodes.enrichment_nodes.config.ENRICHMENT_MAX_CONCURRENCY", 3):
-            mock_health.return_value = {"crossref": True, "openalex": True, "doi_negotiation": True, "openlibrary": True}
-            mock_factory.side_effect = lambda name: mock_crossref if name == "crossref" else MagicMock(spec=BaseEnricher)
+# ---------------------------------------------------------------------------
+# Diferencias aceptadas respecto de los enriquecedores propios
+# ---------------------------------------------------------------------------
 
-            res = await enrich_metadata_node({"generic_source_csv_path": str(generic_csv)})
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row", [
+    {"id": "1", "issn": "0028-0836"},                               # C1: identifica a la revista
+    {"id": "1", "title": "Array programming", "issn": "0028-0836"},  # C2: el título no alcanza
+], ids=["C1 issn", "C2 título"])
+async def test_rows_without_identifier_are_not_looked_up(aira, generic_csv, row):
+    result, (after,) = await _run(generic_csv(row))
+    assert after == {**dict.fromkeys(COLUMNS, ""), **row}
+    assert result["enrichment_stats"] == _stats(skipped=1)
+    assert aira.enrich_calls == aira.resolve_calls == []
 
-        assert peak == 3
-        assert res["enrichment_stats"]["enriched_crossref"] == 8
-        df_out = pd.read_csv(generic_csv)
-        assert list(df_out["title"]) == [f"Titulo 10.1000/{i}" for i in range(8)]
 
-    @pytest.mark.asyncio
-    async def test_unexpected_error_in_one_row_stops_the_node(self, tmp_path):
-        """
-        Un bug (excepción no prevista) ya no se esconde en `errors`: escapa (nivel 3), las demás
-        filas se cancelan, los clientes se cierran y el CSV no se toca.
-        """
-        generic_csv = tmp_path / "generic_source.csv"
-        self._write_rows(generic_csv, 3)
-        original = generic_csv.read_bytes()
-        finished: list[str] = []
+@pytest.mark.asyncio
+async def test_c3_isbn_with_title_is_looked_up_by_isbn(aira, generic_csv):
+    aira.works = {"9781439840955": {"title": "Bayesian Data Analysis: Third Edition", "authors": ["Andrew Gelman"]}}
+    _, (after,) = await _run(generic_csv({"id": "1", "title": "Bayesian Data Analysis", "isbn": "9781439840955"}))
+    assert after["author"] == "Andrew Gelman"
+    assert aira.resolve_calls == []
 
-        async def by_doi(doi, schema="generic"):
-            if doi == "10.1000/1":
-                raise KeyError("respuesta inesperada")
-            await asyncio.sleep(0.2)
-            finished.append(doi)
-            return {"title": "Ok"}
 
-        mock_crossref = MagicMock(spec=BaseEnricher)
-        mock_crossref.enrich_by_doi.side_effect = by_doi
+@pytest.mark.asyncio
+async def test_c4_c5_c8_values_come_as_the_catalog_reports_them(aira, generic_csv):
+    aira.works = {"10.1/a": {
+        "title": "T", "authors": ["Charles R. Harris"], "document_type": "article", "subjects": ["Computer Science"],
+    }}
+    _, (after,) = await _run(generic_csv({"id": "1", "title": "T", "doi": "10.1/a"}))
+    assert (after["author"], after["type"], after["subject"]) == ("Charles R. Harris", "article", "")
 
-        with patch("packages.bulk_import.nodes.enrichment_nodes.EnricherFactory.create") as mock_factory, \
-             patch("packages.bulk_import.nodes.enrichment_nodes._check_provider_health") as mock_health:
-            mock_health.return_value = {"crossref": True, "openalex": True, "doi_negotiation": True, "openlibrary": True}
-            mock_factory.side_effect = lambda name: mock_crossref if name == "crossref" else MagicMock(spec=BaseEnricher)
 
-            with pytest.raises(KeyError):
-                await enrich_metadata_node({"generic_source_csv_path": str(generic_csv)})
+@pytest.mark.asyncio
+async def test_c7_missing_doi_stays_empty(aira, generic_csv):
+    aira.works = {"9781439840955": {"title": "T", "authors": ["A B"]}}
+    _, (after,) = await _run(generic_csv({"id": "1", "title": "T", "isbn": "9781439840955"}))
+    assert (after["author"], after["doi"]) == ("A B", "")
 
-        await asyncio.sleep(0.3)
-        assert finished == []
-        assert mock_crossref.aclose.await_count == 1
-        assert generic_csv.read_bytes() == original
 
-    @pytest.mark.asyncio
-    async def test_provider_clients_are_closed(self, tmp_path):
-        """Los clientes HTTP de los proveedores se cierran al terminar el nodo."""
-        generic_csv = tmp_path / "generic_source.csv"
-        self._write_rows(generic_csv, 1)
-        providers = {}
+@pytest.mark.asyncio
+@pytest.mark.parametrize("row, status, consulted", [
+    # El tipo dice que es una parte: ni se consulta
+    ({"type": "Capítulo de libro", "title": "La subjetividad cartesiana"}, "no_identifier", []),
+    # El tipo no lo dice (SEDICI usa «Libro» también para capítulos): lo descarta el título
+    ({"type": "Libro", "title": "La subjetividad cartesiana"}, "isbn_mismatch", ["978-1"]),
+    # Sin título no hay con qué comparar
+    ({"type": "Libro"}, "confirmed", ["978-1"]),
+], ids=["por el tipo", "por el título", "sin título"])
+async def test_c10_isbn_of_the_volume_is_not_applied_to_a_chapter(aira, generic_csv, row, status, consulted):
+    aira.works = {"978-1": {"title": "Introducción a la filosofía", "authors": ["Editor Del Libro"]}}
+    result, (after,) = await _run(generic_csv({"id": "1", "isbn": "978-1", **row}))
+    (line,) = _results(result["enrichment_results_path"])
+    assert (line["status"], aira.queries) == (status, consulted)
+    assert after["author"] == ("Editor Del Libro" if status == "confirmed" else "")
+    assert bool(line["completed"]) == (status == "confirmed")
 
-        def create(name):
-            providers[name] = MagicMock(spec=BaseEnricher)
-            providers[name].enrich_by_doi.return_value = {}
-            return providers[name]
 
-        with patch("packages.bulk_import.nodes.enrichment_nodes.EnricherFactory.create", side_effect=create), \
-             patch("packages.bulk_import.nodes.enrichment_nodes._check_provider_health") as mock_health:
-            mock_health.return_value = {"crossref": True, "openalex": True, "doi_negotiation": True, "openlibrary": True}
-            await enrich_metadata_node({"generic_source_csv_path": str(generic_csv)})
+@pytest.mark.asyncio
+async def test_title_is_not_compared_when_the_doi_matches(aira, generic_csv):
+    """El catálogo puede tener el título en otro idioma. El archivo guarda los dos, para medirlo."""
+    aira.works = {"10.1/a": {"title": "Fern morphogenesis", "authors": ["A B"]}}
+    result, (after,) = await _run(generic_csv({"id": "1", "title": "Morfogénesis de helechos", "doi": "10.1/a"}))
+    assert (after["author"], after["title"]) == ("A B", "Morfogénesis de helechos")
+    (line,) = _results(result["enrichment_results_path"])
+    assert (line["source_title"], line["metadata"]["title"]) == ("Morfogénesis de helechos", "Fern morphogenesis")
 
-        assert providers and all(p.aclose.await_count == 1 for p in providers.values())
+
+# ---------------------------------------------------------------------------
+# Estadísticas y archivo de resultados
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_stats_are_exclusive_and_sum_the_total(aira, generic_csv):
+    aira.works = {
+        "D1": {"authors": ["A"]}, "D2": {"status": "PARTIAL", "authors": ["B"]}, "D3": {"status": "ERROR"},
+        "I1": {"title": "Otra obra completamente distinta"},
+    }
+    result, rows = await _run(generic_csv(
+        *({"id": key, "title": "Un título", "doi": key} for key in ("D1", "D2", "D3", "D4")),
+        {"id": "I1", "title": "Un título", "isbn": "I1"}, {"id": "X", "title": "Un título"},
+    ))
+    stats = result["enrichment_stats"]
+    assert stats == _stats(enriched=1, partial=1, errors=1, not_found=1, isbn_mismatch=1, skipped=1)
+    assert stats["total"] == sum(value for key, value in stats.items() if key != "total") == len(rows)
+    assert [row["author"] for row in rows] == ["A", "B", "", "", "", ""]
+
+
+@pytest.mark.asyncio
+async def test_results_file_says_what_was_completed(aira, generic_csv):
+    aira.works = {"10.1/a": {"title": "Del catálogo", "authors": ["A", "B"], "year": 2020}}
+    path = generic_csv({"id": "1", "title": "Propio", "doi": "10.1/a"}, {"id": "2", "title": "T"})
+    result, _ = await _run(path)
+    assert result["enrichment_results_path"] == str(path.parent / "enrichment_results.jsonl")
+    lines = {line["row"]: line for line in _results(result["enrichment_results_path"])}
+    assert lines[0]["completed"] == {"author": "A || B", "date": "2020"}
+    assert (lines[0]["status"], lines[0]["identifier"], lines[0]["sources_matched"]) == ("confirmed", "doi", ["crossref"])
+    assert (lines[1]["status"], lines[1]["completed"], lines[1]["metadata"]) == ("no_identifier", {}, None)
+
+
+@pytest.mark.asyncio
+async def test_untouched_csv_is_not_rewritten(aira, generic_csv):
+    path = generic_csv({"id": "1", "title": "T", "doi": "10.1/no"})
+    path.write_bytes(path.read_bytes().replace(b"\n", b"\r\n"))
+    before = path.read_bytes()
+    await _run(path)
+    assert path.read_bytes() == before
+
+
+# ---------------------------------------------------------------------------
+# Fallas y reanudación
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure, expected", [
+    (httpx.ConnectError("caída"), ServiceUnavailable), (500, ServiceFailed),
+])
+async def test_failures_escape_and_keep_the_csv(aira, generic_csv, failure, expected):
+    path = generic_csv({"id": "1", "title": "T", "doi": "10.1/a"})
+    before = path.read_bytes()
+    aira.failures = [failure]
+    with pytest.raises(expected):
+        await _run(path)
+    assert path.read_bytes() == before and aira.closed
+
+
+@pytest.mark.asyncio
+async def test_missing_url_is_reported_by_the_client(aira, generic_csv):
+    with patch("packages.bulk_import.nodes.enrichment_nodes.aira_client", lambda: aira.client("")):
+        with pytest.raises(ServiceNotConfigured):
+            await _run(generic_csv({"id": "1", "title": "T", "doi": "10.1/a"}))
+
+
+def _many(count: int = 120) -> list[dict[str, str]]:
+    return [{"id": str(i), "title": f"T{i}", "doi": f"D{i}"} for i in range(count)]
+
+
+@pytest.mark.asyncio
+async def test_retry_only_asks_for_the_missing_batches(aira, generic_csv):
+    """Falla la tercera tanda: la segunda corrida pide solo esa y el resultado es el de una sin fallas."""
+    aira.works = {f"D{i}": {"authors": [f"Autor {i}"]} for i in range(120)}
+    path = generic_csv(*_many())
+    aira.failures = [None, None, httpx.ReadTimeout("demora")]
+    with pytest.raises(ServiceUnavailable):
+        await _run(path)
+    assert len(aira.queries) == 120
+
+    aira.enrich_calls.clear()
+    result, rows = await _run(path)
+    assert aira.queries == [f"D{i}" for i in range(100, 120)]
+    assert [row["author"] for row in rows] == [f"Autor {i}" for i in range(120)]
+    assert result["enrichment_stats"] == _stats(enriched=120)
+
+
+@pytest.mark.asyncio
+async def test_rerun_after_writing_the_csv_does_not_ask_again(aira, generic_csv):
+    """El proceso muere después de escribir el CSV: la corrida siguiente conserva qué se había completado."""
+    aira.works = {"10.1/a": {"authors": ["A"]}}
+    path = generic_csv({"id": "1", "title": "T", "doi": "10.1/a"})
+    first, rows = await _run(path)
+    lines = _results(first["enrichment_results_path"])
+    assert await _run(path) == (first, rows)
+    assert _results(first["enrichment_results_path"]) == lines
+    assert aira.queries == ["10.1/a"]
+
+
+@pytest.mark.asyncio
+async def test_rows_with_error_are_asked_again(aira, generic_csv):
+    aira.works = {"D1": {"status": "ERROR"}, "D2": {"authors": ["B"]}}
+    path = generic_csv({"id": "1", "title": "T", "doi": "D1"}, {"id": "2", "title": "T", "doi": "D2"})
+    await _run(path)
+    aira.works["D1"] = {"authors": ["A"]}
+    result, rows = await _run(path)
+    assert aira.queries == ["D1", "D2", "D1"]
+    assert [row["author"] for row in rows] == ["A", "B"]
+    assert result["enrichment_stats"] == _stats(enriched=2)
+
+
+@pytest.mark.asyncio
+async def test_results_of_another_csv_are_not_reused(aira, generic_csv):
+    aira.works = {"D1": {"authors": ["A"]}, "D2": {"authors": ["B"]}}
+    await _run(generic_csv({"id": "1", "title": "T", "doi": "D1"}))
+    _, (row,) = await _run(generic_csv({"id": "1", "title": "T", "doi": "D2"}))
+    assert (row["author"], aira.queries) == ("B", ["D1", "D2"])

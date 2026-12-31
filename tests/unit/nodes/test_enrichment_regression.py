@@ -2,8 +2,8 @@
 Red de regresión del enriquecimiento (spec 019, plan, nivel 1).
 
 Fija lo que `EnrichMetadata` garantiza sin nombrar al servicio que consulta. Los casos describen
-qué obras conoce el catálogo (`Work`) y el fixture `catalog` lo traduce al servicio de turno: hoy,
-dobles de los enriquecedores propios; con AIRA, su API simulada.
+qué obras conoce el catálogo (`Work`) y el fixture `catalog` lo traduce al servicio de turno. Se escribió
+contra los enriquecedores propios y pasó sin cambios al reemplazarlos por AIRA.
 
 Al cambiar de servicio se reescribe **solo** la sección «Adaptador del catálogo». Si hay que tocar
 un caso o una aserción, el cambio rompió una garantía, o es una diferencia que el plan tiene que
@@ -14,11 +14,10 @@ Todas las filas que se enriquecen tienen DOI o ISBN: la búsqueda por título ca
 
 from __future__ import annotations
 
-import asyncio
 import csv
 import io
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 from unittest.mock import AsyncMock, patch
@@ -38,6 +37,7 @@ from packages.bulk_import.nodes.target_crosswalk_agent.node import (
     generate_sedici_target_crosswalk_config,
 )
 from packages.bulk_import.subgraphs.enrichment import build_enrichment_subgraph
+from tests.fixtures.fake_aira import FakeAira
 
 
 @dataclass(frozen=True)
@@ -58,67 +58,42 @@ class Work:
 # Adaptador del catálogo: lo único que cambia con el servicio
 # ---------------------------------------------------------------------------
 
-_ENRICHMENT = "packages.bulk_import.nodes.enrichment_nodes"
+class Catalog(FakeAira):
+    """Catálogo simulado: AIRA, con las obras cargadas como `Work`."""
 
-
-@dataclass
-class Catalog:
-    """Catálogo simulado. `queries` guarda los identificadores consultados."""
-
-    works: list[Work] = field(default_factory=list)
-    queries: list[str] = field(default_factory=list)
     crash_on: Optional[str] = None      # identificador cuya consulta lanza una excepción no prevista
-    slowest_first: bool = False         # las primeras respuestas llegan últimas
-    closed: bool = False
+    slowest_first = False               # las primeras respuestas llegan últimas
 
+    def __init__(self) -> None:
+        super().__init__()
+        self.on_request = self._crash
+        self._works: list[Work] = []
 
-def _generic_columns(work: Work) -> dict[str, Any]:
-    """La obra, como la devuelve un enriquecedor con `schema="generic"`."""
-    columns = {
-        "title": work.title, "author": " || ".join(work.authors), "date": work.year,
-        "citation": work.journal, "issn": work.issn, "type": work.type,
-    }
-    return {name: value for name, value in columns.items() if value not in (None, "")}
+    @property
+    def works(self) -> dict[str, dict[str, Any]]:
+        self.reverse = self.slowest_first
+        return {
+            identifier: {
+                "title": work.title or "", "authors": list(work.authors), "year": int(work.year) if work.year else None,
+                "journal": work.journal, "issn": work.issn, "document_type": work.type,
+            }
+            for work in self._works for identifier in (work.doi, work.isbn) if identifier
+        }
 
+    @works.setter
+    def works(self, works: Any) -> None:
+        self._works = list(works)
 
-class _FakeProvider:
-    """Doble de un enriquecedor propio: solo responde por los identificadores que le tocan."""
-
-    def __init__(self, catalog: Catalog, name: str) -> None:
-        self._catalog, self._name = catalog, name
-
-    async def _find(self, key: str, value: str) -> dict[str, Any]:
-        catalog = self._catalog
-        catalog.queries.append(value)
-        if value == catalog.crash_on:
+    def _crash(self, items: list[dict[str, Any]]) -> None:
+        if self.crash_on and self.crash_on in {item.get("doi") or item.get("isbn") for item in items}:
             raise KeyError("respuesta inesperada")
-        if catalog.slowest_first:
-            await asyncio.sleep(0.03 / len(catalog.queries))
-        return next((_generic_columns(work) for work in catalog.works if getattr(work, key) == value), {})
-
-    async def enrich_by_doi(self, doi: str, schema: str = "generic") -> dict[str, Any]:
-        return await self._find("doi", doi) if self._name == "crossref" else {}
-
-    async def enrich_by_isbn(self, isbn: str, schema: str = "generic") -> dict[str, Any]:
-        return await self._find("isbn", isbn) if self._name == "openlibrary" else {}
-
-    async def enrich_by_title(self, title: str, schema: str = "generic") -> dict[str, Any]:
-        return {}
-
-    async def enrich_by_issn(self, issn: str, schema: str = "generic") -> dict[str, Any]:
-        return {}
-
-    async def aclose(self) -> None:
-        self._catalog.closed = True
 
 
 @pytest.fixture
 def catalog():
     """Catálogo vacío, ya conectado al nodo: cada test le carga sus obras."""
     fake = Catalog()
-    health = {name: True for name in ("crossref", "openalex", "doi_negotiation", "openlibrary")}
-    with patch(f"{_ENRICHMENT}.EnricherFactory.create", side_effect=lambda name: _FakeProvider(fake, name)), \
-         patch(f"{_ENRICHMENT}._check_provider_health", return_value=health):
+    with patch("packages.bulk_import.nodes.enrichment_nodes.aira_client", fake.client):
         yield fake
 
 

@@ -9,6 +9,9 @@ DEDUPLICATOR_PATH := /home/santi/Documentos/Prebi/Modulo-Nacho/Backend
 DEDUPLICATOR_COMPOSE := docker compose -f "$(DEDUPLICATOR_PATH)/docker-compose.yml"
 DSPACE_COMPOSE := docker compose -f "/home/santi/Documentos/Prebi/DSpace/docker/docker-compose.yml"
 METADATA_EXTRACTOR_PATH := /home/santi/Documentos/Prebi/extraccion_metadatos
+AIRA_PATH := /home/santi/Documentos/Prebi/AIRA
+# Solo la API de AIRA, en el 8020: su puerto por defecto (8000) es el del deduplicador
+AIRA_COMPOSE := AIRA_API_PORT=8020 docker compose -f "$(AIRA_PATH)/docker-compose.yml"
 METADATA_EXTRACTOR_COMPOSE := docker compose -f "$(METADATA_EXTRACTOR_PATH)/api/app/docker-compose.yml"
 
 # ─── Levantar todo ────────────────────────────────────────────────────────────
@@ -25,6 +28,8 @@ up:
 	git -C "$(METADATA_EXTRACTOR_PATH)" checkout develop
 	@echo "▶  Starting Metadata Extractor..."
 	$(METADATA_EXTRACTOR_COMPOSE) up -d
+	@echo "▶  Starting AIRA (enriquecimiento)..."
+	$(AIRA_COMPOSE) up -d citas-extractor
 	@echo "▶  Starting local LangGraph Platform..."
 	LANGGRAPH_STARTUP_TIMEOUT=30 langgraph dev
 
@@ -57,6 +62,8 @@ down:
 	$(DSPACE_COMPOSE) stop
 	@echo "▶  Stopping ORCHESTRATOR MCP..."
 	$(METADATA_EXTRACTOR_COMPOSE) stop
+	@echo "▶  Stopping AIRA..."
+	$(AIRA_COMPOSE) stop citas-extractor
 
 # ─── Logs en tiempo real ──────────────────────────────────────────────────────
 logs:

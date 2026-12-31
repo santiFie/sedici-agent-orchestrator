@@ -32,8 +32,7 @@ tests/
     │   └── test_export_subgraph.py          ← Subgrafo ExportSubgraph (LLM, Crosswalk, SAF y DSpace reales)
     ├── nodes/                            ← Tests de integración para nodos individuales
     │   ├── test_curation_node.py         ← Nodo curate_metadata_node (PDF curation)
-    │   ├── test_pdf_ingest_node.py       ← Nodo pdf_ingest_node (MinIO + Metadata Extractor)
-    │   └── test_enrichment_node.py       ← Nodo enrich_metadata_node y route_enrichment
+    │   └── test_pdf_ingest_node.py       ← Nodo pdf_ingest_node (MinIO + Metadata Extractor)
     ├── test_graph_steps.py               ← Integración secuencial de nodos legacy (pendiente actualización)
     ├── test_metadata_curator_agent.py    ← Suite de 3 niveles del Agente Curador (Sintético, Dataset Eval, E2E MinIO/OCR)
     ├── test_pipeline_evaluation.py       ← Evaluación del pipeline completo en LangSmith
@@ -195,18 +194,6 @@ pytest tests/ -v
 | **Nodo cubierto** | `pdf_ingest_node` (`core/nodes/ingest_nodes.py`) |
 | **Qué testea** | Conexión e ingesta desde MinIO (bucket `importacion`), invocación del MCP Metadata Extractor, extracción de textos/metadatos y generación de `source_from_pdfs.csv`. |
 | **Dependencias externas** | MinIO (`localhost:9003`), Metadata Extractor MCP (`http://localhost:9604/mcp`), Docker (`aistor`), Groq API Key. Se salta automáticamente si la infra no está disponible. |
-| **Veredicto** | ✅ **Conservar** |
-
----
-
-#### `integration/nodes/test_enrichment_node.py`
-
-| Campo | Detalle |
-|-------|---------|
-| **Tipo** | Test de integración / funcionalidad de nodo |
-| **Nodo cubierto** | `enrich_metadata_node` y `route_enrichment` (`core/nodes/enrichment_nodes.py`) |
-| **Qué testea** | Enrutador condicional de enriquecimiento y completado de metadatos in-place sobre el CSV genérico (`generic_source_csv_path`). |
-| **Dependencias externas** | Mocks de clientes de enriquecimiento (aislado, rápido). |
 | **Veredicto** | ✅ **Conservar** |
 
 ---

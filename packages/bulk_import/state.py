@@ -106,8 +106,9 @@ class State(TypedDict):
     minio_prefix: NotRequired[str]    # Prefijo (carpeta) dentro del bucket
 
     # --- Enriquecimiento de Metadatos ---
-    enrichment_enabled: NotRequired[bool]         # Habilita el enriquecimiento post-deduplicación
-    enrichment_stats: NotRequired[dict]           # Estadísticas: {total, enriched, skipped, errors} TODO: Revisar si esto es necesario
+    enrichment_enabled: NotRequired[bool]         # Habilita el enriquecimiento con AIRA, antes de la deduplicación
+    enrichment_stats: NotRequired[dict]           # Filas por resultado: {total, enriched, partial, not_found, isbn_mismatch, skipped, errors}, o {total, omitted}
+    enrichment_results_path: NotRequired[Optional[str]]  # JSONL con lo que se encontró y se completó en cada fila; None si se siguió sin AIRA
 
     # --- Control del Pipeline ---
     pipeline_status: NotRequired[Literal["running", "paused_for_review", "failed", "completed"]]

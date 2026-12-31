@@ -113,6 +113,7 @@ services:
       # usa localhost porque lo lee langgraph dev en el host.
       DSPACE_BASE_URL: ${PIPELINE_DSPACE_BASE_URL:-http://host.docker.internal:8080/server}
       CROSSWALK_API_URL: ${PIPELINE_CROSSWALK_API_URL:-http://host.docker.internal:8000}
+      AIRA_API_URL: ${PIPELINE_AIRA_API_URL:-http://host.docker.internal:8020}
       MINIO_ENDPOINT: ${PIPELINE_MINIO_ENDPOINT:-host.docker.internal:9003}
       METADATA_EXTRACTOR_API_URL: ${PIPELINE_METADATA_EXTRACTOR_API_URL:-${METADATA_EXTRACTOR_API_URL:-}}
       # Regex de separadores aprobados, persistentes en el volumen compartido

@@ -31,6 +31,7 @@ from packages.bulk_import.errors.classifiers import (
     Classifier,
     classify_artifact,
     classify_deduplicate,
+    classify_enrichment,
     classify_llm,
     classify_pdf_ingest,
     crosswalk_classifier,
@@ -39,6 +40,7 @@ from packages.bulk_import.errors.classifiers import (
 )
 from packages.bulk_import.errors.intent import Intent, IntentKind
 from packages.bulk_import.errors.transient import is_transient
+from packages.bulk_import.utils.config import config
 
 
 class NodeKind(str, Enum):
@@ -105,6 +107,11 @@ _CROSSWALK_TIMEOUT = TimeoutPolicy(run_timeout=420)  # poll_timeout por defecto:
 # propio `stall_timeout` (120 s como mínimo) y un error con el `job_id`.
 _DEDUP_TIMEOUT = TimeoutPolicy(idle_timeout=1800, refresh_on="heartbeat")
 
+# Los nodos que consultan AIRA trabajan por tandas y laten al terminar cada una: el tope es por tanda, no
+# por lote. Una tanda de `/enrich` hace hasta dos solicitudes (por DOI y, para los que no están, por ISBN).
+# Vence antes el tiempo de espera del cliente, que da un error con más información.
+_ENRICHMENT_TIMEOUT = TimeoutPolicy(idle_timeout=2 * config.AIRA_REQUEST_TIMEOUT + 60, refresh_on="heartbeat")
+
 # DSpace (F4, opción A): el cliente es síncrono y corre en un hilo con
 # `asyncio.to_thread`. Al vencer el deadline el nodo termina, pero el hilo sigue
 # hasta que vuelva su request; cada request tiene su propio timeout
@@ -156,7 +163,11 @@ _PROFILES: dict[str, NodeProfile] = {
     ),
     "BypassSourceCrosswalk":         NodeProfile(_CROSSWALK_DEDUP, NodeKind.LOCAL),
     "EnrichmentSubgraph":            NodeProfile(_CROSSWALK_DEDUP, NodeKind.SUBGRAPH),
-    "EnrichMetadata":                NodeProfile(_CROSSWALK_DEDUP, NodeKind.EXTERNAL),
+    # `continue_to`: seguir sin AIRA sale del subgrafo, y el lote continúa en `MapSediciToGeneric`
+    "EnrichMetadata":                NodeProfile(
+        _CROSSWALK_DEDUP, NodeKind.EXTERNAL, classifier=classify_enrichment, review=True, continue_to=END,
+        timeout=_ENRICHMENT_TIMEOUT,
+    ),
     "MapSediciToGeneric":            NodeProfile(
         _CROSSWALK_DEDUP, NodeKind.EXTERNAL,
         classifier=_crosswalk_with_artifacts("repository_csv_path", "sedici_crosswalk_config"), review=True,

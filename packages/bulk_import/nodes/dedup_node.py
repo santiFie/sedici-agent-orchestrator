@@ -32,12 +32,12 @@ import os
 from typing import Any, Callable, Mapping
 
 import pandas as pd
-from langgraph.runtime import get_runtime
 from langsmith import traceable
 
 from packages.bulk_import.clients.backend import deduplicator_client
 from packages.bulk_import.errors.report import build_error, clear_error, report
 from packages.bulk_import.nodes.crosswalk_nodes import _save_csv
+from packages.bulk_import.utils.heartbeat import node_heartbeat
 from packages.clients.job_record import JobRecordStore
 
 logger = logging.getLogger(__name__)
@@ -114,16 +114,8 @@ def dedup_input_path(state: Mapping[str, Any], target: str) -> str:
 
 
 def _heartbeat() -> Callable[[float], None]:
-    """
-    Callback de progreso que late en el `idle_timeout` del nodo.
-
-    Fuera de un grafo (llamada directa al nodo, `run_pipeline_until_step`) no hay runtime y el
-    callback no hace nada.
-    """
-    try:
-        beat = get_runtime().heartbeat
-    except Exception:  # noqa: BLE001 - sin contexto de ejecución de LangGraph
-        return lambda _progress: None
+    """Callback de progreso que late en el `idle_timeout` del nodo."""
+    beat = node_heartbeat()
     return lambda _progress: beat()
 
 

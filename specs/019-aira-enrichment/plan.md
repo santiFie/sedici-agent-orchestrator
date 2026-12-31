@@ -174,8 +174,8 @@ interrupt llega a la raíz, vuelve a pausar al reintentar y continúa en el padr
 
 **D8. Tandas y tiempos**, según la medición de la guía: 50 ítems en `/enrich`, 25 en `/resolve` y
 300 s de espera. Los tamaños son constantes del cliente; el tiempo se puede cambiar con
-`AIRA_REQUEST_TIMEOUT`. El nodo late al terminar cada tanda y su `idle_timeout` es el tiempo de espera
-más 60 s. 300 búsquedas en `/resolve` tardan unos 16 minutos: por eso D7 guarda cada tanda.
+`AIRA_REQUEST_TIMEOUT`. El nodo late al terminar cada tanda. Una tanda de `/enrich` puede hacer
+dos solicitudes (DOI y después ISBN), así que su `idle_timeout` es dos veces el tiempo de espera más 60 s. 300 búsquedas en `/resolve` tardan unos 16 minutos: por eso D7 guarda cada tanda.
 
 **D9. Estadísticas**, con categorías excluyentes:
 
@@ -246,8 +246,17 @@ recibiría los autores del libro, el mismo defecto que el ISSN con la revista. P
 
 - si el `type` de la fila es un capítulo o una ponencia, no se busca por ISBN: cuenta como fila sin
   identificador;
-- si la fila tiene título y el del catálogo es otro, no se aplica nada: `isbn_mismatch`. Se compara la
-  proporción de palabras compartidas, sin contar el subtítulo.
+- si la fila tiene título y el del catálogo es otro, no se aplica nada: `isbn_mismatch`. Se comparan las
+  palabras compartidas sobre el total, sin artículos ni preposiciones, con y sin el subtítulo.
+
+Medido el 31/12/2026:
+
+- **SEDICI:** de 90 filas con ISBN, 81 son capítulos, ponencias o resúmenes. AIRA encontró 5, y las 5 eran el
+  volumen que contiene a la obra. El `type` no alcanza para detectarlas: los capítulos tienen `dc.type`
+  «Libro».
+- **Umbral:** con 107 libros de Crossref consultados por ISBN (AIRA los resuelve con OpenLibrary), 0,6
+  descarta 4 y no acepta ninguno de los 11.342 pares de libros distintos ni los 5 volúmenes de SEDICI. Con
+  0,5 descarta 3 y acepta 2 equivocados.
 
 Con el DOI no se hace esa comparación, porque el catálogo puede tener el título en otro idioma. El archivo
 de resultados guarda ambos para medirlo.
@@ -392,5 +401,4 @@ Los tests unitarios quedan en verde en cada commit. Al final se corre una vez `m
 - **Cupo de OpenAlex.** `/resolve` gasta una o dos búsquedas por fila: unas 100 al día sin API key y 1.000
   con ella. Con D4, las 1.000 filas de DOAJ gastan entre 70 y 140. `OPENALEX_API_KEY` tiene que estar en el
   `.env` de AIRA.
-- **El umbral de título de D15 no está medido.** Se fija con libros reales antes del commit 5.
 - **AIRA no tiene autenticación.** Solo debe publicarse en la red interna.

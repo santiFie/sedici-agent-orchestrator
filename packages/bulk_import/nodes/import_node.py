@@ -201,6 +201,19 @@ _SUMMARY_LABELS = {
 }
 
 
+# Etiquetas del bloque "Enriquecimiento": claves de `enrichment_stats`
+_ENRICHMENT_LABELS = {
+    "total": "Filas del lote",
+    "enriched": "Encontradas en los catálogos",
+    "partial": "Encontradas, pero algún catálogo no respondió",
+    "not_found": "No están en los catálogos",
+    "isbn_mismatch": "Descartadas: el ISBN es de otra obra",
+    "skipped": "Sin DOI ni ISBN",
+    "errors": "No se pudieron consultar",
+    "omitted": "Sin enriquecer por decisión del operador",
+}
+
+
 def _batch_summary_blocks(summary: BatchSummary) -> list[KeyValueBlock]:
     """Bloques de evidencia del resumen; se omiten las etapas que no corrieron."""
     items = {
@@ -210,7 +223,10 @@ def _batch_summary_blocks(summary: BatchSummary) -> list[KeyValueBlock]:
     }
     blocks = [KeyValueBlock(title="Resumen del lote", items=items)]
     if summary.enrichment:
-        blocks.append(KeyValueBlock(title="Enriquecimiento", items=dict(summary.enrichment)))
+        blocks.append(KeyValueBlock(
+            title="Enriquecimiento",
+            items={_ENRICHMENT_LABELS.get(key, key): value for key, value in summary.enrichment.items()},
+        ))
     return blocks
 
 

@@ -29,12 +29,7 @@ Se evalúan cuatro nodos críticos de preprocesamiento, ingesta y deduplicación
 - **Triaje y Delegación:** Identificación de registros severamente degradados y derivación al agente curador basado en LLM (`MetadataCuratorAgent`).
 - **Integración E2E Ingest → Curation:** Verificación del pasaje de estado entre la salida del nodo de ingesta y la entrada del nodo de curación.
 
-### 3. Enriquecimiento Bibliográfico (`test_enrichment_node.py`)
-- **Nodo Evaluado:** `enrich_metadata_node` y `route_enrichment` (`packages/bulk_import/nodes/enrichment_nodes.py`).
-- **Enrutamiento Condicional:** Verificación de `route_enrichment` para decidir si el lote requiere paso por enriquecedores o debe avanzar directamente a deduplicación.
-- **Actualización In-Place:** Lectura del archivo `generic_source_csv_path`, consulta a los adaptadores de enriquecimiento y escritura atómica de campos completados.
-
-### 4. Sanitizer contra el Deduplicador real (`test_sanitizer_dedup_real_csvs.py`)
+### 3. Sanitizer contra el Deduplicador real (`test_sanitizer_dedup_real_csvs.py`)
 - **Nodo Evaluado:** `pre_dedup_sanitizer` (`packages/bulk_import/nodes/sanitizer_node.py`), con el crosswalk y el Deduplicador reales (backend `develop`).
 - **Fuentes reales de `tests/data/crosswalk_dedup/`:** DOAJ, Springer (config con `Content Type`), PubMed, Memoria, oaidc y Romero llegan al Deduplicador y terminan **sin ningún `400`**. Springer con el config del repo, PubMed sin `Citation` y Unpaywall terminan en `SANITIZER_SCHEMA_INCOMPLETE` sin llamarlo. `Scopus.csv` está truncado y termina en `SANITIZER_INPUT_UNREADABLE` (en el pipeline lo corta antes `ValidateInputCSVs`).
 - **Copia de SEDICI:** `sedici_input.csv` tiene celdas que el backend rechaza; solo `dedup_sedici.csv` recibe placeholders y no se pierden ítems de la comparación.

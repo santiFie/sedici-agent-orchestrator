@@ -122,9 +122,6 @@ class Config:
     # PDFs tardó 36 s contra 33 s con 1, y los PDFs encolados del lado del servicio pueden vencer el timeout
     # de lectura. Subirlo solo si el extractor escala.
     PDF_INGEST_MAX_CONCURRENCY: int = int(os.getenv("PDF_INGEST_MAX_CONCURRENCY", "1"))
-    # Filas que se enriquecen a la vez. Es un límite global: tiene que respetar el
-    # límite de concurrencia del proveedor más estricto (hoy, el polite pool de Crossref).
-    ENRICHMENT_MAX_CONCURRENCY: int = int(os.getenv("ENRICHMENT_MAX_CONCURRENCY", "3"))
     
     OPEN_ROUTER_API_KEY = os.getenv("OPEN_ROUTER_API_KEY")
     OPEN_ROUTER_BASE_URL = "https://openrouter.ai/api/v1"
@@ -145,6 +142,11 @@ class Config:
     CROSSWALK_API_USERNAME: str = os.getenv("CROSSWALK_API_USERNAME", "")
     CROSSWALK_API_PASSWORD: str = os.getenv("CROSSWALK_API_PASSWORD", "")
     CROSSWALK_API_URL: str = os.getenv("CROSSWALK_API_URL", "")
+
+    # ==================== AIRA (enriquecimiento) ====================
+    AIRA_API_URL: str = os.getenv("AIRA_API_URL", "")
+    # Segundos de espera por solicitud. Una tanda tarda entre 15 y 100 s, y más si un catálogo no responde
+    AIRA_REQUEST_TIMEOUT: float = float(os.getenv("AIRA_REQUEST_TIMEOUT", "300"))
 
     @classmethod
     def validate(cls) -> bool:
