@@ -64,7 +64,7 @@ MCP de DSpace y la app pasan a ser adaptadores. Incluye lo que antes era la fase
 | 016 | [Renombre de `core` a `packages/bulk_import`](016-bulk-import-package-rename/spec.md) ✅ | B | 015 | Commit mecánico: imports, `patch("core.…")`, `langgraph.json`, imágenes Docker y docs. Sin cambios de comportamiento. Se eliminó `graph_plan.py` |
 | 017 | [Base de los paquetes de servicios](017-service-packages-base/spec.md) ✅ | B | 016 | Esqueleto de `packages/clients` y `packages/transforms`; jerarquía de excepciones que conserva la marca de transitoria para la `RetryPolicy`; clasificadores por tipo de excepción; test que exige un código del catálogo para cada excepción pública |
 | 018 | [Clientes de crosswalk y deduplicación](018-backend-tool-clients/spec.md) | B | 017 | Cliente JWT base, `JobRecordStore`, `CrosswalkRunner` y `DeduplicatorClient` en `packages/clients`. La interpretación de los códigos HTTP del servicio sale de los clasificadores del grafo |
-| 019 | [Enriquecimiento con AIRA](019-aira-enrichment/spec.md) | B | 017 | Los enriquecedores propios se reemplazan por AIRA: cliente y orquestación en `packages/clients`, `EnrichMetadata` y la tool del curador como adaptadores. Si AIRA falla, el run se pausa en la bandeja: reintentar, seguir sin enriquecer o cancelar. Los campos nuevos (idioma, editorial, volumen, páginas, resumen) van en un commit aparte |
+| 019 | [Enriquecimiento con AIRA](019-aira-enrichment/spec.md) | B | 017 | Los enriquecedores propios se reemplazan por AIRA: cliente y orquestación en `packages/clients`, `EnrichMetadata` y la tool del curador como adaptadores. Solo lo hallado por DOI o ISBN completa metadatos; lo hallado por título es una sugerencia en `pending_to_review.csv`. Si AIRA falla, el run se pausa en la bandeja: reintentar, seguir sin enriquecer o cancelar. Los campos nuevos (idioma, editorial, volumen, páginas, resumen) van en un commit aparte |
 | 020 | Importación y validación en DSpace | B | 017 | Cliente DSpace en `packages/clients` con las reglas de idempotencia de la importación adentro (marcador, «falló» vs. «resultado desconocido», mapfile). Corta la dependencia hacia `mcps.dspace_mcp`: el MCP pasa a consumir el cliente. Evaluar partir `ImportToDspace` en lanzar y esperar (N4-B) |
 | 021 | Transformaciones locales | B | 017 | SAF, separación de autores y temas y `DataFrameEnricher` en `packages/transforms` |
 | 022 | Extracción de PDFs | B | 018 | Listado y descarga de MinIO y llamada al extractor fuera de `pdf_ingest_node` |
@@ -150,6 +150,7 @@ Mejoras que no bloquean el MVP. Se retoman cuando F4 esté funcionando.
 | 045 | Revisión de metadatos y SAF antes de aprobar | B+F | 011, 013 | Vista previa navegable del CSV listo y del SAF dentro de `approve_import` |
 | 046 | Aprobación de tools desde el chat | B+F | 033 | Tarjeta de aprobación dentro de la conversación (mismo endpoint que la bandeja): `write` lo aprueba el dueño desde el chat, `destructive` sigue en la bandeja; cancelar la solicitud si el usuario escribe otro mensaje |
 | 049 | Rechazos de datos del deduplicador sin depender del texto | B | 018 | `DataRejected` saca el archivo, la fila y el campo del mensaje del backend con expresiones regulares (`parse_dedup_rejection`): si el servicio cambia una palabra, esos campos dejan de mostrarse sin que nada falle. Analizar ese acoplamiento y plantear un enfoque más robusto, por ejemplo un cuerpo de error estructurado acordado con `Modulo-Nacho/Backend` (código, archivo, fila, campo), un test de contrato contra el backend real, o, como mínimo, un aviso cuando un `400` no se puede interpretar |
+| 050 | Resolución de las filas apartadas | B+F | 011, 019 | Pantalla para resolver `pending_to_review.csv`: ver el motivo, lo confirmado (`enriquecido_*`) y lo sugerido (`sugerencia_*`), aceptar o corregir, y relanzar solo esas filas sin rehacer el CSV a mano (issue #29). Después, con lotes reales medidos, evaluar un agente revisor para los candidatos dudosos (issue #62) |
 
 **Decisiones de F2 postergadas, sin spec todavía:** cancelar runs en `running` (D13.1-b);
 separación de funciones, es decir, que quien lanza un run no pueda aprobarlo (D6.3-c); permisos
@@ -189,4 +190,4 @@ cliente, no solo a esta plataforma.
    después 029–034, y la composición (035) al final. El trabajo en los repos hermanos tiene que
    estar antes de 030–032.
 4. **Ops (036–040)**, en el orden que pida el despliegue.
-5. **Después del MVP (041–046)** y **condicionales (047–048)**.
+5. **Después del MVP (041–046, 049 y 050)** y **condicionales (047–048)**.

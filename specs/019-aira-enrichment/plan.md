@@ -4,50 +4,129 @@
 
 ## Summary
 
+Regla de fondo: **solo lo que devuelve `/enrich` a partir de un DOI o un ISBN de la fila se escribe en
+los metadatos**. Lo que devuelve `/resolve` es una sugerencia, aunque diga `MATCHED`: va a
+`pending_to_review.csv` para que la evalúe el revisor.
+
 1. Fijar el comportamiento actual con una red de regresión que no conoce a los proveedores.
-2. Agregar el cliente de AIRA en `packages/clients`, sin usarlo.
-3. Cambiar `EnrichMetadata` y pasar la misma red sobre el código nuevo.
-4. Migrar el curador, borrar los enriquecedores y propagar los campos nuevos.
+2. Corregir la propagación del título, que hoy se pierde (D14).
+3. Agregar el cliente de AIRA en `packages/clients`, sin usarlo.
+4. Cambiar `EnrichMetadata` y pasar la misma red sobre el código nuevo.
+5. Agregar las sugerencias a la cuarentena, migrar el curador, borrar los enriquecedores y propagar los
+   campos nuevos.
 
 ## Constitution Check
 
 | Principio | Estado |
 |---|---|
 | I. Aprobación humana | ✅ el plan se aprueba antes de tocar código |
-| II. Pipeline modular | ✅ se suma `ErrorReview[EnrichMetadata]`; `PIPELINE_STEPS` no cambia |
+| II. Pipeline modular | ✅ se suma el nodo `SuggestMatches` al subgrafo de enriquecimiento, y la revisión de los dos nodos; `PIPELINE_STEPS` no cambia: no incluye el enriquecimiento |
 | III. Contrato de errores | ✅ codes en el catálogo; sin reintentos propios; lo omitido queda en las estadísticas |
 | IV. Tests por niveles | ✅ unitarios offline; integración solo si el usuario la pide |
 | V. Servicios encapsulados | ✅ cliente en `packages/clients` con excepciones de negocio |
 | VI. Trazabilidad | ✅ archivo de resultados por fila en el workspace |
 | IX. Configuración por entorno | ✅ `AIRA_*` se lee en el pipeline y llega por parámetro |
 
+## Qué pasa con cada fila
+
+«Completa» quiere decir que tiene título, autor, fecha y tipo, los campos sin los que no se puede
+deduplicar. Lo decide `PreDedupSanitizer`, que corre después del enriquecimiento.
+
+| Fila | `/enrich` | `/resolve` | Resultado |
+|---|---|---|---|
+| Con DOI o ISBN, completa | Sí | No | Se completan sus campos opcionales y sigue |
+| Con DOI o ISBN, incompleta, y AIRA trae lo que falta | Sí | No | Pasa a ser deduplicable y sigue |
+| Con DOI o ISBN, incompleta, y aún falta algo | Sí | No | Cuarentena, con lo confirmado a la vista |
+| Con DOI o ISBN que ningún catálogo tiene, incompleta | Sí | Sí | Cuarentena, con sugerencia |
+| Sin identificador, completa | No | No | Sigue sin enriquecer |
+| Sin identificador, incompleta | No | Sí | Cuarentena, con sugerencia |
+
+No hace falta distinguir si se completa un campo obligatorio u opcional: depende de la fuente del dato.
+Lo confirmado completa cualquier celda vacía; lo sugerido, ninguna.
+
+Medido sobre los CSV de `tests/data` con las reglas del sanitizer (1.776 filas de 6 fuentes):
+
+| Fuente | Filas | Con DOI, incompletas | Sin DOI, completas | Sin DOI, incompletas |
+|---|---|---|---|---|
+| DOAJ | 1.000 | 0 | 538 | 70 |
+| Unpaywall | 246 | 246 (título y autor) | 0 | 0 |
+| PubMed | 10 | 3 (tipo) | 0 | 0 |
+| Scopus, Springer y OpenAlex | 520 | 0 | 0 | 0 |
+
+- `/resolve` se llama para 70 filas, no para 608.
+- A esas 70 les falta la fecha (69) o el autor (1). Sin alguno de los dos, AIRA nunca da `MATCHED`: lo
+  útil para el revisor son los **candidatos** de `AMBIGUOUS`.
+- El costo de la regla: las 538 completas sin DOI se importan sin DOI, ISSN ni otros datos del catálogo.
+
 ## Decisiones
 
 **D1. Dos piezas en `packages/clients/aira.py`.**
 
-- `AiraClient(base_url, *, timeout)`: `resolve(items)` y `enrich(items)`, un request cada uno. Los
+- `AiraClient(base_url, *, timeout)`: `enrich(items)` y `resolve(items)`, un request cada uno. Los
   modelos de salida validan los campos que se usan e ignoran los desconocidos.
-- `AiraEnricher(client)`: recibe registros y devuelve un resultado por registro. No
-  conoce CSV, columnas ni archivos.
+- `AiraEnricher(client)`: recibe registros y devuelve un resultado por registro. No conoce CSV, columnas
+  ni archivos.
+  - `enrich(records)` → `ConfirmedMetadata`, por tandas. Para una sola obra: `enrich_by_doi` y
+    `enrich_by_isbn`, que usa el curador.
+  - `suggest(records)` → `MatchSuggestion`, un tipo distinto y sin `metadata`: no se puede pasar por
+    error a la función que completa el CSV.
 
-La conversión de fila a registro y de `metadata` a columnas queda en el nodo.
+La conversión de fila a registro y de `metadata` a columnas queda en los nodos.
 
-**D2. Flujo.** Las tandas van de a una: AIRA ya paraleliza adentro y los catálogos tienen cupo.
+**D2. Dos nodos, uno por nivel de confianza.** Los dos están en `EnrichmentSubgraph`:
 
-1. Con DOI o ISBN → `/enrich`. Si da `NOT_FOUND`, pasa al paso 2.
-2. Con título, autores y año, y un tipo admitido (D4) → `/resolve`. El resto → `skipped`.
-3. `MATCHED` sin repetir (D3) → `/enrich` con su DOI, su ISBN o su `openalex_id`, en ese orden.
+```
+START ─(habilitado)→ EnrichMetadata ──→ SuggestMatches ──→ END → MapSediciToGeneric → PreDedupSanitizer
+                     /enrich            /resolve
+                     completa el CSV    solo escribe enrichment_suggestions.jsonl
+```
 
-De `base_fields` se envía solo `title`, que es obligatorio. AIRA completa `metadata` con lo enviado:
-con menos datos propios, lo que vuelve es del catálogo.
+- `EnrichMetadata` es el único que escribe el CSV genérico, y no llama a `/resolve`.
+- `SuggestMatches` no escribe el CSV ni llama a `/enrich`. Si no hay filas para buscar, no llama a AIRA.
+- Con nodos separados, si AIRA cae durante las sugerencias se puede seguir sin ellas y conservar lo
+  confirmado.
 
-**D3. `match` repetido.** Si dos filas sin identificador reciben la misma obra, o una recibe el DOI
-que otra fila ya trae, no se enriquecen las que llegaron por título: `ambiguous`. No se puede saber
-si son la misma obra repetida o dos parecidas.
+`EnrichMetadata` busca **por DOI**; si no hay, o el DOI da `NOT_FOUND`, **por ISBN**. Se envía un solo
+identificador por vez: con los dos, AIRA mezclaría los datos de un capítulo con los del libro. De
+`base_fields` se envía solo `title`, que es obligatorio y puede ir vacío.
 
-**D4. Tipos sin búsqueda por título.** Las filas cuyo `type` contiene proyecto, informe, memoria,
-project o report no se envían a `/resolve`. En la medición de AIRA, 14 de las 20 `MATCHED` de ese
-material eran otra ficha. La lista es una constante del nodo.
+**D3. Qué recibe el revisor.** `PreDedupSanitizer` agrega a cada fila de `pending_to_review.csv`, junto a
+`quarantine_reason`:
+
+| Columna | Contenido |
+|---|---|
+| `enriquecido_<campo>` | Un campo que completó `/enrich`. Uno por cada columna genérica completada: `enriquecido_author`, `enriquecido_date`… |
+| `enriquecido_estado` | `confirmed`, `partial`, `not_found`, `error`, `isbn_mismatch` o `no_identifier` |
+| `sugerencia_<campo>` | Un campo que devolvió `/resolve`: `title`, `author`, `date`, `type`, `citation`, `doi` e `isbn`, del `match` o, si no hay, del candidato más parecido |
+| `sugerencia_estado` | `matched`, `ambiguous`, `not_found`, `error` o `not_searched` |
+| `sugerencia_url` | DOI o ficha de OpenAlex, para abrir y comprobar |
+| `sugerencia_evidencia` | «Título 0,97 · coincide un autor · año: sin dato» |
+| `sugerencia_alternativas` | Hasta dos candidatos más: título, año y enlace |
+
+`<campo>` es el nombre de la columna genérica. El prefijo dice cuánto confiar en el dato, y una misma
+celda nunca aparece con los dos: a una fila confirmada por `/enrich` no se le buscan sugerencias.
+
+- Hoy la cuarentena se arma con el CSV fuente y **pierde lo que se enriqueció**: una fila a la que se le
+  completó el autor aparece sin autor, y el motivo dice solo «Sin fecha». `enriquecido_*` lo corrige.
+- El candidato se elige por autor coincidente, después por título y después por diferencia de año.
+- Si el enriquecimiento está deshabilitado, no se agregan columnas.
+- Si el revisor acepta una sugerencia con DOI o ISBN, alcanza con copiarlo a la columna de la fuente y
+  volver a importar: los datos llegan por `/enrich`. Si solo tiene `openalex_id`, copia los valores.
+
+**Al reimportar, las sugerencias no pueden pasar por datos.** El LLM del crosswalk podría mapear
+`sugerencia_doi` a `doi`. `ValidateInputCSVs` descarta las columnas `enriquecido_*`, `sugerencia_*`,
+`quarantine_reason` y `dedup_row_id` antes de que las vea.
+
+**D4. A quién se le busca una sugerencia.** A las filas que irían a cuarentena, tienen título y no
+quedaron confirmadas por `/enrich`. Se excluyen:
+
+- las de tipo proyecto, informe, memoria, project o report: en la medición de AIRA, 14 de las 20
+  `MATCHED` de ese material eran otra ficha. La lista es una constante del nodo;
+- el lote entero, si a todas las filas les falta la misma columna: es un problema del crosswalk y el
+  sanitizer lo corta con `SANITIZER_SCHEMA_INCOMPLETE`.
+
+La regla de cuarentena no se duplica: se extrae del sanitizer una función pura (correcciones de fecha y
+tipo, y motivos) y la usan los dos nodos.
 
 **D5. Codes** (tabla `aira` en `service_codes.py`, contexto con `http_status`, `path` y `detail`):
 
@@ -55,40 +134,70 @@ material eran otra ficha. La lista es una constante del nodo.
 |---|---|---|---|
 | `ServiceUnavailable`, `ServiceTimeout`, `NodeTimeoutError` | `ENRICHMENT_SERVICE_UNAVAILABLE` | `transient` | reintentar, seguir, cancelar |
 | `ServiceFailed` (500) | `ENRICHMENT_SERVICE_FAILED` | `human_recoverable` | reintentar, seguir, cancelar |
-| `RequestRejected` (422), `ProtocolMismatch`, `ResourceNotFound`, `AuthRejected` | `ENRICHMENT_CONTRACT_ERROR` | `human_recoverable` | seguir, cancelar |
+| `RequestRejected` (422), `ProtocolMismatch`, `AuthRejected` | `ENRICHMENT_CONTRACT_ERROR` | `human_recoverable` | seguir, cancelar |
 | `ServiceNotConfigured` | `ENRICHMENT_NOT_CONFIGURED` | `human_recoverable` | seguir, cancelar |
 
-En crosswalk y deduplicación los dos últimos casos son fatales. Acá no: el lote se puede importar sin
-enriquecer.
+En crosswalk y deduplicación, un error de contrato o de configuración es fatal. Acá no: el lote se puede
+importar sin enriquecer.
 
-**D6. Opción `skip_enrichment`.** Intención `CONTINUE`, con `continue_to=END` del subgrafo; el padre
-sigue con `MapSediciToGeneric`. Borra el error y deja `enrichment_stats = {total, omitted}`. No aplica
-las tandas ya obtenidas: el lote queda enriquecido o no, sin puntos medios.
+`ResourceNotFound` no está en la tabla porque no puede ocurrir: `http.py` la usa para el 404 de un job, y
+AIRA no tiene jobs. Las otras dos situaciones parecidas son:
 
-Un grafo de prueba con la misma anidación (raíz → crosswalk → enriquecimiento) confirmó que el
+- **Obra que ningún catálogo tiene:** no es un error. AIRA responde 200 con `NOT_FOUND` en ese ítem, y el
+  lote sigue.
+- **404 de la ruta** (URL mal puesta o una versión de AIRA sin ese endpoint): es `ProtocolMismatch`. Pausa,
+  porque no se consultó ninguna fila.
+
+Tampoco pausa un ítem en `ERROR` dentro de una respuesta 200: se cuenta y, si la fila está incompleta, el
+revisor ve que no se pudo consultar.
+
+**D6. Seguir sin AIRA.** Opción `continue_without_aira`, con intención `CONTINUE`, en los dos nodos:
+
+| Nodo | Etiqueta | Sigue en | Efecto |
+|---|---|---|---|
+| `EnrichMetadata` | Seguir sin enriquecer | END del subgrafo | CSV intacto, sin sugerencias; `enrichment_stats = {total, omitted}` |
+| `SuggestMatches` | Seguir sin sugerencias | END del subgrafo | Se conserva lo confirmado; la cuarentena dice `not_searched` |
+
+En `EnrichMetadata` no se aplican las tandas ya obtenidas: el lote queda enriquecido o no, sin puntos
+medios. Un grafo de prueba con la misma anidación (raíz → crosswalk → enriquecimiento) confirmó que el
 interrupt llega a la raíz, vuelve a pausar al reintentar y continúa en el padre.
 
-**D7. Resultados por fila en `enrichment_results.jsonl`**, junto al CSV genérico.
+**D7. Un archivo de resultados por nodo**, junto al CSV genérico: `enrichment_results.jsonl` y
+`enrichment_suggestions.jsonl`.
 
-- Primera línea: hash del CSV de entrada. Después, una línea por fila: estado, `match`, candidatos,
-  título del catálogo, fuentes y `metadata`.
+- Primera línea: hash del CSV de entrada. Después, una línea por fila, identificada por su posición:
+  estado, fuentes, título del catálogo y `metadata`; o estado, `match` y todos los candidatos.
 - Se agrega al terminar cada tanda. Al volver a correr con el mismo hash se reutilizan las filas
   resueltas y se repiten solo las `ERROR`. Con otro hash, se empieza de nuevo.
 - Un archivo ilegible se ignora con un aviso, como `JobRecordStore`.
-- Sirve también para la auditoría y el issue #62. No se suma a los descargables de la plataforma.
+- El sanitizer los lee para armar D3. También sirven para la auditoría y el issue #62.
 
 **D8. Tandas y tiempos**, según la medición de la guía: 50 ítems en `/enrich`, 25 en `/resolve` y
 300 s de espera. Los tamaños son constantes del cliente; el tiempo se puede cambiar con
 `AIRA_REQUEST_TIMEOUT`. El nodo late al terminar cada tanda y su `idle_timeout` es el tiempo de espera
-más 60 s. Un lote de 300 filas sin identificador tarda unos 16 minutos: por eso D7 guarda cada tanda.
+más 60 s. 300 búsquedas en `/resolve` tardan unos 16 minutos: por eso D7 guarda cada tanda.
 
-**D9. Estadísticas.** `total = enriched + partial + not_found + ambiguous + skipped + errors`.
-Reemplazan a `enriched_<proveedor>`. `ApproveImport` las muestra con etiquetas en español.
+**D9. Estadísticas**, con categorías excluyentes:
 
-**D10. Curador.** `by_doi` usa `/enrich`. `by_title` usa `/resolve` y suma los parámetros `author` y
-`year`; sin ellos no puede haber `MATCHED`. `AMBIGUOUS` devuelve `ambiguous` y el agente deja el campo
-para revisión. Se quita `by_issn`. Cambia el prompt, así que lo valida la eval del curador, que gasta
-tokens.
+- `enrichment_stats`: `total = enriched + partial + not_found + isbn_mismatch + skipped + errors`.
+  `skipped` son las filas sin identificador. Reemplazan a `enriched_<proveedor>`.
+- `suggestion_stats`: `searched = matched + ambiguous + not_found + errors`.
+
+`ApproveImport` muestra las dos con etiquetas en español.
+
+**D10. Curador.** La misma regla vale para `validate_with_enrichers`:
+
+| Estrategia | Endpoint | El agente puede |
+|---|---|---|
+| `by_doi` | `/enrich` | Corregir campos con la respuesta |
+| `by_isbn` (nueva) | `/enrich` | Corregir campos con la respuesta |
+| `by_title` | `/resolve` | Solo anotar el candidato en `correction_notes`; el campo va a `fields_to_review` |
+| `by_issn` | — | Se quita: identifica la revista |
+
+`by_title` devuelve un estado propio, `unverified`, nunca `found`. Hoy el prompt permite corregir con esa
+respuesta si título, autores y año coinciden, así que **más PDF sin DOI ni ISBN van a ir a revisión**.
+Cambian las prioridades y los ejemplos 2 y 5. Lo valida la eval del curador, que gasta tokens; uno de sus
+5 casos usa `by_issn` y hay que rehacerlo.
 
 **D11. Entorno.** AIRA usa por defecto el puerto 8000, que es el del deduplicador.
 
@@ -115,6 +224,34 @@ de la fuente no recibe las columnas nuevas, así su prompt no cambia.
 («Spanish Literature and Culture Studies»), para casi todas las obras. La columna `subject` va a
 `sedici.subject.materias[es]`, así que entrarían como materias en español.
 
+**D14. El título completado por DOI o ISBN no se pierde.** `ValidateInputCSVs` acepta un CSV con DOI y sin
+título «permitiendo enriquecer los títulos mediante DOI», pero `MetadataReconciliation` no propaga `title`:
+lo comprobé y el título se pierde. Son las 246 filas de Unpaywall. Se corrige en un commit propio, antes de
+AIRA, con dos partes:
+
+1. **Propagación.** `MetadataReconciliation` completa las columnas de título que tenga la fuente (la mapeada
+   a `title` y la que ya se llame así). Solo crea `title` si no hay ninguna. No se agrega sin más a la lista
+   de campos propagados porque el motor de crosswalk no combina dos columnas con el mismo destino: gana la
+   última, aunque esté vacía.
+2. **Validación en cada run.** Al terminar `MapToSediciFormat`, si el enriquecimiento está habilitado, todas
+   las filas del CSV de SEDICI tienen que tener `dc.title`. El sanitizer ya apartó las que no tenían título,
+   así que una fila sin él lo perdió en el camino. El run termina con `SEDICI_TITLE_MISSING` (fatal), que
+   indica cuántas filas son, cuáles y el config usado. No se genera el SAF ni se importa.
+
+La validación también cubre las causas que no son un bug nuestro, como un config hacia SEDICI provisto por el
+usuario que no mapea el título.
+
+**D15. El ISBN identifica el libro, no el capítulo.** Un capítulo o una ponencia con el ISBN del volumen
+recibiría los autores del libro, el mismo defecto que el ISSN con la revista. Por eso:
+
+- si el `type` de la fila es un capítulo o una ponencia, no se busca por ISBN: cuenta como fila sin
+  identificador;
+- si la fila tiene título y el del catálogo es otro, no se aplica nada: `isbn_mismatch`. Se compara la
+  proporción de palabras compartidas, sin contar el subtítulo.
+
+Con el DOI no se hace esa comparación, porque el catálogo puede tener el título en otro idioma. El archivo
+de resultados guarda ambos para medirlo.
+
 ## Diferencias de comportamiento
 
 Son las únicas aceptadas. Cada una tiene un test que muestra el resultado nuevo.
@@ -122,14 +259,18 @@ Son las únicas aceptadas. Cada una tiene un test que muestra el resultado nuevo
 | # | Caso | Hoy | Con AIRA |
 |---|---|---|---|
 | C1 | Fila solo con ISSN | Datos de un artículo cualquiera de la revista | Sin enriquecer |
-| C2 | Título sin DOI | Primer resultado de OpenAlex | Solo `MATCHED` |
-| C3 | Fila con ISBN y título, sin DOI | Título primero | ISBN primero |
+| C2 | Fila sin DOI ni ISBN | Se completa con el primer resultado de OpenAlex | No se completa. Si está incompleta, lleva sugerencia |
+| C3 | Fila con ISBN y título, sin DOI | Título primero | ISBN |
 | C4 | Autores hallados por DOI | `Harris, Charles R.` (Crossref) | `Charles R. Harris` |
 | C5 | Tipo | `journal-article` (Crossref), `Libro` (OpenLibrary) | `article`, `book` |
 | C6 | Servicio caído | Filas en `errors`, el lote sigue | Pausa en la bandeja |
-| C7 | DOI completado por título | `https://doi.org/10…` | `10…` |
+| C7 | DOI vacío | Se completa por título | Queda vacío |
 | C8 | Materias vacías | Las completa OpenLibrary, solo con ISBN | No se completan (D13) |
+| C9 | Título hallado por DOI | Se pierde en la reconciliación | Llega a SEDICI (D14) |
+| C10 | Capítulo con el ISBN del libro | Datos del libro | Sin enriquecer (D15) |
+| C11 | `pending_to_review.csv` | Columnas de la fuente y el motivo | Suma las columnas de D3 |
 
+C2 implica más filas en cuarentena que hoy: son las que se completaban con datos sin verificar.
 C4 solo afecta a filas sin autores. Es el formato que ya se decidió en AIRA (fase 9), pero puede bajar
 la similitud con los autores de SEDICI, que usan coma: conviene mirarlo en el primer run real.
 
@@ -138,13 +279,14 @@ la similitud con los autores de SEDICI, que usan coma: conviene mirarlo en el pr
 ### Nivel 1: red de regresión (`tests/unit/nodes/test_enrichment_regression.py`)
 
 Se escribe **antes** de tocar el nodo y tiene que pasar sobre el código actual. Los casos describen
-qué obra conoce el catálogo; un fixture lo traduce al servicio de turno. En el commit 4 cambia el
-fixture, no los casos ni las aserciones.
+qué obra conoce el catálogo; un fixture lo traduce al servicio de turno. En el commit 5 cambia el
+fixture, no los casos ni las aserciones. Todas las filas que se enriquecen tienen DOI o ISBN: por título
+el comportamiento cambia a propósito (C2).
 
 ```
 caso (CSV de entrada + obras del catálogo) → fixture `catalog` → nodo → CSV de salida
                                               ├ commit 2: dobles de los enriquecedores
-                                              └ commit 4: AIRA simulada con httpx.MockTransport
+                                              └ commit 5: AIRA simulada con httpx.MockTransport
 ```
 
 | # | Invariante |
@@ -158,9 +300,15 @@ caso (CSV de entrada + obras del catálogo) → fixture `catalog` → nodo → C
 | R7 | Una obra inexistente deja la fila igual |
 | R8 | Una excepción no prevista escapa, cierra el cliente y deja el CSV byte a byte igual |
 | R9 | Falta el CSV → `GENERIC_CSV_MISSING`; enriquecimiento deshabilitado → ninguna llamada |
-| R10 | Cadena `EnrichMetadata` → `PreDedupSanitizer` → `MetadataReconciliation`: el dato llega al CSV reconciliado, también si la columna de la fuente tiene otro nombre, y una fila sin autor que se enriquece sale de la cuarentena |
+| R10 | Cadena `EnrichMetadata` → `PreDedupSanitizer` → `MetadataReconciliation`: el dato llega al CSV reconciliado, también si la columna de la fuente tiene otro nombre, y una fila sin autor que se enriquece ya no va a cuarentena |
+| R11 | `pending_to_review.csv` conserva las columnas de la fuente, `dedup_row_id` y `quarantine_reason`, y lo que ya tenía |
+| R12 | Un título completado por DOI o ISBN llega a `dc.title[es]` y al `dublin_core.xml` del SAF. Con la fuente sin columna de título, con la columna vacía y con otro nombre. Se suma en el commit 3 |
 
-R10 cubre lo que más fácil se rompe sin que falle el nodo. Hoy ningún test une los tres nodos.
+R10 y R12 cubren lo que más fácil se rompe sin que falle el nodo. Hoy ningún test une esos nodos. Para R12
+se usan los nodos reales y un crosswalk simulado con la regla del motor (gana el último mapeo).
+
+La validación de D14 tiene sus propios tests: una fila sin título, ninguna columna `dc.title`, un config del
+usuario sin el título y el caso correcto; además, que el grafo compilado corta antes del SAF.
 
 ### Nivel 2: contrato con AIRA
 
@@ -176,55 +324,73 @@ R10 cubre lo que más fácil se rompe sin que falle el nodo. Hoy ningún test un
 ### Nivel 3: orquestación (`tests/unit/clients/test_aira_enricher.py`)
 
 - División en tandas: 0, 1, el máximo y uno más, para cada endpoint, y nunca una fila sin identificador en `/enrich`.
-- Un caso por rama de D2, más el identificador elegido (DOI, ISBN, `openalex_id`).
-- D3: dos filas con el mismo `match`, y un `match` que ya es el DOI de otra fila.
+- DOI solo, ISBN solo, los dos, y DOI con `NOT_FOUND` que pasa al ISBN. Nunca viajan los dos juntos.
 - `NOT_FOUND` y `ERROR` nunca devuelven datos.
+- `suggest`: el candidato elegido con y sin `match`, y sin candidatos.
 
 ### Nivel 4: nodo y grafo
 
-- `tests/unit/nodes/test_enrichment_nodes.py`: C1–C5, C7 y C8, D4, y las estadísticas que suman `total`.
-- Reanudación: falla en la tanda 3; la segunda corrida pide solo lo que falta y el CSV final es igual
-  al de una corrida sin fallas. Con otro CSV no se reutiliza nada; un archivo truncado no rompe.
+- `tests/unit/nodes/test_enrichment_nodes.py`: C1–C5, C7, C8 y C10, y las estadísticas que suman `total`.
+- **Barrera de confianza** (`tests/unit/nodes/test_suggest_matches.py`):
+  - con `/resolve` en `MATCHED` y todos sus datos, el CSV genérico queda byte a byte igual y ningún valor
+    sugerido aparece en el CSV reconciliado ni en las copias para el deduplicador;
+  - `EnrichMetadata` nunca llama a `/resolve`, y `SuggestMatches` nunca llama a `/enrich`;
+  - un caso por fila de la tabla «Qué pasa con cada fila», desde el CSV genérico hasta la salida del
+    sanitizer;
+  - se buscan exactamente las filas que el sanitizer aparta, salvo las exclusiones de D4.
+- **Cuarentena** (`tests/unit/nodes/test_sanitizer_node.py`): las columnas de D3 por estado, la fila
+  confirmada a medias, y que repetir el nodo no duplica filas.
+- **Reimportación** (`ValidateInputCSVs`): un `pending_to_review.csv` real pierde las columnas reservadas y
+  conserva las demás. Un CSV sin ellas no se toca.
+- Reanudación, en los dos nodos: falla en la tanda 3; la segunda corrida pide solo lo que falta y el
+  resultado es igual al de una corrida sin fallas. Con otro CSV no se reutiliza nada; un archivo truncado
+  no rompe.
 - `tests/unit/errors/test_enrichment_review.py`, con el subgrafo compilado y `InMemorySaver`:
   - un caso por fila de D5: code, contexto y opciones;
-  - reintentar, seguir y cancelar de punta a punta. Al seguir, corre `MapSediciToGeneric` y el CSV es
-    idéntico;
+  - reintentar, seguir y cancelar de punta a punta, en cada nodo. Al seguir desde `EnrichMetadata`, el CSV
+    es idéntico; desde `SuggestMatches`, conserva lo confirmado;
   - los eventos de recuperación.
 - Las guardas existentes cubren el resto: catálogo, tablas, perfiles, permisos de HITL y frontera de
   paquetes.
 
 ### Control de la red
 
-Antes del commit 4 se introducen a mano cuatro fallas y se comprueba que la red las detecta:
-sobrescribir un valor, desplazar una fila, escribir el CSV antes de fallar y aplicar `metadata` de un
-`NOT_FOUND`. Los resultados se informan; el código de prueba no se commitea.
+Antes del commit 5 se introducen a mano cinco fallas y se comprueba que la red las detecta:
+sobrescribir un valor, desplazar una fila, escribir el CSV antes de fallar, aplicar `metadata` de un
+`NOT_FOUND` y perder una fila al armar la cuarentena. Los resultados se informan; el código de prueba no
+se commitea.
 
 ### Tests que se borran
 
 Los de `tests/unit/enrichers/` prueban el código que se elimina. Antes de borrarlos se revisa uno por
-uno que su regla esté en AIRA, en la red, o sea una diferencia C1–C7. La tabla va en la descripción
-del commit 6.
+uno que su regla esté en AIRA, en la red, o sea una diferencia C1–C11. La tabla va en la descripción
+del commit 8.
 
 ## Commits
 
-1. `docs(specs): add spec 019 (AIRA enrichment)`.
+1. `docs(specs): treat /resolve results as suggestions in spec 019`: este ajuste.
 2. `test(enrichment): pin current behaviour with a provider-agnostic net`: solo tests.
-3. `feat(clients): add AIRA client and enricher`: `aira.py`, tabla, codes, contexto y niveles 2 y 3.
+3. `fix(reconciliation): keep titles completed from the catalog` (D14): propagación, validación y R12.
+4. `feat(clients): add AIRA client and enricher`: `aira.py`, tabla, codes, contexto y niveles 2 y 3.
    Nada lo usa.
-4. `refactor!: enrich metadata through AIRA`: nodo, perfil, revisión, resultados por fila, entorno y
-   nivel 4. Cambia el fixture de la red.
-5. `refactor(curator)!: validate records through AIRA`: tool, prompt y tests.
-6. `refactor!: remove in-house enrichers`.
-7. `feat(enrichment): propagate language, publisher, volume, pages and abstract`.
-8. `docs: document AIRA enrichment`: READMEs, `importaciones.md`, `mkdocs.yml`, skill `manejo-errores`
-   y roadmap.
+5. `refactor!: enrich metadata through AIRA`: `EnrichMetadata`, perfil, revisión, resultados por fila,
+   entorno y nivel 4. Cambia el fixture de la red.
+6. `feat(enrichment): add catalog suggestions to quarantined rows`: `SuggestMatches`, columnas de la
+   cuarentena y columnas reservadas al reimportar.
+7. `refactor(curator)!: validate records through AIRA`: tool, prompt y tests.
+8. `refactor!: remove in-house enrichers`.
+9. `feat(enrichment): propagate language, publisher, volume, pages and abstract`.
+10. `docs: document AIRA enrichment`: READMEs, `importaciones.md`, `mkdocs.yml`, skill `manejo-errores`
+    y roadmap.
 
 Los tests unitarios quedan en verde en cada commit. Al final se corre una vez `make test-flow`.
 
 ## Riesgos y dependencias
 
-- **AIRA tiene cambios sin commitear** (fase 12: puertos, límite de Crossref y la guía). `AIRA_API_PORT`
-  (D11) es uno de ellos: tienen que estar commiteados antes del commit 4.
+- **AIRA:** la fase 12 ya está commiteada en `refactor/api` (`c05addf`), con `AIRA_API_PORT` y la guía, que
+  ahora está en `AIRA/docs/guia-cliente-aira.md`.
 - **Cupo de OpenAlex.** `/resolve` gasta una o dos búsquedas por fila: unas 100 al día sin API key y 1.000
-  con ella. `OPENALEX_API_KEY` tiene que estar en el `.env` de AIRA. Si el cupo se agota, esas filas quedan en `errors`.
+  con ella. Con D4, las 1.000 filas de DOAJ gastan entre 70 y 140. `OPENALEX_API_KEY` tiene que estar en el
+  `.env` de AIRA.
+- **El umbral de título de D15 no está medido.** Se fija con libros reales antes del commit 5.
 - **AIRA no tiene autenticación.** Solo debe publicarse en la red interna.
