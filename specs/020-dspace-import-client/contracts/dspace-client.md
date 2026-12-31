@@ -39,7 +39,11 @@ Los pedidos aceptan `timeout`. Sin él usan `(5, 60)`.
 
 - No deja registro ni cambia nada en DSpace.
 - Lanza las excepciones del cliente si falla el login o el envío, para que el nodo pueda reintentar.
-- Un proceso fallido o sin resultado se informa en el `ImportResult`. No descarga el mapfile.
+- También las lanza si, con el proceso ya creado, DSpace no responde hasta vencer el plazo o rechaza
+  las credenciales: el run se pausa o corta con la causa real, igual que si fallara el envío
+  (historia 3, escenario 2).
+- Un proceso fallido, o que sigue corriendo al vencer el plazo, se informa en el `ImportResult`. No
+  descarga el mapfile.
 
 ### `import_batch(batch, *, workspace, mapfile_path=None) -> ImportResult`
 

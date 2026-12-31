@@ -26,7 +26,7 @@ from typing import Any, Optional
 
 import requests
 
-from packages.clients.errors import AuthRejected, ProtocolMismatch, ServiceNotConfigured
+from packages.clients.errors import AuthRejected, ProtocolMismatch, ResourceNotFound, ServiceNotConfigured
 from packages.clients.http import error_for_response, network_errors
 
 logger = logging.getLogger(__name__)
@@ -232,7 +232,12 @@ class DSpaceClient:
         Raises:
             ResourceNotFound: la colección no existe.
         """
-        return self.get(f"/api/core/collections/{uuid}")
+        try:
+            return self.get(f"/api/core/collections/{uuid}")
+        except ResourceNotFound as exc:
+            raise ResourceNotFound(
+                SERVICE, f"La colección '{uuid}' no existe en DSpace.", http_status=exc.http_status, detail=exc.detail,
+            ) from exc
 
     def launch_script(
         self, name: str, parameters: list[dict[str, str]], upload: Optional[tuple[str, bytes]] = None,

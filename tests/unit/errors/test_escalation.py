@@ -236,11 +236,13 @@ class TestClassifiers:
         for node, code in expected.items():
             assert get_profile(node).classifier(timeout, {"dspace_collection": "c"}).code == code
 
-    @pytest.mark.parametrize("exc", [requests.ConnectionError("x"), _http_error(503), _http_error(500)])
-    def test_dspace_down_is_classified_except_in_the_pivot(self, exc):
+    @pytest.mark.parametrize("exc_class", [ServiceUnavailable, ServiceTimeout, ServiceFailed])
+    def test_dspace_down_is_classified_except_in_the_pivot(self, exc_class):
         """Validate y DryRun dejan escapar el error para su RetryPolicy; ImportToDspace lo decide adentro."""
+        exc = exc_class("dspace", "caído", http_status=503)
         for node in ("ValidateDspaceTarget", "DryRunImport"):
-            assert get_profile(node).classifier(exc, {"dspace_collection": "c"}).code == "DSPACE_UNAVAILABLE"
+            result = get_profile(node).classifier(exc, {"dspace_collection": "c"})
+            assert (result.code, result.context["http_status"]) == ("DSPACE_UNAVAILABLE", 503)
         assert get_profile("ImportToDspace").classifier(exc, {"dspace_collection": "c"}) is None
 
     def test_polling_timeout_is_a_job_timeout_not_a_data_error(self):

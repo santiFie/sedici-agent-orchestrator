@@ -10,9 +10,10 @@ La búsqueda recorre la jerarquía (MRO): una subclase sin entrada propia usa el
 code de su clase base. Así `ServiceTimeout` da `MINIO_TIMEOUT` en MinIO, que lo
 distingue, y `*_SERVICE_UNAVAILABLE` en los demás.
 
-Solo entran los servicios cuyo code depende del tipo de excepción y no del nodo.
-DSpace queda para la spec 020: la misma excepción da codes distintos según el nodo
-(`DRY_RUN_FAILED`, `IMPORT_FAILED`, `DSPACE_COLLECTION_NOT_FOUND`).
+En `SERVICE_CODES` entran los servicios cuyo code depende del tipo de excepción y no del
+nodo. DSpace tiene una tabla por nodo (spec 020, D3): un `404` es "la colección no existe" al
+validar el destino y un dry-run fallido al lanzarlo. `ImportToDspace` no tiene tabla: su error
+depende de si DSpace pudo haber importado ítems, y eso lo decide `SafImporter`.
 
 Cada excepción pública de `packages.clients` y `packages.transforms` MUST estar
 como clave en al menos una tabla (`tests/unit/errors/test_service_codes.py`).
@@ -78,6 +79,29 @@ _SERVICE_CODES: dict[str, ServiceCodes] = {
 # Vista de solo lectura, igual que el catálogo
 SERVICE_CODES: Mapping[str, ServiceCodes] = MappingProxyType(_SERVICE_CODES)
 
+DSPACE_TARGET_CODES: ServiceCodes = MappingProxyType({
+    ServiceUnavailable: "DSPACE_UNAVAILABLE",
+    ServiceFailed: "DSPACE_UNAVAILABLE",
+    AuthRejected: "DSPACE_AUTH_REJECTED",
+    ServiceNotConfigured: "DSPACE_AUTH_REJECTED",
+    ResourceNotFound: "DSPACE_COLLECTION_NOT_FOUND",
+    RequestRejected: "DSPACE_COLLECTION_INVALID",
+    # La URL no es la de la API: se corrige en el .env y se reintenta, no es un problema de la colección
+    ProtocolMismatch: "DSPACE_UNAVAILABLE",
+})
+"""`ValidateDspaceTarget`."""
+
+DSPACE_DRY_RUN_CODES: ServiceCodes = MappingProxyType({
+    ServiceUnavailable: "DSPACE_UNAVAILABLE",
+    ServiceFailed: "DSPACE_UNAVAILABLE",
+    AuthRejected: "DSPACE_AUTH_REJECTED",
+    ServiceNotConfigured: "DSPACE_AUTH_REJECTED",
+    ResourceNotFound: "DRY_RUN_FAILED",
+    RequestRejected: "DRY_RUN_FAILED",
+    ProtocolMismatch: "DRY_RUN_FAILED",
+})
+"""`DryRunImport`."""
+
 
 def service_code(exc: BaseException, services: Iterable[str]) -> Optional[str]:
     """
@@ -88,7 +112,11 @@ def service_code(exc: BaseException, services: Iterable[str]) -> Optional[str]:
     """
     if not isinstance(exc, ServiceError) or exc.service not in services:
         return None
-    codes = SERVICE_CODES.get(exc.service, {})
+    return code_for(exc, SERVICE_CODES.get(exc.service, {}))
+
+
+def code_for(exc: ServiceError, codes: ServiceCodes) -> Optional[str]:
+    """Code de `exc` en la tabla `codes`: el de su clase o el de la base más cercana."""
     for cls in type(exc).__mro__:
         if cls in codes:
             return codes[cls]

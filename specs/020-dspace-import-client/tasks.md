@@ -89,16 +89,16 @@ los envíos.
 **Independent Test**: los escenarios actuales de `tests/unit/test_dspace_import_flow.py` pasan sobre el
 grafo compilado.
 
-- [ ] T017 [US3] Adaptar `tests/unit/test_dspace_import_flow.py`: el DSpace simulado pasa a la capa del cliente y los escenarios se conservan. Sumar los casos de FR-008 (`405`, `408`, `429`, URL equivocada, login sin token)
-- [ ] T018 [US2] Agregar a `tests/unit/test_dspace_import_flow.py` los resultados de `ImportToDspace` con su code e id de proceso, y cambiar `test_import_is_never_launched_twice`: un solo envío y, en la segunda corrida, el resultado real si hay id
-- [ ] T019 [P] [US3] Ampliar `tests/unit/errors/test_service_codes.py` y `tests/unit/errors/test_escalation.py` con las tablas de D3, y ajustar `_emitted_codes` en `tests/unit/errors/test_error_contract.py`
-- [ ] T020 [US3] Crear `packages/bulk_import/clients/dspace.py`: lectura de `DSPACE_*` en cada intento y creación del cliente. Adaptar `tests/unit/utils/test_project_paths.py`
-- [ ] T021 [US3] Agregar las tablas de D3 en `packages/bulk_import/errors/service_codes.py`, usarlas en `dspace_classifier` (`packages/bulk_import/errors/classifiers.py`) y actualizar `packages/bulk_import/errors/profiles.py`. El `context` lleva `http_status` solo en los codes que lo aceptan. Actualizar en el mismo commit la skill `.claude/skills/manejo-errores/SKILL.md`: DSpace ya usa la jerarquía y tiene tablas por nodo
-- [ ] T022 [US3] Simplificar `packages/bulk_import/nodes/dspace_target_node.py`: valida el UUID, llama al cliente y deja escapar sus excepciones. `CHANGE_COLLECTION` no cambia
-- [ ] T023 [US3] Pasar `dry_run_import` en `packages/bulk_import/nodes/import_node.py` a `SafImporter.dry_run`. `ApproveImport` y el resumen del lote no cambian
-- [ ] T024 [US2] Pasar `import_to_dspace` en `packages/bulk_import/nodes/import_node.py` a `SafImporter.import_batch`, traducir el resultado y borrar del nodo el registro de envío y el guardado del mapfile
-- [ ] T025 [US3] Borrar `packages/bulk_import/clients/dspace_import_client.py` y adaptar los casos de DSpace de `tests/integration/clients/test_hung_services.py`, sin correrlos
-- [ ] T026 Correr la suite unitaria y pasar el agente `code-reviewer` con `plan.md` sobre los cambios de esta fase
+- [X] T017 [US3] Adaptar `tests/unit/test_dspace_import_flow.py`: el DSpace simulado pasa a la capa del cliente y los escenarios se conservan. Sumar los casos de FR-008 (`405`, `408`, `429`, URL equivocada, login sin token)
+- [X] T018 [US2] Agregar a `tests/unit/test_dspace_import_flow.py` los resultados de `ImportToDspace` con su code e id de proceso, y cambiar `test_import_is_never_launched_twice`: un solo envío y, en la segunda corrida, el resultado real si hay id
+- [X] T019 [P] [US3] Ampliar `tests/unit/errors/test_service_codes.py` y `tests/unit/errors/test_escalation.py` con las tablas de D3, y ajustar `_emitted_codes` en `tests/unit/errors/test_error_contract.py`
+- [X] T020 [US3] Crear `packages/bulk_import/clients/dspace.py`: lectura de `DSPACE_*` en cada intento y creación del cliente. Adaptar `tests/unit/utils/test_project_paths.py`
+- [X] T021 [US3] Agregar las tablas de D3 en `packages/bulk_import/errors/service_codes.py`, usarlas en `dspace_classifier` (`packages/bulk_import/errors/classifiers.py`) y actualizar `packages/bulk_import/errors/profiles.py`. El `context` lleva `http_status` solo en los codes que lo aceptan. Actualizar en el mismo commit la skill `.claude/skills/manejo-errores/SKILL.md`: DSpace ya usa la jerarquía y tiene tablas por nodo
+- [X] T022 [US3] Simplificar `packages/bulk_import/nodes/dspace_target_node.py`: valida el UUID, llama al cliente y deja escapar sus excepciones. `CHANGE_COLLECTION` no cambia
+- [X] T023 [US3] Pasar `dry_run_import` en `packages/bulk_import/nodes/import_node.py` a `SafImporter.dry_run`. `ApproveImport` y el resumen del lote no cambian
+- [X] T024 [US2] Pasar `import_to_dspace` en `packages/bulk_import/nodes/import_node.py` a `SafImporter.import_batch`, traducir el resultado y borrar del nodo el registro de envío y el guardado del mapfile
+- [X] T025 [US3] Borrar `packages/bulk_import/clients/dspace_import_client.py` y adaptar los casos de DSpace de `tests/integration/clients/test_hung_services.py`, sin correrlos
+- [X] T026 Correr la suite unitaria y pasar el agente `code-reviewer` con `plan.md` sobre los cambios de esta fase
 
 **Commit 3**: `refactor(import): use the DSpace client from packages/clients` (T017–T026).
 

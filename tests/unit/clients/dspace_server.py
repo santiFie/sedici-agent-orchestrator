@@ -19,6 +19,7 @@ from requests.adapters import BaseAdapter
 from packages.clients.dspace import DSpaceClient
 
 BASE_URL = "http://dspace.test/server"
+PASSWORD = "secreto"
 MAPFILE = "item_000 10915/1\nitem_001 10915/2\n"
 _FILES = {
     "_embedded": {"files": [
@@ -53,9 +54,22 @@ class FakeDSpaceServer(BaseAdapter):
         self.timeouts: list[tuple[str, Any]] = []
         self.launches: list[bytes] = []  # pedidos de lanzamiento que DSpace pudo haber procesado
         self.process_status = "COMPLETED"
+        self.collections: set[str] | None = None  # None: existe cualquiera
+
+    @property
+    def dry_runs(self) -> list[bool]:
+        """Por cada lanzamiento pedido, aceptado o no: True si es una prueba en seco (`-v`)."""
+        return [b'"-v"' in request.body for request in self._sent("launch")]
+
+    @property
+    def fetched_collections(self) -> list[str]:
+        return [request.url.rsplit("/", 1)[-1] for request in self._sent("collection")]
+
+    def _sent(self, step: str) -> list[requests.PreparedRequest]:
+        return [request for name, request in zip(self.calls, self.requests) if name == step]
 
     def client(self) -> DSpaceClient:
-        client = DSpaceClient(BASE_URL, "admin@test", "secreto")
+        client = DSpaceClient(BASE_URL, "admin@test", PASSWORD)
         client.session.mount("http://", self)
         return client
 
@@ -84,6 +98,10 @@ class FakeDSpaceServer(BaseAdapter):
             return self._respond(request, *outcome)
         if isinstance(outcome, int):
             return self._respond(request, outcome, f"error {outcome}")
+        if step == "login" and f"password={PASSWORD}" not in request.body:
+            return self._respond(request, 401)
+        if step == "collection" and self.collections is not None and path.rsplit("/", 1)[-1] not in self.collections:
+            return self._respond(request, 404)
         return self._respond(request, 200, *self._default(step))
 
     def _default(self, step: str) -> tuple[Any, dict[str, str]]:

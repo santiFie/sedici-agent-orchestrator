@@ -201,7 +201,9 @@ class SafImporter:
         Valida el lote en DSpace (`-v`) sin importar nada. Se puede repetir: no deja registro.
 
         Raises:
-            ServiceError: falló el login o el envío. Las fallas posteriores van en el resultado.
+            ServiceError: falló el login o el envío; o, durante la espera, DSpace dejó de responder
+                hasta vencer el plazo o rechazó las credenciales. Repetir la prueba no tiene efectos,
+                así que decide quien la pidió. Las demás fallas van en el resultado.
         """
         started = time.monotonic()
         self._client.login()
@@ -211,7 +213,15 @@ class SafImporter:
         process_id = _process_id(process)
         if process_id is None:
             return ImportResult("UNKNOWN", f"DSpace no devolvió el id del proceso. Respuesta: {process}")
-        return self._follow(process_id, started, wants_mapfile=False)
+        try:
+            process = self._wait(process_id, started)
+        except AuthRejected:
+            raise
+        except ServiceError as exc:
+            if isinstance(exc, JobTimedOut) and isinstance(exc.__cause__, ServiceError):
+                raise exc.__cause__  # no es un proceso lento: DSpace no responde
+            return _unconfirmed(process_id, exc)
+        return self._result(process_id, process, started, wants_mapfile=False)
 
     def import_batch(self, batch: SafBatch, *, workspace: str, mapfile_path: Optional[str] = None) -> ImportResult:
         """
@@ -303,21 +313,23 @@ class SafImporter:
         logger.info("[DSpaceImport] El lote ya se había enviado: se espera el proceso %s.", process_id)
         return self._follow(process_id, started, mapfile_path=mapfile_path)
 
-    def _follow(
-        self, process_id: str, started: float, *, wants_mapfile: bool = True, mapfile_path: Optional[str] = None,
-    ) -> ImportResult:
-        """Espera el proceso y arma el resultado. No lanza `ServiceError`."""
-        timeout = min(_PROCESS_TIMEOUT, started + _WAIT_LIMIT - time.monotonic())
+    def _follow(self, process_id: str, started: float, *, mapfile_path: Optional[str]) -> ImportResult:
+        """Espera el proceso de una importación y arma el resultado. No lanza `ServiceError`."""
         try:
-            process = wait_for_process(self._client, process_id, timeout)
+            process = self._wait(process_id, started)
         except ServiceError as exc:
-            return ImportResult(
-                "UNKNOWN",
-                f"No se pudo confirmar cómo terminó el proceso {process_id} de DSpace. {exc} "
-                "Verificar en DSpace antes de reintentar.",
-                process_id,
-            )
+            return _unconfirmed(process_id, exc)
+        return self._result(process_id, process, started, mapfile_path=mapfile_path)
 
+    def _wait(self, process_id: str, started: float) -> dict[str, Any]:
+        timeout = min(_PROCESS_TIMEOUT, started + _WAIT_LIMIT - time.monotonic())
+        return wait_for_process(self._client, process_id, timeout)
+
+    def _result(
+        self, process_id: str, process: dict[str, Any], started: float,
+        *, wants_mapfile: bool = True, mapfile_path: Optional[str] = None,
+    ) -> ImportResult:
+        """Resultado de un proceso terminado, con sus archivos. No lanza `ServiceError`."""
         status = process.get("processStatus")
         wanted = [name for name, needed in (("mapfile", wants_mapfile), ("log", status == "FAILED")) if needed]
         files = self._download(process_id, wanted, started)
@@ -334,7 +346,9 @@ class SafImporter:
             return ImportResult("COMPLETED", "Proceso completado", process_id, mapfile)
         if status == "FAILED":
             return ImportResult("FAILED", _log_excerpt(files.get("log")), process_id, mapfile)
-        return ImportResult("UNKNOWN", f"Estado final inesperado: {status}", process_id, mapfile)
+        return ImportResult(
+            "UNKNOWN", f"Estado final inesperado: {status}. Verificar en DSpace antes de reintentar.", process_id, mapfile,
+        )
 
     def _download(self, process_id: str, wanted: list[str], started: float) -> dict[str, str]:
         """
@@ -382,7 +396,8 @@ def wait_for_process(client: DSpaceClient, process_id: str, timeout: float) -> d
     Consultar no tiene efectos, así que tolera que DSpace no responda o falle hasta que venza el plazo.
 
     Raises:
-        JobTimedOut: venció el plazo; `detail` es el último estado conocido.
+        JobTimedOut: venció el plazo; `detail` es el último estado conocido. Si DSpace no respondió la
+            última consulta, su causa (`__cause__`) es esa falla.
         ServiceError: otra falla (credenciales, proceso inexistente…), que esperar no resuelve.
     """
     deadline = time.monotonic() + timeout
@@ -407,13 +422,22 @@ def wait_for_process(client: DSpaceClient, process_id: str, timeout: float) -> d
             message = f"El proceso {process_id} no terminó dentro de los {timeout:.0f} s (último estado: {status})."
             if failure is not None:
                 message += f" DSpace no respondió la última consulta: {failure}"
-            raise JobTimedOut(SERVICE, message, detail=status)
+            raise JobTimedOut(SERVICE, message, detail=status) from failure
         time.sleep(min(_POLL_INTERVAL, remaining))
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+def _unconfirmed(process_id: str, exc: ServiceError) -> ImportResult:
+    return ImportResult(
+        "UNKNOWN",
+        f"No se pudo confirmar cómo terminó el proceso {process_id} de DSpace. {exc} "
+        "Verificar en DSpace antes de reintentar.",
+        process_id,
+    )
+
 
 def _process_id(process: dict[str, Any]) -> Optional[str]:
     value = process.get("processId")

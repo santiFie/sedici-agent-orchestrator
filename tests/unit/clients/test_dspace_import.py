@@ -22,7 +22,7 @@ import requests
 import packages.clients.dspace_import as module
 from packages.clients.dspace import DSpaceClient
 from packages.clients.dspace_import import SafBatch, SafImporter, zip_saf
-from packages.clients.errors import AuthRejected, ServiceUnavailable
+from packages.clients.errors import AuthRejected, ServiceFailed, ServiceUnavailable
 
 from .dspace_server import BASE_URL, MAPFILE, FakeDSpaceServer, ProcessDied
 
@@ -420,6 +420,24 @@ def test_dry_run_raises_so_the_node_can_retry(dry_run, server, script, expected)
     server.script.update(script)
     with pytest.raises(expected):
         dry_run()
+
+
+@pytest.mark.parametrize(
+    "outcomes, expected",
+    [([503] * 200, ServiceUnavailable), ([500] * 200, ServiceFailed), ([403], AuthRejected)],
+)
+def test_dry_run_raises_when_dspace_goes_down_while_waiting(dry_run, server, outcomes, expected):
+    server.script["process"] = outcomes
+    with pytest.raises(expected):
+        dry_run()
+
+
+def test_dry_run_that_never_ends_is_unknown_even_after_an_outage(dry_run, server):
+    """Un corte ya superado no convierte a un proceso lento en un DSpace caído."""
+    server.script["process"] = [503] * 5
+    server.process_status = "RUNNING"
+    result = dry_run()
+    assert (result.status, result.process_id) == ("UNKNOWN", "42")
 
 
 def test_failed_dry_run_brings_the_log(dry_run, server):

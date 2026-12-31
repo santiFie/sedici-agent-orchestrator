@@ -25,8 +25,14 @@ from packages.bulk_import.errors.classifiers import (
     classify_pdf_ingest,
     crosswalk_classifier,
 )
+from packages.bulk_import.errors.profiles import get_profile
 from packages.bulk_import.errors.report import build_error
-from packages.bulk_import.errors.service_codes import SERVICE_CODES, service_code
+from packages.bulk_import.errors.service_codes import (
+    DSPACE_DRY_RUN_CODES,
+    DSPACE_TARGET_CODES,
+    SERVICE_CODES,
+    service_code,
+)
 from packages.clients.errors import (
     AuthRejected,
     DataRejected,
@@ -171,3 +177,27 @@ def test_dedup_data_rejection_brings_the_signaled_row():
     assert result.code == "DEDUP_DATA_REJECTED"
     assert {key: result.context[key] for key in ("file", "row", "field")} == {"file": "csv_file2", "row": 4, "field": "author"}
     build_error(result.code, "Deduplicate", result.message, **result.context)
+
+
+# ─── DSpace: el code depende del nodo (spec 020, D3) ──────────────────────────
+
+
+@pytest.mark.parametrize(
+    "node, exc_class, code",
+    [
+        (node, exc_class, code)
+        for node, codes in (("ValidateDspaceTarget", DSPACE_TARGET_CODES), ("DryRunImport", DSPACE_DRY_RUN_CODES))
+        for exc_class, code in codes.items()
+    ],
+)
+def test_dspace_node_gives_its_table_code_with_a_valid_context(node, exc_class, code):
+    exc = exc_class("dspace", "Falla de DSpace", http_status=503, detail="detalle")
+    result = get_profile(node).classifier(exc, {"dspace_collection": "c"})
+    assert (result.code, result.message) == (code, "Falla de DSpace")
+    assert (result.context["collection"], result.context["detail"]) == ("c", "detalle")
+    build_error(result.code, node, result.message, **result.context)
+
+
+@pytest.mark.parametrize("node", ["ValidateDspaceTarget", "DryRunImport", "ImportToDspace"])
+def test_dspace_nodes_do_not_recognize_other_services(node):
+    assert get_profile(node).classifier(ServiceUnavailable("minio", "caído"), {"dspace_collection": "c"}) is None

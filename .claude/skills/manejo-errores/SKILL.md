@@ -113,8 +113,13 @@ Cada opción devuelve una intención (`RETRY`, `RESUME_AT(p)`, `CONTINUE`, `TERM
   jerarquía (`service_code`). `classify_service_error` (`errors/classifiers.py`) arma la
   `Classification`. Ante un `ServiceError`, el clasificador del nodo devuelve directo ese
   resultado (`None` si es de otro servicio), sin seguir con sus reglas de librería.
+- **DSpace tiene una tabla por nodo** (spec 020), porque la misma excepción da codes distintos:
+  `DSPACE_TARGET_CODES` (`ValidateDspaceTarget`) y `DSPACE_DRY_RUN_CODES` (`DryRunImport`). El
+  perfil se la pasa a `dspace_classifier`. `ImportToDspace` no tiene tabla: `SafImporter`
+  (`packages/clients/dspace_import.py`) nunca deja escapar un `ServiceError`; devuelve un
+  `ImportResult` y el nodo lo traduce a `IMPORT_FAILED` o `IMPORT_OUTCOME_UNKNOWN`.
 - Mientras dure la F3 conviven dos estilos. Los clientes ya extraídos (crosswalk y deduplicador,
-  spec 018) lanzan la jerarquía. Los que siguen en `packages/bulk_import/clients/` todavía lanzan
+  spec 018; DSpace, spec 020) lanzan la jerarquía. Los que siguen en `packages/bulk_import/clients/` todavía lanzan
   sus excepciones viejas.
 
 ## 2. Agregar un code nuevo al catálogo
@@ -145,7 +150,8 @@ Cada opción devuelve una intención (`RETRY`, `RESUME_AT(p)`, `CONTINUE`, `TERM
    ejemplo, `DataRejected(RequestRejected)`. Sumala a `__all__`.
    - No le agregues flags que la clasificación tenga que leer: si cambia el code, es otra clase.
    - `transient` se hereda; redefinilo solo si cambia.
-2. Agregala como clave en la tabla de cada servicio que la lanza, en `errors/service_codes.py`.
+2. Agregala como clave en la tabla de cada servicio que la lanza, en `errors/service_codes.py`. Si
+   la lanza DSpace, en las dos tablas de sus nodos.
    - Si el code no existe, seguí la sección 2.
    - Si un servicio no la distingue, puede resolverse por la clase base: no hace falta repetirla
      en todas las tablas.

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from packages.bulk_import.clients import dspace_import_client
+from packages.bulk_import.clients import dspace
 from packages.bulk_import.utils import config, prompt_loader
 
 pytestmark = pytest.mark.unit
@@ -32,5 +32,5 @@ def test_agent_prompts_dir_is_at_the_repository_root():
     assert prompt_loader.AGENT_PROMPTS_DIR.is_dir()
 
 
-def test_dspace_import_client_reads_the_root_env_file():
-    assert Path(dspace_import_client._ENV_PATH) == REPO_ROOT / ".env"
+def test_dspace_client_factory_reads_the_root_env_file():
+    assert Path(dspace._ENV_PATH) == REPO_ROOT / ".env"

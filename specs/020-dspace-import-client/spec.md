@@ -188,7 +188,9 @@ el MCP arranca con su imagen y expone las mismas tools, con los mismos parámetr
     (y, al enviar la importación definitiva, como resultado desconocido);
   - una URL que no es la API de DSpace, o un login sin el token esperado: hoy se informa como colección
     inexistente o rompe el run; en la validación pasa a contar como servicio no disponible. Lo mismo vale
-    para un `405` al consultar la colección, que hoy se informa como colección inválida.
+    para un `405` al consultar la colección, que hoy se informa como colección inválida;
+  - un `5XX` mientras se espera la prueba en seco: hoy corta el run con `DRY_RUN_FAILED`; pasa a tolerarse
+    y, si DSpace no vuelve dentro del plazo, el run se pausa como servicio no disponible.
 - **FR-009**: El registro de envío MUST guardar el id del proceso apenas DSpace lo informa. Si el paso
   vuelve a correr con un lote ya enviado:
   - con el id en el registro, MUST esperar ese mismo proceso e informar su resultado real, sin enviar
