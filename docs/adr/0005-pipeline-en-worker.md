@@ -11,7 +11,7 @@ La plataforma (fase 1) tiene runs con eventos y streaming SSE, pero el pipeline 
 ## Decisión
 
 1. **El grafo corre en proceso** dentro de un worker de Procrastinate: `create_graph(AsyncPostgresSaver)` y `astream(...)`.
-2. **Dos imágenes:** la imagen 1 (`api` + worker liviano, sin `core`) y la imagen 2 (`worker-pipeline`, con `core`, `mcps` y las dependencias del pipeline, torch para CPU). Comparten PostgreSQL y el volumen `/data`.
+2. **Dos imágenes:** la imagen 1 (`api` + worker liviano, sin `core`) y la imagen 2 (`worker-pipeline`, con `core`, `mcps` y las dependencias del pipeline, torch para CPU). Comparten PostgreSQL y el volumen `/data`. **Actualización (spec 020):** la imagen 2 ya no lleva `mcps`; el pipeline usa el cliente de DSpace de `packages/clients`.
 3. **Checkpointer en PostgreSQL**, schema `langgraph`, con las tablas creadas por una migración de Alembic (fuera de transacción, porque `setup()` usa `CREATE INDEX CONCURRENTLY`). `thread_id = run.id`.
 4. **El job termina en cada pausa.** El worker registra las preguntas en `approval_requests`, pone el run en `waiting_approval` y libera el slot; responder encola otro job que reanuda con `Command(resume={interrupt_id: respuesta})`. Las pausas se detectan en el stream (namespace raíz), nunca en el snapshot después de un error.
 5. **Archivos en un volumen compartido** montado en la misma ruta en todos los procesos, detrás de una interfaz `ArtifactStore`.
@@ -28,5 +28,6 @@ La plataforma (fase 1) tiene runs con eventos y streaming SSE, pero el pipeline 
 - La api no puede importar `core`: valida los CSV con reglas compartidas sin pandas (`packages/csv_rules`) y encola las tareas del pipeline por nombre. Un test verifica el límite entre imágenes.
 - Un run son varios jobs encadenados con el lock `run:{id}`.
 - `ImportToDspace` no es idempotente: un run que muere ahí no se retoma (hay que verificar en DSpace). Partir el nodo en «lanzar» y «esperar» queda pendiente.
+  **Actualización (spec 020):** ya se puede retomar sin partir el nodo. Si el lote se había enviado, no lo reenvía: espera el mismo proceso de DSpace.
 - Solo funciona en un host (o con un volumen de red) hasta pasar a S3.
 - `make up` y `langgraph dev` siguen igual: los threads de la plataforma no se ven en Studio.

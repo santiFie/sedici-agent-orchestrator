@@ -152,7 +152,7 @@ async def diagnostic_run(run_id: str, user_id: str, steps: int = 5, fail: bool =
 - **El grafo se compila en cada job** con un pool chico al schema `langgraph` (`packages/platform/checkpoint.open_checkpointer`). Compilar es barato: no hay llamadas de red.
 - **Importar `packages.bulk_import.graph` en un hilo aparte:** `packages/bulk_import/graph.py` compila un grafo al importarse (`graph = load_graph()`, para `langgraph.json`) con `run_until_complete`. Procrastinate carga la app dentro de su event loop, que ya está corriendo, y ahí esa llamada falla. En un hilo sin loop funciona (`_import_core_graph()`).
 - **Nodos síncronos vs. `async def`:** LangGraph corre los nodos `def` en un thread pool, así que el event loop sigue libre y el worker sigue mandando heartbeats durante un nodo largo. Un nodo `async def` corre **dentro** del loop: si hace I/O síncrono (MinIO, `httpx.post`, `requests`, `time.sleep`) sin `await`, congela el proceso entero y deja de mandar heartbeats. Ese era el bug de `pdf_ingest_node`, corregido haciéndolo `def`. El test `tests/unit/test_async_blocking_calls.py` falla si un `async def` de `packages/bulk_import` vuelve a hacerlo. La revisión general está en el issue [santiFie/Bulk-Importation-Workflow#55](https://github.com/santiFie/Bulk-Importation-Workflow/issues/55).
-- **Logs:** un handler copia los `WARNING`+ de los loggers `packages/bulk_import` y `mcps` a `run_events` (máximo 200 por tramo).
+- **Logs:** un handler copia los `WARNING`+ de los loggers `packages/bulk_import`, `packages/clients` y `packages/transforms` a `run_events` (máximo 200 por tramo).
 
 ### Runs huérfanos
 

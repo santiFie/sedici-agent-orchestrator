@@ -2,7 +2,7 @@
 
 **Feature Branch**: `feature/f3-020-dspace-import`
 **Created**: 2026-12-31
-**Status**: Propuesta
+**Status**: Aprobada
 **Input**: Roadmap, F3, spec 020. Cliente DSpace en `packages/clients` con las reglas de
 idempotencia de la importación adentro (marcador, «falló» vs. «resultado desconocido», mapfile).
 Corta la dependencia hacia `mcps.dspace_mcp`: el MCP pasa a consumir el cliente. Evaluar partir

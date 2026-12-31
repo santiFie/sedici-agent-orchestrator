@@ -43,7 +43,7 @@ Estas pruebas aseguran que los clientes mantengan **resiliencia de red**, gestio
    - La marca `transient` de cada clase: solo `ServiceUnavailable` y `ServiceTimeout` se reintentan.
    - `is_transient` de `packages.clients` conserva el criterio para los errores de `requests`, `httpx`, `urllib3` y MinIO, y el grafo usa esa misma función (spec 018).
 6. **DSpace (spec 020):** `test_dspace_client.py` y `test_dspace_import.py`
-   - DSpace se simula a nivel de la sesión HTTP (`dspace_server.py`), con un guion por paso y reloj falso.
+   - DSpace se simula a nivel de la sesión HTTP (`dspace_server.py`, también lo usan el flujo de importación y el contrato del MCP), con un guion por paso y reloj falso.
    - Un solo envío por lote aunque el worker muera en cualquier paso, y el resultado real al repetir.
    - Cada respuesta al envío da «falló» o «no se sabe», y el resultado trae el id del proceso si se conoce.
    - La espera tolera cortes breves y, junto con las descargas, termina antes del plazo del nodo.

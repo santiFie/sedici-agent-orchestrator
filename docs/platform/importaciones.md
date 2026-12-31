@@ -137,7 +137,7 @@ El worker recorre `graph.astream(..., stream_mode=["updates", "tasks"], subgraph
 |---|---|---|
 | `progress` | Termina un nodo | `node`, `phase`, `duration_ms`, `step`/`total` (posición en `PIPELINE_STEPS`, o `null` para nodos HITL y de ingesta), `node_error` = `{code, category, message}` del `ErrorContract` si el nodo lo dejó (los eventos anteriores a la spec 015 lo tienen como texto) |
 | `recovery` | Una tarea dejó pasos de recuperación (`State.recovery_events`) | `node`, `phase`, `level` (0 reintento automático, 1 agente, 2 operador, 3 fatal o sin resolver), `outcome`, `code`, `count`, `attempts`, `duration_s`, `message`. Sin los `reported` (ya están en el `progress`), agrupados por nivel, resultado y code, sin repetir ids y con un máximo de 200 por tramo |
-| `log` | Un logger de `packages/bulk_import` o `mcps` emite `WARNING` o más | `level`, `logger`, `message` (máx. 200 por tramo) |
+| `log` | Un logger de `packages/bulk_import`, `packages/clients` o `packages/transforms` emite `WARNING` o más | `level`, `logger`, `message` (máx. 200 por tramo) |
 | `approval` | El grafo se pausó | `approval_id`, `kind`, `title` |
 | `status`, `result`, `error` | Igual que en la fase 1 | — |
 
@@ -163,7 +163,7 @@ Tomadas el 2026-12-01.
 | # | Tema | Decisión |
 |---|---|---|
 | D1 | Ejecución del grafo | En proceso, dentro del worker. Sin LangGraph Server: agrandaría el stack (Redis + su propio Postgres) y tiene condiciones de licencia propias |
-| D2 | Imágenes | Imagen 1 (sin `packages/bulk_import`): `api` y `worker` liviano (limpieza, retención, detección de runs huérfanos). Imagen 2: `worker-pipeline` (`apps`, `packages`, `mcps`). Comparten PostgreSQL y el volumen `/data` |
+| D2 | Imágenes | Imagen 1 (sin `packages/bulk_import`): `api` y `worker` liviano (limpieza, retención, detección de runs huérfanos). Imagen 2: `worker-pipeline` (`apps`, `packages`, `agent_prompts`). Comparten PostgreSQL y el volumen `/data` |
 | D3 | Checkpointer | `AsyncPostgresSaver` en el schema `langgraph`; tablas creadas por la migración `0004` fuera de transacción. `thread_id = str(run.id)`, sin FKs entre schemas |
 | D4 | Pausas HITL | El job termina en cada pausa; reanudar es otro job |
 | D5 | Registro de HITL | Tabla `approval_requests` |

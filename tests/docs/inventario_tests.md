@@ -22,6 +22,12 @@ tests/
 │   │   ├── test_crossref_enricher.py     ← Cliente Crossref
 │   │   ├── test_openalex_enricher.py     ← Cliente OpenAlex
 │   │   └── test_openlibrary_enricher.py  ← Cliente OpenLibrary
+│   ├── clients/                          ← Clientes de servicios (`packages/clients`) con respuestas HTTP simuladas
+│   │   ├── dspace_server.py              ← DSpace simulado, compartido con los dos tests de abajo
+│   │   ├── test_dspace_client.py         ← Sesión, timeouts y traducción de fallas
+│   │   └── test_dspace_import.py         ← Dry-run e importación con un solo envío por lote
+│   ├── test_dspace_import_flow.py        ← Fase de exportación compilada: validación, dry-run, aprobación e importación
+│   ├── test_dspace_mcp_contract.py       ← Tools del MCP de DSpace: nombres, parámetros y respuestas
 │   ├── test_deduplicator.py              ← Motor de crosswalk (Crosswalk, CsvHandler)
 │   ├── test_heuristic_detectors.py       ← Detección heurística de anomalías en PDFs
 │   └── test_text_fixers.py               ← Correctores deterministas de texto
