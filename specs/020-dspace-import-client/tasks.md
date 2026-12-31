@@ -144,8 +144,8 @@ grafo compilado.
 - [X] T040 [P] Actualizar `tests/unit/README.md`, `tests/unit/errors/README.md`, `tests/unit/platform/README.md` y `tests/docs/inventario_tests.md`
 - [X] T041 [P] Actualizar `specs/ROADMAP.md`: enlace de la 020 y, en la 043, quitar «Retomar» al run cuyo `work/` se borre (R1)
 - [X] T042 Correr `mkdocs build --strict`, la suite unitaria y la sección 1 de `specs/020-dspace-import-client/quickstart.md`
-- [ ] T043 Avisar al usuario y, con su permiso, correr `make test-flow` una vez e informar el resultado
-- [ ] T044 Ofrecer al usuario la prueba manual de la sección 4 de `specs/020-dspace-import-client/quickstart.md`, que crea ítems en el DSpace local
+- [X] T043 Avisar al usuario y, con su permiso, correr `make test-flow` una vez e informar el resultado
+- [X] T044 Ofrecer al usuario la prueba manual de la sección 4 de `specs/020-dspace-import-client/quickstart.md`, que crea ítems en el DSpace local
 
 **Commit 6**: `docs: document the DSpace client extraction` (T039–T042).
 
