@@ -17,6 +17,7 @@
       },
       "_corrections_applied": []
     },
+    "campos_a_revision": ["author"],
     "campo_afectado": "title",
     "campo_intacto": "type",
     "valor_intacto_esperado": "Articulo",

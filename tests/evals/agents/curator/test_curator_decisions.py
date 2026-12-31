@@ -225,8 +225,14 @@ def test_curator_llm_decisions_on_anomalies(caso: dict[str, Any], agente_curador
             f"El caso '{caso['id_caso']}' debía ser reparado con éxito pero fue marcado a revisión. "
             f"Decisión del agente: {corr}"
         )
+        # Lo que ninguna fuente confirma va a revisión, sin completarlo con una sugerencia
+        a_revision = caso.get("campos_a_revision", [])
+        for campo in a_revision:
+            assert corr.get(f"{campo}_curation_needed") and corr.get(campo, fila_input[campo]) == fila_input[campo], (
+                f"El caso '{caso['id_caso']}' debía mandar '{campo}' a revisión sin modificarlo. Decisión: {corr}"
+            )
         # Si el autor también estaba corrupto en el input, verificar que se haya recuperado
-        if "author" in fila_input and "RUIDO_CARACTERES" in fila_input.get("_curation", {}).get("anomalias", {}).get("author", []):
+        if "author" not in a_revision and "author" in fila_input and "RUIDO_CARACTERES" in fila_input.get("_curation", {}).get("anomalias", {}).get("author", []):
             assert "author" in corr and corr["author"] != fila_input["author"] and corr["author"].strip(), (
                 f"El caso '{caso['id_caso']}' debía reparar también el campo 'author'. Decisión: {corr}"
             )
