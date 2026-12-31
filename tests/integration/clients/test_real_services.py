@@ -1,21 +1,19 @@
 """
 Tests de integración de los clientes async contra los servicios reales (H5, migración async).
 
-Requieren `make up` (backend de Crosswalk/Deduplicador, MinIO, extractor de metadatos) y,
-para los enrichers, acceso a internet. Cada test se saltea si su servicio no responde.
+Requieren `make up` (backend de Crosswalk/Deduplicador, MinIO, extractor de metadatos). AIRA tiene su
+propio archivo, `test_aira_contract.py`. Cada test se saltea si su servicio no responde.
 
 Qué verifican que los unitarios no pueden:
   - el multipart real de httpx (los archivos se leen en un hilo y se envían como bytes);
   - el login JWT, el polling y la descarga contra el backend de verdad;
   - el timeout de negocio (`JobTimedOut`) con un job real y su clasificación;
   - el cliente de MinIO con timeouts y el endpoint tomado de `config`;
-  - PDFIngest contra el extractor real, con concurrencia y orden estable;
-  - los enrichers async contra Crossref.
+  - PDFIngest contra el extractor real, con concurrencia y orden estable.
 """
 
 from __future__ import annotations
 
-import os
 import socket
 import uuid
 from pathlib import Path
@@ -186,25 +184,3 @@ async def test_pdf_ingest_missing_bucket_is_fatal(tmp_path):
     })
 
     assert result["termination"]["code"] == "MINIO_BUCKET_NOT_FOUND"
-
-
-# ---------------------------------------------------------------------------
-# Enrichers
-# ---------------------------------------------------------------------------
-
-def _internet() -> bool:
-    return _reachable("api.crossref.org:443")
-
-
-@pytest.mark.skipif(not _internet(), reason="Sin acceso a internet")
-@pytest.mark.asyncio
-async def test_crossref_enricher_real_lookup():
-    from packages.bulk_import.clients.enrichers.crossref_enricher import CrossrefEnricher
-
-    enricher = CrossrefEnricher()
-    try:
-        result = await enricher.enrich_by_doi("10.1038/nature14539", schema="generic")
-    finally:
-        await enricher.aclose()
-
-    assert result.get("title")

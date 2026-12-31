@@ -27,9 +27,8 @@ Fuentes de entrada soportadas (via state["input_source_type"]):
                  y genera el CSV automáticamente.
 
 Enriquecimiento opcional (via state["enrichment_enabled"]):
-  - False (default): omite consultas a APIs externas.
-  - True:            consulta Crossref / OpenAlex / DOI Negotiation / OpenLibrary
-                     sobre el CSV genérico antes de la deduplicación.
+  - False (default): omite el enriquecimiento.
+  - True:            completa el CSV genérico con AIRA antes de la deduplicación.
 """
 
 import asyncio

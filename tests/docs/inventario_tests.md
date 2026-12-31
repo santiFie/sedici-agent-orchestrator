@@ -18,10 +18,6 @@ tests/
 │   ├── run_crosswalk_agent.py            (opcional)
 │   └── run_pipeline.py                   ← Ejecución paso a paso del pipeline
 ├── unit/                                 ← Tests unitarios (aislados, rápidos, sin dependencias de red obligatorias)
-│   ├── enrichers/                        ← Tests unitarios de clientes de enriquecimiento (con mocks)
-│   │   ├── test_crossref_enricher.py     ← Cliente Crossref
-│   │   ├── test_openalex_enricher.py     ← Cliente OpenAlex
-│   │   └── test_openlibrary_enricher.py  ← Cliente OpenLibrary
 │   ├── test_deduplicator.py              ← Motor de crosswalk (Crosswalk, CsvHandler)
 │   ├── test_heuristic_detectors.py       ← Detección heurística de anomalías en PDFs
 │   └── test_text_fixers.py               ← Correctores deterministas de texto
@@ -49,8 +45,8 @@ Con el entorno virtual `.venv` activado (`source .venv/bin/activate`):
 # 1. Ejecutar solo tests unitarios (rápidos, sin servicios externos)
 pytest tests/unit/ -v
 
-# 2. Ejecutar solo tests unitarios excluyendo tests de API real en enrichers
-pytest tests/unit/ -v -k "not integration"
+# 2. Ejecutar solo tests unitarios
+pytest tests/unit/ -v -m "not eval and not llm_eval"
 
 # 3. Ejecutar tests de subgrafos individuales
 pytest tests/integration/subgraphs/ -v
@@ -122,16 +118,6 @@ pytest tests/ -v
 | **Qué testea** | Mapeo y transformación de CSVs de metadatos locales mediante configuraciones JSON de crosswalk sin levantar servicios web. |
 | **Dependencias externas** | Ninguna (usa CSVs de `tests/data/`). |
 | **Veredicto** | ✅ **Conservar** |
-
----
-
-### `unit/enrichers/`
-
-| Archivo | Módulo testeado | Qué testea | Dependencias |
-|---------|-----------------|------------|--------------|
-| `test_crossref_enricher.py` | `core/clients/enrichers/crossref_enricher.py` | Consulta por DOI, normalización de autores/fechas/títulos, manejo de errores y reintentos. | Mocks (tests rápidos); `@pytest.mark.integration` opcional con red. |
-| `test_openalex_enricher.py` | `core/clients/enrichers/openalex_enricher.py` | Consulta por título e ISSN, extracción de metadatos primarios, parsing de respuesta JSON. | Mocks (tests rápidos); `@pytest.mark.integration` opcional con red. |
-| `test_openlibrary_enricher.py` | `core/clients/enrichers/openlibrary_enricher.py` | Normalización de ISBN (ISBN-10 / ISBN-13), consulta de libros y parseo. | Mocks (tests rápidos); `@pytest.mark.integration` opcional con red. |
 
 ---
 

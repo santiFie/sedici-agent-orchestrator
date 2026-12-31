@@ -62,7 +62,6 @@ nav:
       - Herramientas y Motores Locales: unit/tools/README.md
       - Utilidades y Heurísticas: unit/utils/README.md
       - Agente Curador de Metadatos: unit/agent/README.md
-      - Enriquecedores Bibliográficos: unit/enrichers/README.md
       - Contrato de Error (H4): unit/errors/README.md
       - Plataforma Web: unit/platform/README.md
   - Pruebas de Integración:

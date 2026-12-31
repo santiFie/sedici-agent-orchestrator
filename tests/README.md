@@ -18,7 +18,6 @@ graph TD
         U3[tools: Motores Crosswalk y CSV locales]
         U4[utils: Heurísticas, Text Fixers, Validaciones]
         U5[agent: Agente Curador de Metadatos]
-        U6[enrichers: Mocks de APIs de Enriquecimiento]
     end
 
     subgraph Capa 2: Pruebas de Integración
@@ -67,8 +66,7 @@ tests/
 │   ├── nodes/README.md                       ← Aislamiento de nodos LangGraph con mocks
 │   ├── tools/README.md                       ← Motores locales Crosswalk y CsvHandler
 │   ├── utils/README.md                       ← Text fixers, heurísticas y validación temprana
-│   ├── agent/README.md                       ← Agente curador de metadatos
-│   └── enrichers/README.md                   ← Clientes de enriquecimiento (Crossref, OpenAlex, OpenLib)
+│   └── agent/README.md                       ← Agente curador de metadatos
 ├── integration/                              ← Tests de integración con servicios y herramientas reales
 │   ├── README.md                             ← Topología de integración y requisitos Docker
 │   ├── subgraphs/README.md                   ← Integración de subgrafos (Ingest, CrosswalkDedup, Export)

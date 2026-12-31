@@ -11,7 +11,6 @@ Verifica:
   - el `TimeoutPolicy` del nodo en el grafo compilado: el error sale clasificado y sin
     reintento automático (una sola conexión);
   - el timeout por defecto de `DSpaceClient` y los nodos de DSpace sobre un DSpace colgado;
-  - el reintento de los enrichers: espera lo que pide `Retry-After` y no repite un 401;
   - el timeout por falta de progreso del deduplicador: un job que deja de avanzar falla con
     `JobTimedOut` y se pide su cancelación; uno que avanza no se corta aunque dure más que el umbral.
 """
@@ -226,93 +225,6 @@ async def test_export_subgraph_node_timeout_on_hung_dspace(hung_server, monkeypa
     assert payload["node"] == "ErrorReview[ValidateDspaceTarget]"
     assert payload["evidence"][0]["items"]["Code"] == "DSPACE_UNAVAILABLE"
     assert time.monotonic() - started < 1.8  # cortó el deadline del nodo, no el timeout del request
-
-
-# ---------------------------------------------------------------------------
-# Enrichers: Retry-After y errores permanentes
-# ---------------------------------------------------------------------------
-
-CROSSREF_BODY = {
-    "status": "ok",
-    "message": {"title": ["Un título"], "author": [], "published": {"date-parts": [[2024]]}, "ISSN": [], "type": "journal-article"},
-}
-
-
-class _ScriptedServer:
-    """Servidor HTTP en un hilo que responde según un guion `[(status, headers, body), ...]` y cuenta pedidos."""
-
-    def __init__(self, script: list[tuple[int, dict[str, str], Any]]) -> None:
-        self.script = list(script)
-        self.requests = 0
-        outer = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def do_GET(self) -> None:  # noqa: N802
-                outer.requests += 1
-                status, headers, body = outer.script.pop(0) if outer.script else outer.script_last
-                payload = json.dumps(body).encode()
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(payload)))
-                for key, value in headers.items():
-                    self.send_header(key, value)
-                self.end_headers()
-                self.wfile.write(payload)
-
-            def log_message(self, *_: Any) -> None:
-                pass
-
-        self.script_last = script[-1]
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self._server.server_address[1]}"
-        threading.Thread(target=self._server.serve_forever, daemon=True).start()
-
-    def close(self) -> None:
-        self._server.shutdown()
-        self._server.server_close()
-
-
-@pytest.mark.asyncio
-async def test_enricher_waits_for_retry_after_then_succeeds():
-    """Un 429 con `Retry-After: 1` se espera ~1 s (el backoff fijo anterior esperaba 2 s o más) y el segundo intento responde."""
-    from packages.bulk_import.clients.enrichers.crossref_enricher import CrossrefEnricher
-
-    server = _ScriptedServer([(429, {"Retry-After": "1"}, {}), (200, {}, CROSSREF_BODY)])
-    enricher = CrossrefEnricher(email="t@example.org")
-    enricher.base_url = server.url
-    try:
-        started = time.monotonic()
-        result = await enricher.enrich_by_doi("10.1000/x", schema="generic")
-        elapsed = time.monotonic() - started
-    finally:
-        await enricher.aclose()
-        server.close()
-
-    assert result.get("title") == "Un título"
-    assert server.requests == 2
-    assert 0.9 <= elapsed < 2.0
-
-
-@pytest.mark.asyncio
-async def test_enricher_does_not_retry_permanent_errors():
-    """Un 401 no se repite: un solo pedido y se informa como error del servicio."""
-    from packages.bulk_import.clients.enrichers.base_enricher import EnricherServiceError
-    from packages.bulk_import.clients.enrichers.crossref_enricher import CrossrefEnricher
-
-    server = _ScriptedServer([(401, {}, {})])
-    enricher = CrossrefEnricher(email="t@example.org")
-    enricher.base_url = server.url
-    try:
-        started = time.monotonic()
-        with pytest.raises(EnricherServiceError):
-            await enricher.enrich_by_doi("10.1000/x", schema="generic")
-        elapsed = time.monotonic() - started
-    finally:
-        await enricher.aclose()
-        server.close()
-
-    assert server.requests == 1
-    assert elapsed < 1.0
 
 
 # ---------------------------------------------------------------------------

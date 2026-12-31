@@ -45,10 +45,6 @@ class Config:
     EMBEDDING_MODEL: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
     RETRIEVER_K: int = 5
 
-    # OpenAlex MCP
-    OPENALEX_API_KEY: str = os.getenv("OPENALEX_API_KEY", "")
-    OPENALEX_EMAIL: str = os.getenv("OPENALEX_EMAIL", "")  # Polite pool: higher rate limits
-    
     # ==================== LANGCHAIN ====================
     LANGCHAIN_TRACING_V2: str = os.getenv("LANGCHAIN_TRACING_V2", "false")
     LANGCHAIN_ENDPOINT: str = os.getenv("LANGCHAIN_ENDPOINT", "https://api.smith.langchain.com")

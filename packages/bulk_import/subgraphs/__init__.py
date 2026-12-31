@@ -6,6 +6,6 @@ e invocado de forma independiente:
 
   - IngestSubgraph:         normaliza la fuente de entrada (CSV o PDFs en MinIO).
   - CrosswalkDedupSubgraph: aplica crosswalk y detección de duplicados.
-  - EnrichmentSubgraph:     enriquece metadatos vía Crossref u OpenAlex.
+  - EnrichmentSubgraph:     completa metadatos con AIRA y busca sugerencias para la cuarentena.
   - ExportSubgraph:         genera el SAF e importa a DSpace.
 """
