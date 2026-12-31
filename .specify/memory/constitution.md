@@ -75,7 +75,7 @@ incorrectos en SEDICI, que es peor que una ejecución detenida.
   `load_agent_prompt`; MUST NOT escribirse inline.
 - Los modelos MUST obtenerse con `packages/bulk_import/utils/get_local_model.py` (`get_model`, `FallbackLLM`);
   los nodos MUST NOT instanciar clientes de proveedores directamente.
-- DSpace, MinIO, el deduplicador, Crossref, OpenAlex y Springer MUST accederse a través de sus
+- DSpace, MinIO, el deduplicador, AIRA, Crossref, OpenAlex y Springer MUST accederse a través de sus
   MCP (`mcps/`) o de los clientes de `packages/clients/` (los que todavía no se extrajeron siguen
   en `packages/bulk_import/clients/`).
 - `packages/clients` (I/O con servicios) y `packages/transforms` (lógica local) MUST NOT importar
@@ -194,4 +194,4 @@ escondido en el código funciona en una máquina y falla en otra sin explicar po
 - Cumplimiento: `/speckit-plan` verifica el Constitution Check antes y después del diseño, y
   `/speckit-analyze` reporta como CRITICAL toda violación de un MUST.
 
-**Version**: 2.1.0 | **Ratified**: 2026-12-16 | **Last Amended**: 2026-12-23
+**Version**: 2.1.1 | **Ratified**: 2026-12-16 | **Last Amended**: 2026-12-31
