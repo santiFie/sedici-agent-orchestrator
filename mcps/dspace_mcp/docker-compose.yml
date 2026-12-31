@@ -1,6 +1,9 @@
 services:
   dspace-mcp:
-    build: .
+    build:
+      # Desde la raíz del repo: la imagen copia packages/clients (spec 020)
+      context: ../..
+      dockerfile: mcps/dspace_mcp/Dockerfile
     ports:
       - "5000:5000"
     env_file:
@@ -10,4 +13,4 @@ services:
       - "host.docker.internal:host-gateway"
     restart: unless-stopped
     volumes:
-      - "/home/santi/Documentos/LangGraph/Modulo-Marta/mcps/dspace_mcp/data:/app/data"
+      - "./data:/app/data"

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
-    from dspace_client import DSpaceClient
+    from packages.clients.dspace import DSpaceClient
 
 
 def register_all(mcp: "FastMCP", client: "DSpaceClient") -> None:

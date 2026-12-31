@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 
 from fastmcp import FastMCP
 from config import BASE_URL, EMAIL, PASSWORD
-from dspace_client import DSpaceClient
+from packages.clients.dspace import DSpaceClient
 from tools import register_all
 
 # Always create the DSpace client with the same credentials

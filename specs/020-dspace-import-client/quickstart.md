@@ -17,7 +17,8 @@ Los escenarios de [spec.md](./spec.md) están en `tests/unit/clients/test_dspace
 
 ```bash
 docker compose build dspace-mcp
-docker compose run --rm --no-deps -T dspace-mcp python - < tests/fixtures/dump_mcp_tools.py > /tmp/mcp-tools.json
+docker run --rm -i --network none "$(docker compose config --images dspace-mcp)" python - \
+  < tests/fixtures/dump_mcp_tools.py > /tmp/mcp-tools.json
 diff /tmp/mcp-tools.json tests/fixtures/dspace_mcp_tools.json
 ```
 

@@ -125,14 +125,14 @@ grafo compilado.
 
 **Independent Test**: las tools coinciden con la referencia y la imagen carga el cliente.
 
-- [ ] T031 [P] [US4] Crear `tests/unit/test_dspace_mcp_contract.py`: tools iguales a `tests/fixtures/dspace_mcp_tools.json` (copia de `mcp-tools-baseline.json`), listadas por `tests/fixtures/dump_mcp_tools.py` en un proceso aparte con el `PYTHONPATH` de la imagen; texto del error con status y sin conexión; claves de respuesta de la importación, también al vencer la espera
-- [ ] T032 [US4] Migrar `mcps/dspace_mcp/src/main.py` y los módulos de `mcps/dspace_mcp/src/tools/` a `packages.clients.dspace` y `ServiceError` (D10), con un helper común para el texto del error. Borrar `mcps/dspace_mcp/src/dspace_client.py` y `tests/unit/clients/test_dspace_client_timeout.py`. Conservar las reglas propias de cada captura, como el `204` de `workflow.py`
-- [ ] T033 [US4] Reemplazar en `mcps/dspace_mcp/src/tools/import_tools.py` y `mcps/dspace_mcp/src/tools/export.py` el acceso a funciones privadas por los métodos públicos del cliente, `zip_saf` y `wait_for_process`, sin cambiar claves ni textos de respuesta
-- [ ] T034 [US4] Construir la imagen del MCP desde la raíz: `mcps/dspace_mcp/Dockerfile`, `mcps/dspace_mcp/requirements.txt`, `mcps/dspace_mcp/docker-compose.yml` (con la ruta del volumen relativa) y `docker-compose.yml` (D10). La imagen define `PYTHONPATH=/app:/app/src`
-- [ ] T035 [P] [US4] Agregar a `tests/unit/test_package_boundaries.py` que nada en `packages/` ni `apps/` importa `mcps`, y ajustar `CAPTURED_LOGGERS` en `tests/unit/platform/test_pipeline_events.py`
-- [ ] T036 [US4] Sacar `mcps` de `deploy/docker/app.Dockerfile`, del volumen de `worker-pipeline` en `docker-compose.platform.yml` y de `CAPTURED_LOGGERS` en `apps/worker/pipeline_runner.py` (D11)
-- [ ] T037 [US4] Actualizar el import de `DSpaceClient` en `tests/integration/subgraphs/test_export_subgraph.py`, sin correrlo
-- [ ] T038 [US4] Correr la suite unitaria, construir la imagen y comparar sus tools con la sección 2 de `specs/020-dspace-import-client/quickstart.md`, y pasar el agente `code-reviewer` con `plan.md`
+- [X] T031 [P] [US4] Crear `tests/unit/test_dspace_mcp_contract.py`: tools iguales a `tests/fixtures/dspace_mcp_tools.json` (copia de `mcp-tools-baseline.json`), listadas por `tests/fixtures/dump_mcp_tools.py` en un proceso aparte con el `PYTHONPATH` de la imagen; texto del error con status y sin conexión; claves de respuesta de la importación, también al vencer la espera
+- [X] T032 [US4] Migrar `mcps/dspace_mcp/src/main.py` y los módulos de `mcps/dspace_mcp/src/tools/` a `packages.clients.dspace` y `ServiceError` (D10), con un helper común para el texto del error. Borrar `mcps/dspace_mcp/src/dspace_client.py` y `tests/unit/clients/test_dspace_client_timeout.py`. Conservar las reglas propias de cada captura, como el `204` de `workflow.py`
+- [X] T033 [US4] Reemplazar en `mcps/dspace_mcp/src/tools/import_tools.py` y `mcps/dspace_mcp/src/tools/export.py` el acceso a funciones privadas por los métodos públicos del cliente, `zip_saf` y `wait_for_process`, sin cambiar claves ni textos de respuesta
+- [X] T034 [US4] Construir la imagen del MCP desde la raíz: `mcps/dspace_mcp/Dockerfile`, `mcps/dspace_mcp/requirements.txt`, `mcps/dspace_mcp/docker-compose.yml` (con la ruta del volumen relativa) y `docker-compose.yml` (D10). La imagen define `PYTHONPATH=/app:/app/src`
+- [X] T035 [P] [US4] Agregar a `tests/unit/test_package_boundaries.py` que nada en `packages/` ni `apps/` importa `mcps`, y ajustar `CAPTURED_LOGGERS` en `tests/unit/platform/test_pipeline_events.py`
+- [X] T036 [US4] Sacar `mcps` de `deploy/docker/app.Dockerfile`, del volumen de `worker-pipeline` en `docker-compose.platform.yml` y de `CAPTURED_LOGGERS` en `apps/worker/pipeline_runner.py` (D11)
+- [X] T037 [US4] Actualizar el import de `DSpaceClient` en `tests/integration/subgraphs/test_export_subgraph.py`, sin correrlo
+- [X] T038 [US4] Correr la suite unitaria, construir la imagen y comparar sus tools con la sección 2 de `specs/020-dspace-import-client/quickstart.md`, y pasar el agente `code-reviewer` con `plan.md`
 
 **Commit 5**: `refactor(mcp): use the shared DSpace client` (T031–T038).
 

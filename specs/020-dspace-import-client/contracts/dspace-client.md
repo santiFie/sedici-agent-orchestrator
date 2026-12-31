@@ -70,5 +70,6 @@ Las usan `SafImporter` y las tools del MCP.
 ## Tools del MCP
 
 Nombres y parámetros: [mcp-tools-baseline.json](./mcp-tools-baseline.json). Las respuestas conservan
-sus claves y textos. El único cambio es que una falla de conexión devuelve `{"error": ...}` en lugar
-de una excepción.
+sus claves y textos, con las excepciones de FR-010: una falla de conexión, un login rechazado o una
+respuesta ilegible devuelven `{"error": ...}` en lugar de una excepción, y un corte que dura hasta el
+final de la espera se informa con `status` `UNKNOWN`.

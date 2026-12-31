@@ -205,7 +205,10 @@ el MCP arranca con su imagen y expone las mismas tools, con los mismos parámetr
 
 - **FR-010**: El servidor MCP MUST usar el cliente de `packages/clients`, sin copia propia. Los
   nombres, parámetros y respuestas de sus tools MUST NOT cambiar, salvo que una falla de conexión con
-  DSpace devuelve un error con el formato de los demás, en lugar de una excepción.
+  DSpace devuelve un error con el formato de los demás, en lugar de una excepción. Al esperar un
+  proceso, las tools de importación y exportación MUST tolerar los cortes hasta que venza el plazo; si
+  DSpace no volvió, el error lo dice y el estado es `UNKNOWN`. El texto que acompaña a una falla de la
+  espera o de los archivos pasa a ser el status y el cuerpo de la respuesta, como en las demás tools.
 - **FR-011**: La imagen del MCP MUST incluir solo lo que el cliente necesita, sin las dependencias
   del pipeline.
 

@@ -9,11 +9,13 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-import requests
+from packages.clients.errors import ServiceError
+
+from .errors import error_text
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
-    from dspace_client import DSpaceClient
+    from packages.clients.dspace import DSpaceClient
 
 logger = logging.getLogger(__name__)
 
@@ -35,8 +37,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
         """
         try:
             data = client.get("/api/eperson/epersons", params={"page": page, "size": size})
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
 
         embedded = data.get("_embedded", {}).get("epersons", [])
         page_info = data.get("page", {})
@@ -72,8 +74,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
         """
         try:
             data = client.get(f"/api/eperson/epersons/{uuid}")
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
 
         return {
             "uuid": data.get("uuid"),
