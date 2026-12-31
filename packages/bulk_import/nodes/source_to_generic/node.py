@@ -21,7 +21,7 @@ El separador nunca se resuelve en silencio con un valor por defecto: si la fuent
 tiene autores mal separados, el Deduplicador compara mal todo el lote (D19).
 
 Al reanudar un `interrupt()`, LangGraph re-ejecuta el nodo entero. Si las fases
-1 y 2 (LLM, Crossref) estuvieran en el mismo nodo que el `interrupt()`, cada
+1 y 2 (LLM, AIRA) estuvieran en el mismo nodo que el `interrupt()`, cada
 reanudación podría proponer otro regex, o ninguno, y la respuesta del operador
 se aplicaría a una pregunta que no vio o se descartaría (H3). Por eso el
 borrador queda en el estado (`source_crosswalk_draft`) antes de preguntar.
@@ -61,7 +61,7 @@ from packages.bulk_import.nodes.source_to_generic.helpers import (
     _build_generic_columns_description,
     detect_separator,
     _validate_config_deterministic,
-    enrich_source_with_crossref_doi,
+    enrich_source_by_doi,
     get_existing_config,
     is_known_regex,
     multi_value_columns,
@@ -325,7 +325,7 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
             target_fields: list[str],
         ) -> str:
             """
-            Consulta Crossref utilizando los DOIs de la columna especificada para obtener
+            Consulta los catálogos bibliográficos con los DOIs de la columna especificada para obtener
             uno o varios metadatos genéricos faltantes (ej: 'type', 'date', 'author', 'citation', 'issn')
             y añade las columnas correspondientes ('inferred_<campo>') al CSV fuente.
 
@@ -339,7 +339,7 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
             try:
                 out_path = os.path.join(base_dir, f"augmented_{source_name}.csv")
                 fields_list = [target_fields] if isinstance(target_fields, str) else list(target_fields)
-                added_cols, aug_path, samples_by_field = await enrich_source_with_crossref_doi(
+                added_cols, aug_path, samples_by_field = await enrich_source_by_doi(
                     csv_path=context["csv_path"],
                     doi_column=doi_column,
                     target_fields=fields_list,
@@ -351,19 +351,19 @@ class SourceToGenericCrosswalkGenerator(BaseCrosswalkGenerator):
                 context["head_rows"] = await asyncio.to_thread(_read_csv_head, aug_path, n=5)
                 context["columns"] = list(context["head_rows"][0].keys()) if context["head_rows"] else []
                 context["csv_head_text"] = _format_csv_head_for_prompt(context["head_rows"])
-                logger.info(f"[Fase 1] Pre-enriquecimiento exitoso con Crossref. Columnas añadidas: {added_cols}")
+                logger.info(f"[Fase 1] Pre-enriquecimiento exitoso con AIRA. Columnas añadidas: {added_cols}")
                 mapping_tips = [
                     f"left='{col}', replace='{f}'"
                     for col, f in zip(added_cols, fields_list)
                 ]
                 return (
-                    f"Éxito: Se consultó Crossref vía '{doi_column}' y se generaron las columnas: {', '.join(added_cols)} "
+                    f"Éxito: Se consultaron los catálogos por '{doi_column}' y se generaron las columnas: {', '.join(added_cols)} "
                     f"en el CSV. Muestras obtenidas: {samples_by_field}. "
                     f"Ahora DEBES incluir en save_column_mappings los mapeos: {'; '.join(mapping_tips)}."
                 )
             except Exception as exc:
                 logger.warning(f"[Fase 1] Error en enrich_source_columns_from_doi: {exc}")
-                return f"Error consultando Crossref: {exc}"
+                return f"Error consultando los catálogos: {exc}"
 
         return [enrich_source_columns_from_doi]
 

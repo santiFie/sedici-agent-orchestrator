@@ -35,10 +35,13 @@ from packages.bulk_import.errors.artifacts import ArtifactReadError
 from packages.bulk_import.utils.config import config
 from packages.bulk_import.utils.llm_content import message_text
 from packages.bulk_import.utils.prompt_loader import load_agent_prompt
+from packages.bulk_import.clients.aira import aira_client
 from packages.bulk_import.clients.backend import crosswalk_client
 from packages.bulk_import.nodes.crosswalk_base.helpers import detect_delimiter
+from packages.bulk_import.nodes.enrichment_rules import GENERIC_COLUMNS, generic_columns
 from packages.bulk_import.nodes.source_to_generic import separators
 from packages.bulk_import.nodes.source_to_generic.separators import SeparatorEvaluation, SeparatorKind
+from packages.clients.aira import AiraEnricher, WorkRecord
 
 
 # ---------------------------------------------------------------------------
@@ -486,10 +489,6 @@ async def _validate_config_deterministic(
           - "message": str — resumen legible del resultado.
     """
     CRITICAL = ["id", "title", "author", "date", "type"]
-    ENRICHABLE_GENERIC_FIELDS = {
-        "type", "date", "author", "title", "issn", "citation", "subject", "description", "isbn"
-    }
-
     result = await _create_validation_sample(csv_path, config_path, n=n)
     if not result:
         return {
@@ -514,12 +513,12 @@ async def _validate_config_deterministic(
     parts = [f"Columnas ({len(cols)}): {', '.join(cols)}"]
     if missing:
         parts.append(f"FALTAN columnas críticas: {', '.join(missing)}")
-        enrichable_missing = [f for f in missing if f in ENRICHABLE_GENERIC_FIELDS]
+        enrichable_missing = [f for f in missing if f in GENERIC_COLUMNS]
         if enrichable_missing:
             parts.append(
                 f"Tip: Si el CSV contiene una columna con DOI, podés usar la herramienta "
                 f"'enrich_source_columns_from_doi' con target_fields={enrichable_missing} "
-                f"para obtenerlos automáticamente desde Crossref antes de guardar los mappings."
+                f"para obtenerlos automáticamente de los catálogos antes de guardar los mappings."
             )
     if not separator_ok:
         failed = Counter(issue.signal for issue in evaluation.issues)
@@ -539,18 +538,19 @@ async def _validate_config_deterministic(
 
 
 # ---------------------------------------------------------------------------
-# Pre-enriquecimiento de columnas mediante Crossref
+# Pre-enriquecimiento de columnas por DOI, con AIRA
 # ---------------------------------------------------------------------------
 
-async def enrich_source_with_crossref_doi(
+async def enrich_source_by_doi(
     csv_path: str,
     doi_column: str,
     target_fields: list[str] | str = "type",
     output_path: Optional[str] = None,
 ) -> tuple[list[str], str, dict[str, list[str]]]:
     """
-    Enriquece un CSV fuente consultando Crossref vía los DOIs de la columna dada.
-    Agrega una o más columnas 'inferred_<campo>' al CSV con los valores obtenidos.
+    Enriquece un CSV fuente con los datos que AIRA encuentra por los DOI de la columna dada.
+    Agrega una o más columnas 'inferred_<campo>' al CSV con los valores obtenidos. Un DOI que ningún
+    catálogo tiene, o que no se pudo consultar, deja la celda vacía.
 
     Args:
         csv_path: Ruta al CSV fuente original.
@@ -560,9 +560,11 @@ async def enrich_source_with_crossref_doi(
 
     Returns:
         tuple (added_columns, output_csv_path, sample_values_by_field)
-    """
-    from packages.bulk_import.clients.enrichers.crossref_enricher import CrossrefEnricher
 
+    Raises:
+        ValueError: el CSV no tiene esa columna.
+        ServiceError: AIRA no respondió. No se escribe ningún archivo.
+    """
     if isinstance(target_fields, str):
         fields = [target_fields]
     else:
@@ -586,29 +588,12 @@ async def enrich_source_with_crossref_doi(
     if not matched_col:
         raise ValueError(f"Columna '{doi_column}' no encontrada en el CSV.")
 
-    enricher = CrossrefEnricher()
-    unique_dois = list({
-        r[matched_col].strip() for r in rows if r.get(matched_col, "").strip()
-    })
-
+    unique_dois = dict.fromkeys(r[matched_col].strip() for r in rows if (r.get(matched_col) or "").strip())
+    records = [WorkRecord(record_id=doi, doi=doi) for doi in unique_dois]
     doi_to_vals: dict[str, dict[str, str]] = {}
-
-    # Hasta 5 consultas a Crossref a la vez (antes, un ThreadPoolExecutor de 5 hilos)
-    semaphore = asyncio.Semaphore(5)
-
-    async def _fetch(doi: str) -> tuple[str, dict[str, str]]:
-        async with semaphore:
-            try:
-                data = await enricher.enrich_by_doi(doi, schema="generic")
-                return doi, {f: str(data.get(f, "") or "") for f in fields}
-            except Exception:
-                return doi, {f: "" for f in fields}
-
-    try:
-        for doi, val_dict in await asyncio.gather(*(_fetch(doi) for doi in unique_dois)):
-            doi_to_vals[doi] = val_dict
-    finally:
-        await enricher.aclose()
+    async with aira_client() as client:
+        async for batch in AiraEnricher(client).enrich(records):
+            doi_to_vals |= {item.record_id: generic_columns(item.metadata) for item in batch if item.metadata}
 
     added_columns: list[str] = []
     for f in fields:
@@ -619,7 +604,7 @@ async def enrich_source_with_crossref_doi(
 
     sample_values_by_field: dict[str, list[str]] = {f: [] for f in fields}
     for r in rows:
-        doi = r.get(matched_col, "").strip()
+        doi = (r.get(matched_col) or "").strip()
         field_vals = doi_to_vals.get(doi, {})
         for f in fields:
             inferred = field_vals.get(f, "")

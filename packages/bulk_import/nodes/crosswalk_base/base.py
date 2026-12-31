@@ -1,7 +1,7 @@
 """
 Clase base abstracta con el patrón Template Method para generadores de crosswalk.
 
-Los pasos que hacen I/O (LLM, servicio de crosswalk, Crossref) son async:
+Los pasos que hacen I/O (LLM, servicio de crosswalk, AIRA) son async:
 `generate_config`, `draft_config`, `finalize_config`, `execute_llm_mapping` y
 los hooks `get_existing_config`, `resolve_separator_settings` y `post_validate`.
 Los pasos locales siguen siendo síncronos, pero los que tocan archivos
@@ -388,7 +388,7 @@ class BaseCrosswalkGenerator(ABC):
         return [], context.get("columns", [])
 
     def get_extra_tools(self, context: dict[str, Any]) -> list[BaseTool]:
-        """Hook: Devuelve herramientas adicionales para el LLM (ej. Crossref)."""
+        """Hook: Devuelve herramientas adicionales para el LLM (ej. completar columnas por DOI)."""
         return []
 
     async def post_validate(self, config_path: str, context: dict[str, Any]) -> Optional[dict[str, Any]]:

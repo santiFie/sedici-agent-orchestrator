@@ -1,5 +1,5 @@
 """
-Evaluación de Trayectoria de Herramientas y Pre-enriquecimiento con Crossref.
+Evaluación de Trayectoria de Herramientas y Pre-enriquecimiento por DOI. Necesita AIRA (`AIRA_API_URL`).
 
 Módulo: tests/evals/agents/source_to_generic/test_source_doi_enrichment_trajectory.py
 Suite de LangSmith: Source_To_Generic_DOI_Enrichment_Trajectory
@@ -82,7 +82,7 @@ class TrajectoryTrackingGenerator(SourceToGenericCrosswalkGenerator):
 @pytest.mark.parametrize("case", _load_cases(), ids=lambda c: c["id_caso"])
 async def test_doi_enrichment_trajectory(case: dict[str, Any], require_real_llm, tmp_path: Path):
     """
-    Verifica que el agente decida invocar o abstenerse de llamar a Crossref según el caso.
+    Verifica que el agente decida invocar o abstenerse de consultar los catálogos según el caso.
     """
     inputs = case["inputs"]
     reference = case["reference_outputs"]

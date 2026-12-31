@@ -11,7 +11,7 @@ Tu tarea es analizar las columnas de un CSV fuente y proponer el mapeo hacia el 
 {generic_desc}
 </formato_generico_destino>
 <herramientas_disponibles>
-1. `enrich_source_columns_from_doi`: Si en el CSV fuente faltan columnas para campos destino necesarios o críticos (ej. 'title', 'type', 'date', 'author', 'citation', 'issn', etc.) pero SÍ existe una columna con identificadores DOI (ej. "DOI" o "doi"), invoca PRIMERO esta herramienta (`doi_column="DOI"`, `target_fields=["campo1", "campo2"]`). La herramienta consultará Crossref y generará las columnas 'inferred_<campo>' en el archivo para que luego puedas mapearlas con `left="inferred_<campo>"`, `replace="<campo>"`.
+1. `enrich_source_columns_from_doi`: Si en el CSV fuente faltan columnas para campos destino necesarios o críticos (ej. 'title', 'type', 'date', 'author', 'citation', 'issn', etc.) pero SÍ existe una columna con identificadores DOI (ej. "DOI" o "doi"), invoca PRIMERO esta herramienta (`doi_column="DOI"`, `target_fields=["campo1", "campo2"]`). La herramienta consultará los catálogos bibliográficos y generará las columnas 'inferred_<campo>' en el archivo para que luego puedas mapearlas con `left="inferred_<campo>"`, `replace="<campo>"`.
 2. `save_column_mappings`: Guarda el array final de mapeos de columnas.
 </herramientas_disponibles>
 <esquema_de_mapeo>

@@ -388,6 +388,10 @@ del commit 8.
 6. `feat(enrichment): add catalog suggestions to quarantined rows`: `SuggestMatches`, columnas de la
    cuarentena y columnas reservadas al reimportar.
 7. `refactor(curator)!: validate records through AIRA`: tool, prompt y tests.
+   - Detectado al implementar: la tool `enrich_source_columns_from_doi` del crosswalk de la fuente también
+     usaba Crossref. Va en un commit aparte, `refactor(crosswalk)!: infer missing source columns through
+     AIRA`. Si AIRA falla, el agente recibe el error y sigue: no pausa. La tool pasa a necesitar AIRA aunque el
+     enriquecimiento del lote esté deshabilitado.
 8. `refactor!: remove in-house enrichers`.
 9. `feat(enrichment): propagate language, publisher, volume, pages and abstract`.
 10. `docs: document AIRA enrichment`: READMEs, `importaciones.md`, `mkdocs.yml`, skill `manejo-errores`
