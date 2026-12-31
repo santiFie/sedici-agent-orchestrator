@@ -480,14 +480,14 @@ async def test_r13_catalog_only_fields_reach_sedici(catalog, batch, export):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("column, llm, second", [
-    ("Editorial", ({"left": "Editorial", "replace": "dc.publisher[es]"},), ""),
-    ("Editorial", ({"left": "Editorial", "replace": "dc.publisher"},), ""),
-    ("Publisher", (), ""),
-    ("publisher", (), FULL.publisher),  # es la misma columna: se completa la celda vacía
+@pytest.mark.parametrize("column, llm", [
+    ("Editorial", ({"left": "Editorial", "replace": "dc.publisher[es]"},)),
+    ("Editorial", ({"left": "Editorial", "replace": "dc.publisher"},)),
+    ("Publisher", ()),
+    ("publisher", ()),
 ], ids=["la mapea el LLM", "sin calificador", "otras mayúsculas", "mismo nombre"])
-async def test_r13_the_source_value_wins(catalog, batch, export, column, llm, second):
-    """Dos columnas con el mismo destino: el motor se queda con la última, y no puede ser la del catálogo."""
+async def test_r13_the_source_value_wins(catalog, batch, export, column, llm):
+    """Dos columnas con el mismo destino: el motor se queda con la última, y el catálogo solo completa la fila vacía."""
     catalog.works = [FULL]
     state = await batch(
         {"Clave": "a", **_ROW, column: "Editorial propia"}, {"Clave": "b", **_ROW, "Titulo": "Otra"},
@@ -496,7 +496,7 @@ async def test_r13_the_source_value_wins(catalog, batch, export, column, llm, se
     await export(state, llm)
     df = _read(state["sedici_ready_csv_path"])
     (target,) = [name for name in df.columns if name.startswith("dc.publisher")]
-    assert list(df[target]) == ["Editorial propia", second]
+    assert list(df[target]) == ["Editorial propia", FULL.publisher]
 
 
 @pytest.mark.asyncio
@@ -516,3 +516,22 @@ async def test_r13_abstract_of_the_source_is_not_altered(catalog, batch, export)
     assert list(_read(state["sedici_ready_csv_path"])["dc.description.abstract[es]"]) == [
         "Primero; segundo", FULL.abstract,
     ]
+
+
+@pytest.mark.asyncio
+async def test_r13_catalog_fills_only_the_rows_the_source_left_empty(catalog, batch, export):
+    """Caso real de Springer: volumen y número en dos columnas de la fuente, vacías, con el mismo destino."""
+    catalog.works = [FULL]
+    target = "sedici.relation.journalVolumeAndIssue"
+    llm = tuple({"left": column, "replace": target} for column in ("Journal Volume", "Journal Issue"))
+    state = await batch(
+        {"Clave": "a", **_ROW, "Journal Volume": "", "Journal Issue": ""},
+        {"Clave": "b", **_ROW, "Titulo": "Otra", "Journal Volume": "", "Journal Issue": "9"},
+        mapping=_BASE, extra=("Journal Volume", "Journal Issue"),
+    ).run()
+    reconciled = Path(state["reconciled_csv_path"])
+    before = reconciled.read_bytes()
+    await export(state, llm)
+    assert list(_read(state["sedici_ready_csv_path"])[target]) == ["vol. 7, no. 2", "9"]
+    assert reconciled.read_bytes() == before
+    assert "volume_issue" not in state["sedici_omitted_columns"]

@@ -37,6 +37,7 @@ from packages.bulk_import.nodes.crosswalk_base.helpers import (
     save_crosswalk_config_json,
 )
 from packages.bulk_import.nodes.dedup_input_rules import is_missing
+from packages.bulk_import.nodes.target_crosswalk_agent.helpers import fill_from_catalog
 from packages.clients.crosswalk import CrosswalkRunner
 
 logger = logging.getLogger(__name__)
@@ -170,7 +171,7 @@ async def map_to_sedici_format(state: dict) -> dict[str, Any]:
     (`SEDICI_TITLE_MISSING`, spec 019, D14).
     """
     result = await _runner.run(
-        csv_input_path=state["reconciled_csv_path"],
+        csv_input_path=await asyncio.to_thread(_with_catalog_data, state),
         config_json_path=state["sedici_target_crosswalk_config"],
         csv_output_path=state["sedici_ready_csv_path"],
     )
@@ -178,6 +179,24 @@ async def map_to_sedici_format(state: dict) -> dict[str, Any]:
     if state.get("enrichment_enabled", False):
         return await asyncio.to_thread(_check_titles, state)
     return {}
+
+
+def _with_catalog_data(state: dict) -> str:
+    """
+    Ruta del CSV que va al motor: el reconciliado o, si el catálogo completa alguna celda (`fill_from_catalog`),
+    una copia junto a él.
+    """
+    path = state["reconciled_csv_path"]
+    if not state.get("enrichment_enabled", False):
+        return path
+    mappings, _ = read_crosswalk_config(state["sedici_target_crosswalk_config"])
+    df = pd.read_csv(path, dtype=str, keep_default_na=False)
+    filled = fill_from_catalog(df, mappings)
+    if filled.equals(df):
+        return path
+    filled_path = os.path.join(os.path.dirname(path), "reconciled_with_catalog.csv")
+    filled.to_csv(filled_path, index=False)
+    return filled_path
 
 
 def _check_titles(state: dict) -> dict[str, Any]:

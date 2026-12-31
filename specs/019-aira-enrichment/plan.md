@@ -222,8 +222,12 @@ Un resumen en otro idioma no se propaga: la columna genérica va siempre a `[es]
 de la fuente no recibe las columnas nuevas, así su prompt no cambia. El formato y el calificador `[es]` son los
 del export de SEDICI.
 
-Si la fuente ya trae el dato con su nombre (`Publisher`, `Journal Volume`), vale el suyo y el del catálogo no
-se usa: el motor no combina dos columnas con el mismo destino y podría pisar el valor de la fuente.
+Si la fuente ya trae el dato con su nombre (`Publisher`, `Journal Volume`), vale el suyo, fila por fila. El motor no
+combina dos columnas con el mismo destino, así que el config solo lleva las de la fuente y `MapToSediciFormat`
+completa las celdas vacías con el dato del catálogo, en una copia del CSV (`reconciled_with_catalog.csv`).
+
+De `pages` solo se propaga un rango: un número solo suele ser el de artículo (`165` en JHEP), y en
+`dc.format.extent` se leería como cantidad de páginas. En el export de SEDICI, los 234 valores son rangos.
 
 **D13. Las materias no se completan.** AIRA devuelve los temas de OpenAlex, en inglés y generales
 («Spanish Literature and Culture Studies»), para casi todas las obras. La columna `subject` va a

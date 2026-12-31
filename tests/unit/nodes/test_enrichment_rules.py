@@ -80,6 +80,9 @@ def test_isbn_of_the_volume_is_not_a_datum_of_the_chapter(document_type, isbn):
     ({"volume": "7"}, "volume_issue", "vol. 7"), ({"issue": "2"}, "volume_issue", "no. 2"),
     ({}, "volume_issue", None),
     ({"pages": "123-133", "extent": "246 p."}, "pages", "123-133"), ({"extent": "246 p."}, "pages", "246 p."),
+    ({"pages": "e12–e19"}, "pages", "e12–e19"), ({"pages": "1-5, 8"}, "pages", "1-5, 8"),
+    ({"pages": "165"}, "pages", None), ({"pages": "e0123"}, "pages", None),  # número de artículo
+    ({"pages": "165", "extent": "246 p."}, "pages", "246 p."),
     ({"extent": "246 p.", "document_type": "book-chapter"}, "pages", None),  # la extensión del libro
     ({"language": "es", "abstract": "R"}, "description", "R"), ({"language": "es-AR", "abstract": "R"}, "description", "R"),
     ({"language": "en", "abstract": "R"}, "description", None), ({"abstract": "R"}, "description", None),

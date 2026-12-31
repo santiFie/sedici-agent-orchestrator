@@ -20,6 +20,7 @@ AUTHOR_SEPARATOR = " || "
 
 # Datos que solo tiene el catálogo: el crosswalk de la fuente no los mapea y su LLM no los conoce (D12)
 CATALOG_ONLY_COLUMNS = ("volume_issue", "pages", "publisher", "language")
+_PAGE_RANGE = re.compile(r"\d\w*\s*[-–—]\s*\w*\d")
 # Columnas genéricas que puede completar AIRA, en el orden en que las ve el revisor
 ENRICHABLE_COLUMNS = (
     "title", "author", "date", "type", "citation", "doi", "isbn", "issn", *CATALOG_ONLY_COLUMNS, "description",
@@ -110,6 +111,16 @@ def _work_columns(work: WorkMetadata | WorkCandidate, document_type: Optional[st
     }
 
 
+def _page_range(pages: Optional[str]) -> Optional[str]:
+    """
+    El rango de páginas (`123-133`), o None si es un solo número.
+
+    Un número solo suele ser el de artículo de una revista electrónica (`165`), y en `dc.format.extent` se
+    leería como la cantidad de páginas.
+    """
+    return pages if pages and _PAGE_RANGE.search(pages) else None
+
+
 def generic_columns(metadata: WorkMetadata) -> dict[str, str]:
     """
     Datos de una obra en las columnas del formato genérico, solo las que tienen valor.
@@ -124,7 +135,7 @@ def generic_columns(metadata: WorkMetadata) -> dict[str, str]:
         **_work_columns(metadata, metadata.document_type),
         "issn": metadata.issn,
         "volume_issue": ", ".join(volume_issue),
-        "pages": metadata.pages or extent,
+        "pages": _page_range(metadata.pages) or extent,
         "publisher": metadata.publisher,
         "language": metadata.language,
         "description": metadata.abstract if in_spanish else None,

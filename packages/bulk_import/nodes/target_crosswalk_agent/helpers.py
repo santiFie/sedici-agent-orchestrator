@@ -16,6 +16,8 @@ import os
 import re
 from typing import Any, Optional
 
+import pandas as pd
+
 from packages.bulk_import.errors.artifacts import ArtifactReadError
 from packages.bulk_import.nodes.crosswalk_base.helpers import (
     DiscardedMapping,
@@ -25,6 +27,7 @@ from packages.bulk_import.nodes.crosswalk_base.helpers import (
     resolve_left,
     save_crosswalk_config_json,
 )
+from packages.bulk_import.nodes.dedup_input_rules import is_missing
 from packages.bulk_import.nodes.enrichment_rules import CATALOG_ONLY_COLUMNS
 
 logger = logging.getLogger(__name__)
@@ -150,12 +153,50 @@ def prefer_source_columns(mappings: list[dict[str, Any]]) -> list[dict[str, Any]
 
     La fuente puede traer el dato con su nombre (`Publisher`, `Journal Volume`), que se mapea por otra vía. El
     motor no combina dos columnas con el mismo destino: gana la última, y podría pisar un valor de la fuente.
+    Donde la fuente está vacía, el dato del catálogo lo pone `fill_from_catalog`.
     """
-    def target(mapping: dict[str, Any]) -> str:
-        return mapping["replace"].partition("[")[0]
+    from_source = {_base_field(m["replace"]) for m in mappings if m["left"] not in CATALOG_ONLY_COLUMNS}
+    return [
+        m for m in mappings
+        if m["left"] not in CATALOG_ONLY_COLUMNS or _base_field(m["replace"]) not in from_source
+    ]
 
-    from_source = {target(m) for m in mappings if m["left"] not in CATALOG_ONLY_COLUMNS}
-    return [m for m in mappings if m["left"] not in CATALOG_ONLY_COLUMNS or target(m) not in from_source]
+
+def _base_field(sedici_field: str) -> str:
+    """El metadato sin el calificador de idioma."""
+    return sedici_field.partition("[")[0].strip()
+
+
+def _replaced_catalog_columns(columns: list[str], mappings: list[dict[str, Any]]) -> dict[str, list[str]]:
+    """
+    Columnas del catálogo sin mapeo propio porque la fuente ya tiene las suyas para ese metadato
+    (`prefer_source_columns`), con el `left` de esos mapeos en el orden del config.
+    """
+    used = {column for m in mappings for column in columns_of_left(str(m.get("left", "")), columns)}
+    replaced = {
+        column: [m["left"] for m in mappings if _base_field(m["replace"]) == _base_field(CANONICAL_GENERIC_TO_SEDICI[column])]
+        for column in CATALOG_ONLY_COLUMNS if column in columns and column not in used
+    }
+    return {column: lefts for column, lefts in replaced.items() if lefts}
+
+
+def fill_from_catalog(df: pd.DataFrame, mappings: list[dict[str, Any]]) -> pd.DataFrame:
+    """
+    Completa con el dato del catálogo las filas donde las columnas de la fuente para ese metadato están vacías.
+
+    Lo escribe en la columna del último mapeo, que es el que vale para el motor. Una fila con algún valor de la
+    fuente no se toca. Devuelve una copia.
+    """
+    out = df.copy()
+    columns = list(df.columns)
+    for column, lefts in _replaced_catalog_columns(columns, mappings).items():
+        sources = [columns_of_left(left, columns) for left in lefts]
+        names = [name for group in sources for name in group]
+        if not sources[-1]:
+            continue
+        empty = df[names].map(is_missing).all(axis=1) & ~df[column].map(is_missing)
+        out.loc[empty, sources[-1][0]] = df.loc[empty, column]
+    return out
 
 
 def identify_remnant_columns(
@@ -167,8 +208,13 @@ def identify_remnant_columns(
 
 
 def find_omitted_columns(columns: list[str], mappings: list[dict[str, Any]]) -> list[str]:
-    """Columnas del CSV reconciliado que ningún mapeo usa: sus datos no llegan a SEDICI."""
+    """
+    Columnas del CSV reconciliado que ningún mapeo usa: sus datos no llegan a SEDICI.
+
+    No incluye las del catálogo que reemplaza una de la fuente: `fill_from_catalog` usa sus datos.
+    """
     used = {column for m in mappings for column in columns_of_left(str(m.get("left", "")), columns)}
+    used |= set(_replaced_catalog_columns(columns, mappings))
     return [column for column in columns if column not in used]
 
 
