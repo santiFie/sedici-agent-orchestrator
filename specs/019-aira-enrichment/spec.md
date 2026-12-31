@@ -2,7 +2,7 @@
 
 **Feature Branch**: `feature/f3-service-packages`
 **Created**: 2026-12-31
-**Status**: Implementada. Falta correr la eval del curador y un run real con enriquecimiento
+**Status**: Implementada. Un caso de la eval del curador es inestable (búsqueda por título): lo resuelve la 053
 **Input**: Roadmap, F3, spec 019. Los enriquecedores propios se reemplazan por AIRA. El cliente y la
 orquestación van en `packages/clients`. Contrato: `AIRA/docs/guia-cliente-aira.md`.
 
