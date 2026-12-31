@@ -62,6 +62,13 @@ ID_EXACT_CANDIDATES = {
 }
 ID_PREFIX_CANDIDATES = ("dc.identifier.uri", "sedici.identifier.other")
 
+# Columnas que el pipeline agrega a `pending_to_review.csv` para el revisor (spec 019, D3). No son datos de la
+# obra: si el archivo se vuelve a importar, `ValidateInputCSVs` las descarta.
+ENRICHED_PREFIX = "enriquecido_"  # lo que completó `/enrich`, por DOI o ISBN
+SUGGESTED_PREFIX = "sugerencia_"  # obra parecida que encontró `/resolve`: puede ser otra
+ROW_KEY_COLUMN = "dedup_row_id"
+QUARANTINE_REASON_COLUMN = "quarantine_reason"
+
 SEDICI_TITLE_HINT = "'dc.title', 'dc.title[...]', 'title'"
 SEDICI_ID_HINT = "'dc.identifier.uri', 'dc.identifier.uri[]', 'sedici.identifier.other'"
 
@@ -79,6 +86,12 @@ def find_matching_column(
         if prefix_candidates and any(col_clean.startswith(p) for p in prefix_candidates):
             return col
     return None
+
+
+def is_review_column(column: str) -> bool:
+    """La columna la agregó el pipeline para el revisor, no viene de la fuente."""
+    name = str(column).strip().lower()
+    return name in {ROW_KEY_COLUMN, QUARANTINE_REASON_COLUMN} or name.startswith((ENRICHED_PREFIX, SUGGESTED_PREFIX))
 
 
 def has_sedici_title(columns: Iterable[str]) -> bool:

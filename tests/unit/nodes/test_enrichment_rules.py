@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from packages.bulk_import.nodes.enrichment_rules import (
+    GENERIC_COLUMNS,
     generic_columns,
     is_part_of_volume,
     is_same_title,
@@ -72,6 +73,12 @@ def test_generic_columns_skip_what_says_nothing():
 @pytest.mark.parametrize("document_type, isbn", [("book", "978-1"), ("book-chapter", None)])
 def test_isbn_of_the_volume_is_not_a_datum_of_the_chapter(document_type, isbn):
     assert generic_columns(_metadata(document_type=document_type, isbn="978-1")).get("isbn") == isbn
+
+
+def test_every_completed_column_reaches_the_reviewer():
+    """`review_columns` recorre `GENERIC_COLUMNS`: un campo que falte ahí no se mostraría."""
+    full = _metadata(authors=("A",), year=2020, document_type="book", journal="J", doi="D", isbn="I", issn="S")
+    assert set(generic_columns(full)) == set(GENERIC_COLUMNS)
 
 
 def test_missing_columns_never_replaces_a_value():

@@ -3,6 +3,8 @@ Nodo ValidateInputCSVs — Validación temprana de integridad física y de esque
 
 Responsable de verificar que:
   1. El archivo `source_csv_path` exista, tenga tamaño > 0, sea legible y contenga datos.
+     Si es un `pending_to_review.csv` corregido, quita las columnas que el pipeline había agregado para el
+     revisor: el LLM del crosswalk podría tomar una sugerencia sin verificar (`sugerencia_doi`) como dato.
   2. Tenga columna de título (o columna de DOI para enriquecimiento). Si no tiene ninguna, falla temprano.
   3. Tenga columna identificadora ('id', 'doi', 'handle', etc.). Si no existe ninguna,
      genera una columna 'id' autoincremental (1, 2, 3...) y guarda el nuevo archivo en `workspace_dir/source_with_id.csv`.
@@ -38,6 +40,7 @@ from packages.csv_rules import (
     find_matching_column,
     has_sedici_id,
     has_sedici_title,
+    is_review_column,
 )
 
 logger = logging.getLogger(__name__)
@@ -124,6 +127,10 @@ def _validate(state: State) -> dict[str, Any]:
     if df_source.empty or len(df_source) < 1:
         _fail("INPUT_CSV_EMPTY", f"El archivo source_csv_path ('{source_csv_path}') no contiene filas de datos.", **src)
 
+    review_columns = [column for column in df_source.columns if is_review_column(column)]
+    if review_columns:
+        logger.info("[ValidateInputCSVs] Se descartan las columnas de revisión de '%s': %s", source_csv_path, review_columns)
+        df_source = df_source.drop(columns=review_columns)
     columns = list(df_source.columns)
 
     # ── 2. Reglas de Título y DOI para source_csv_path ────────────────────────
@@ -158,10 +165,8 @@ def _validate(state: State) -> dict[str, Any]:
             valid_id_col = col
             break
 
+    workspace_dir = state.get("workspace_dir") or os.path.dirname(os.path.abspath(source_csv_path))
     if valid_id_col is None:
-        workspace_dir = state.get("workspace_dir")
-        if not workspace_dir:
-            workspace_dir = os.path.dirname(os.path.abspath(source_csv_path))
         os.makedirs(workspace_dir, exist_ok=True)
         new_csv_path = os.path.join(workspace_dir, "source_with_id.csv")
 
@@ -182,6 +187,10 @@ def _validate(state: State) -> dict[str, Any]:
 
         updates["source_csv_path"] = new_csv_path
         updates["synthetic_id_column"] = syn_col_name
+    elif review_columns:
+        os.makedirs(workspace_dir, exist_ok=True)
+        updates["source_csv_path"] = os.path.join(workspace_dir, "source_without_review.csv")
+        df_source.to_csv(updates["source_csv_path"], index=False)
 
     # ── 4. Advertencia de columnas habituales faltantes ─────────────────────────
     cols_lower = [str(c).strip().lower() for c in columns]

@@ -168,6 +168,10 @@ _PROFILES: dict[str, NodeProfile] = {
         _CROSSWALK_DEDUP, NodeKind.EXTERNAL, classifier=classify_enrichment, review=True, continue_to=END,
         timeout=_ENRICHMENT_TIMEOUT,
     ),
+    "SuggestMatches":                NodeProfile(
+        _CROSSWALK_DEDUP, NodeKind.EXTERNAL, classifier=classify_enrichment, review=True, continue_to=END,
+        timeout=_ENRICHMENT_TIMEOUT,
+    ),
     "MapSediciToGeneric":            NodeProfile(
         _CROSSWALK_DEDUP, NodeKind.EXTERNAL,
         classifier=_crosswalk_with_artifacts("repository_csv_path", "sedici_crosswalk_config"), review=True,

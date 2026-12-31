@@ -21,7 +21,11 @@ archivos con roles separados:
     la copia de SEDICI, que nunca se importa, lleva placeholders.
 
 Las filas a importar que no tienen título, autor válido, fecha o tipo van a
-cuarentena (`pending_to_review.csv`): no se les inventan valores.
+cuarentena (`pending_to_review.csv`): no se les inventan valores. Si el lote se enriqueció, cada una
+lleva lo que se completó (`enriquecido_*`) y la obra parecida que se encontró (`sugerencia_*`).
+
+`corrected_row`, `quarantine_reasons` y `common_missing_column` deciden qué filas se apartan. También las
+usa `SuggestMatches` (`enrichment_nodes.py`), que busca sugerencias para esas mismas filas.
 
 Errores (H4):
   - El CSV genérico o el fuente no se pueden leer → `SANITIZER_INPUT_UNREADABLE`.
@@ -38,7 +42,7 @@ from __future__ import annotations
 import logging
 import os
 import re
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 import pandas as pd
 from langsmith import traceable
@@ -54,7 +58,10 @@ from packages.bulk_import.nodes.dedup_input_rules import (
     summarize,
     validate_file,
 )
+from packages.bulk_import.nodes.enrichment_rules import review_columns
 from packages.bulk_import.nodes.termination_node import build_termination
+from packages.bulk_import.utils.row_results import RowResults, RowResultStore, fingerprint_of
+from packages.csv_rules import ENRICHED_PREFIX, QUARANTINE_REASON_COLUMN, ROW_KEY_COLUMN, SUGGESTED_PREFIX
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +73,6 @@ _REQUIRED_COLUMNS = ("title", "author", "date")
 # Columnas obligatorias que se crean vacías si faltan (`id` con claves, `type` por inferencia)
 _CREATABLE_COLUMNS = ("id", "type")
 
-ROW_KEY_COLUMN = "dedup_row_id"
 _SANITIZED_SUFFIX = "_sanitized"
 
 # ---------------------------------------------------------------------------
@@ -289,6 +295,46 @@ def quarantine_reasons(row: Mapping[str, Any]) -> list[str]:
     return reasons
 
 
+def common_missing_column(reasons: Sequence[Sequence[str]]) -> Optional[str]:
+    """
+    Columna que les falta a todas las filas del lote, si hay alguna.
+
+    No es un problema de los datos sino del config de crosswalk: el lote entero se corta.
+    """
+    return next((column for column in _REASON_TEXT if reasons and all(column in row for row in reasons)), None)
+
+
+def corrected_row(row: Mapping[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """
+    La fila con la fecha normalizada o tomada de la cita, y el tipo inferido, si hay evidencia clara.
+
+    Returns:
+        Tupla (fila corregida, correcciones: `column`, `original`, `cleaned` y `kind`).
+    """
+    fixed, corrections = dict(row), []
+
+    cleaned, modified = clean_date_value(row.get("date"))
+    kind = "normalized"
+    if not cleaned:
+        inferred, was_inferred = infer_missing_date(row)
+        if was_inferred:
+            cleaned, modified, kind = inferred, True, "inferred"
+    if modified:
+        fixed["date"] = cleaned
+        if cleaned:
+            corrections.append(
+                {"column": "date", "original": str(row.get("date", "")), "cleaned": cleaned, "kind": kind},
+            )
+
+    document_type, was_inferred = infer_missing_type(row)
+    if was_inferred:
+        fixed["type"] = document_type
+        corrections.append(
+            {"column": "type", "original": str(row.get("type", "")), "cleaned": document_type, "kind": "inferred"},
+        )
+    return fixed, corrections
+
+
 class SourceMisalignedError(RuntimeError):
     """
     El CSV genérico y el CSV fuente no tienen la misma cantidad de filas.
@@ -298,7 +344,8 @@ class SourceMisalignedError(RuntimeError):
     """
 
 
-def _read_csv(path: str) -> pd.DataFrame:
+def read_csv(path: str) -> pd.DataFrame:
+    """El CSV como texto. Un `NA` o un `null` de la fuente no se convierten en celdas vacías."""
     return pd.read_csv(path, dtype=str, keep_default_na=False, index_col=False)
 
 
@@ -333,21 +380,53 @@ def _append_pending(df_pending: pd.DataFrame, path: str) -> None:
     """
     Agrega filas a `pending_to_review.csv` sin pisar las que dejó otra etapa (p. ej. la curación).
 
-    Una fila idéntica a otra del archivo la agregó una ejecución anterior del nodo: no se repite. La
-    clave sola no alcanza, porque otro lote del mismo workspace puede usar las mismas (`1`, `item_2`).
+    Una fila con la misma clave y los mismos datos de la fuente la agregó una ejecución anterior del nodo:
+    se reemplaza, porque el motivo y lo enriquecido pueden haber cambiado. La clave sola no alcanza: otro
+    lote del mismo workspace puede usar las mismas (`1`, `item_2`).
     """
     if os.path.isfile(path) and os.path.getsize(path) > 0:
         try:
-            previous = _read_csv(path)
-            columns = list(df_pending.columns)
+            previous = read_csv(path)
+            columns = [
+                column for column in df_pending.columns
+                if column != QUARANTINE_REASON_COLUMN and not column.startswith((ENRICHED_PREFIX, SUGGESTED_PREFIX))
+            ]
             if set(columns) <= set(previous.columns):
-                known = set(previous[columns].itertuples(index=False, name=None))
-                is_new = [row not in known for row in df_pending.itertuples(index=False, name=None)]
-                df_pending = df_pending[is_new]
+                current = set(df_pending[columns].itertuples(index=False, name=None))
+                previous = previous[[row not in current for row in previous[columns].itertuples(index=False, name=None)]]
             df_pending = pd.concat([previous, df_pending], ignore_index=True, sort=False).fillna("")
         except Exception as exc:  # noqa: BLE001 - un pending ilegible no debe perder las filas nuevas
             logger.warning("[PreDedupSanitizer] No se pudo leer '%s' para agregar filas: %s", path, exc)
     df_pending.to_csv(path, index=False)
+
+
+def _enrichment_review_columns(
+    state: Mapping[str, Any], generic_path: str, df: pd.DataFrame, quarantined: Sequence[bool],
+) -> pd.DataFrame:
+    """
+    Qué encontró AIRA de cada fila en cuarentena (D3 de la spec 019), solo las columnas con algún valor.
+
+    Sin columnas si el lote no se enriqueció. Los resultados se identifican por la posición de la fila: se
+    usan solo si son de este mismo CSV.
+    """
+    index = df.index[list(quarantined)]
+    if not state.get("enrichment_enabled"):
+        return pd.DataFrame(index=index)
+    with open(generic_path, "rb") as fh:
+        fingerprint = fingerprint_of(fh.read())
+
+    def load(key: str) -> RowResults:
+        return RowResultStore(state[key]).load(fingerprint) if state.get(key) else {}
+
+    results = load("enrichment_results_path")
+    if not results:
+        return pd.DataFrame(index=index)
+    suggestions = load("enrichment_suggestions_path")
+    columns = pd.DataFrame([
+        review_columns(row, results.get(position), suggestions.get(position))
+        for position, row in enumerate(df.to_dict("records")) if quarantined[position]
+    ], index=index)
+    return columns.loc[:, (columns != "").any()]
 
 
 def _schema_error(file: str, path: str, message: str, **context: Any) -> dict[str, Any]:
@@ -375,7 +454,7 @@ def _sanitize_sedici(state: Mapping[str, Any], out_path: str) -> Optional[dict[s
     """
     sedici_path = state["generic_sedici_csv_path"]
     try:
-        df = _read_csv(sedici_path)
+        df = read_csv(sedici_path)
     except Exception as exc:
         logger.error("[PreDedupSanitizer] Error leyendo '%s': %s", sedici_path, exc)
         return report(build_error(
@@ -442,7 +521,7 @@ def pre_dedup_sanitizer(state: dict) -> dict[str, Any]:
         ))
 
     try:
-        df = _read_csv(csv_path)
+        df = read_csv(csv_path)
     except Exception as exc:
         logger.error("[PreDedupSanitizer] Error leyendo '%s': %s", csv_path, exc)
         return report(build_error(
@@ -475,7 +554,7 @@ def pre_dedup_sanitizer(state: dict) -> dict[str, Any]:
     df_source: Optional[pd.DataFrame] = None
     if source_path:
         try:
-            df_source = _read_csv(source_path)
+            df_source = read_csv(source_path)
         except Exception as exc:
             logger.error("[PreDedupSanitizer] Error leyendo la fuente '%s': %s", source_path, exc)
             return report(build_error(
@@ -494,46 +573,30 @@ def pre_dedup_sanitizer(state: dict) -> dict[str, Any]:
 
     # 4. Correcciones verdaderas: fecha inequívoca y tipo con evidencia
     corrections: dict[int, list[dict[str, Any]]] = {}
-    for position, (idx, row) in enumerate(df.iterrows()):
-        raw_date = row["date"]
-        cleaned, modified = clean_date_value(raw_date)
-        kind = "normalized"
-        if not cleaned:
-            inferred, was_inferred = infer_missing_date(row)
-            if was_inferred:
-                cleaned, modified, kind = inferred, True, "inferred"
-        if modified:
-            df.at[idx, "date"] = cleaned
-            if cleaned:
-                corrections.setdefault(position, []).append({
-                    "stage": _STAGE, "column": "date", "row_id": keys[position],
-                    "original": str(raw_date), "cleaned": cleaned, "kind": kind,
-                })
-
-        inferred_type, type_inferred = infer_missing_type(df.loc[idx])
-        if type_inferred:
-            corrections.setdefault(position, []).append({
-                "stage": _STAGE, "column": "type", "row_id": keys[position],
-                "original": str(row["type"]), "cleaned": inferred_type, "kind": "inferred",
-            })
-            df.at[idx, "type"] = inferred_type
+    rows: list[dict[str, Any]] = []
+    for position, row in enumerate(df.to_dict("records")):
+        fixed, row_corrections = corrected_row(row)
+        rows.append(fixed)
+        if row_corrections:
+            corrections[position] = [
+                {"stage": _STAGE, "row_id": keys[position], **correction} for correction in row_corrections
+            ]
+    df["date"], df["type"] = [row["date"] for row in rows], [row["type"] for row in rows]
 
     # 5. Cuarentena: filas que no se pueden importar ni deduplicar sin inventar datos
-    reasons = [quarantine_reasons(df.loc[idx]) for idx in df.index]
+    reasons = [quarantine_reasons(row) for row in rows]
     quarantined = [bool(row_reasons) for row_reasons in reasons]
 
-    if all(quarantined):
-        common = set.intersection(*(set(row_reasons) for row_reasons in reasons))
-        if common:
-            column = next(column for column in ("title", "author", "date", "type") if column in common)
-            return _schema_error(
-                "source", csv_path,
-                f"Ninguna de las {len(df)} filas tiene un valor utilizable en la columna obligatoria '{column}'. "
-                "Revisá que el CSV de origen tenga ese dato y que el config de crosswalk de la fuente "
-                "lo mapee desde la columna correcta.",
-                reason="column_unusable", missing_columns=[column], columns_found=list(df.columns),
-                config_path=state.get("source_crosswalk_config"), rows=len(df),
-            )
+    column = common_missing_column(reasons)
+    if column:
+        return _schema_error(
+            "source", csv_path,
+            f"Ninguna de las {len(df)} filas tiene un valor utilizable en la columna obligatoria '{column}'. "
+            "Revisá que el CSV de origen tenga ese dato y que el config de crosswalk de la fuente "
+            "lo mapee desde la columna correcta.",
+            reason="column_unusable", missing_columns=[column], columns_found=list(df.columns),
+            config_path=state.get("source_crosswalk_config"), rows=len(df),
+        )
 
     workspace = _workspace(state, csv_path)
     updates: dict[str, Any] = {}
@@ -543,9 +606,10 @@ def pre_dedup_sanitizer(state: dict) -> dict[str, Any]:
         base = df_source if df_source is not None else df
         df_pending = base[quarantined].copy()
         df_pending[ROW_KEY_COLUMN] = [key for key, flag in zip(keys, quarantined) if flag]
-        df_pending["quarantine_reason"] = [
+        df_pending[QUARANTINE_REASON_COLUMN] = [
             "; ".join(_REASON_TEXT[reason] for reason in row_reasons) for row_reasons in reasons if row_reasons
         ]
+        df_pending = df_pending.join(_enrichment_review_columns(state, csv_path, df, quarantined))
         _append_pending(df_pending, pending_csv)
         updates["pending_to_review_csv_path"] = pending_csv
         logger.warning(

@@ -62,6 +62,7 @@ class BatchSummary(BaseModel):
     reconciled: Optional[int] = None            # filas que quedaron después de la deduplicación
     duplicates_discarded: Optional[int] = None  # sent_to_dedup - reconciled
     enrichment: dict[str, int] = Field(default_factory=dict)  # enrichment_stats, si el enriquecimiento corrió
+    suggestions: dict[str, int] = Field(default_factory=dict)  # suggestion_stats, si el enriquecimiento corrió
 
 
 class ImportApproval(BaseModel):
@@ -109,6 +110,8 @@ class State(TypedDict):
     enrichment_enabled: NotRequired[bool]         # Habilita el enriquecimiento con AIRA, antes de la deduplicación
     enrichment_stats: NotRequired[dict]           # Filas por resultado: {total, enriched, partial, not_found, isbn_mismatch, skipped, errors}, o {total, omitted}
     enrichment_results_path: NotRequired[Optional[str]]  # JSONL con lo que se encontró y se completó en cada fila; None si se siguió sin AIRA
+    suggestion_stats: NotRequired[dict]           # Filas buscadas por título para el revisor: {searched, matched, ambiguous, not_found, errors}, o {omitted}
+    enrichment_suggestions_path: NotRequired[Optional[str]]  # JSONL con las obras parecidas; None si se siguió sin sugerencias
 
     # --- Control del Pipeline ---
     pipeline_status: NotRequired[Literal["running", "paused_for_review", "failed", "completed"]]

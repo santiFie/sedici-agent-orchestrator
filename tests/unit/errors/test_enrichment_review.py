@@ -137,7 +137,8 @@ async def test_continue_leaves_the_batch_as_it_came(aira, pipeline):
 
     assert run.path.read_bytes() == before
     assert values["enrichment_stats"] == {"total": 60, "omitted": 60}
-    assert values["enrichment_results_path"] is None
+    assert values["enrichment_results_path"] is values["enrichment_suggestions_path"] is None
+    assert aira.resolve_calls == []
     assert (run.after, values["node_errors"], values.get("termination")) == (1, {}, None)
     assert [event.outcome for event in values["recovery_events"] if event.level == 2] == ["reported", "continued"]
 
@@ -152,6 +153,61 @@ async def test_abort_ends_the_phase(aira, pipeline):
         "OPERATOR_ABORTED", "ENRICHMENT_SERVICE_FAILED",
     )
     assert run.after == 0
+
+
+@pytest.fixture
+def without_date(pipeline):
+    """El mismo lote, con una fila más: sin fecha ni DOI. `EnrichMetadata` completa 60; se busca la última."""
+    async def build():
+        run = await pipeline()
+        df = pd.read_csv(run.path, dtype=str, keep_default_na=False)
+        df.loc[len(df)] = {"id": "x", "title": "Sin fecha", "author": "A", "date": "", "type": "Articulo", "doi": ""}
+        df.to_csv(run.path, index=False)
+        return run
+
+    return build
+
+
+@pytest.mark.asyncio
+async def test_suggestions_failure_can_be_retried(aira, without_date):
+    aira.failures = [None, None, *[_DOWN] * 3]
+    run = await without_date()
+    question = _question(await run(run.state))
+    assert question["node"] == "ErrorReview[SuggestMatches]"
+    assert [(option["id"], option["label"]) for option in question["options"]][1] == (
+        "continue_without_aira", "Seguir sin sugerencias",
+    )
+    assert question["evidence"][0]["items"]["Code"] == "ENRICHMENT_SERVICE_UNAVAILABLE"
+
+    values = await run(Command(resume={"option_id": "retry_later"}))
+    assert (len(aira.enrich_calls), len(aira.resolve_calls)) == (2, 4)  # no vuelve a enriquecer
+    assert values["suggestion_stats"]["searched"] == 1
+    assert (run.after, values["node_errors"]) == (1, {})
+
+
+@pytest.mark.asyncio
+async def test_continue_without_suggestions_keeps_what_was_confirmed(aira, without_date):
+    aira.failures = [None, None, 422]
+    run = await without_date()
+    question = _question(await run(run.state))
+    assert [option["id"] for option in question["options"]] == ["continue_without_aira", "abort"]
+    values = await run(Command(resume={"option_id": "continue_without_aira"}))
+
+    assert _authors(run.path) == [*(f"Autor {i}" for i in range(60)), "A"]
+    assert (values["enrichment_stats"]["enriched"], values["suggestion_stats"]) == (60, {"omitted": 1})
+    assert values["enrichment_results_path"] and values["enrichment_suggestions_path"] is None
+    assert (run.after, values["node_errors"], values.get("termination")) == (1, {}, None)
+
+
+@pytest.mark.asyncio
+async def test_abort_from_the_suggestions(aira, without_date):
+    aira.failures = [None, None, 500]
+    run = await without_date()
+    _question(await run(run.state))
+    values = await run(Command(resume={"option_id": "abort"}))
+    assert (values["termination"]["code"], values["termination"]["cause"].code, run.after) == (
+        "OPERATOR_ABORTED", "ENRICHMENT_SERVICE_FAILED", 0,
+    )
 
 
 @pytest.mark.asyncio

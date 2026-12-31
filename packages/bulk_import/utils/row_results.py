@@ -12,6 +12,7 @@ resultado de una fila, identificada por su posición. Cumple tres funciones:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from typing import Any, Mapping
@@ -19,6 +20,11 @@ from typing import Any, Mapping
 logger = logging.getLogger(__name__)
 
 RowResults = dict[int, dict[str, Any]]
+
+
+def fingerprint_of(content: bytes) -> str:
+    """Identifica un CSV por su contenido."""
+    return hashlib.sha256(content).hexdigest()
 
 
 class RowResultStore:
@@ -36,10 +42,6 @@ class RowResultStore:
         lines = self._read_lines()
         known = {line[key] for line in lines for key in ("input", "output") if key in line}
         return self._rows(lines) if fingerprint in known else {}
-
-    def read(self) -> RowResults:
-        """Todas las filas guardadas, sin comprobar de qué CSV son."""
-        return self._rows(self._read_lines())
 
     def start(self, fingerprint: str, results: Mapping[int, dict[str, Any]]) -> None:
         """Empieza el archivo de nuevo, con las filas que se reutilizan."""

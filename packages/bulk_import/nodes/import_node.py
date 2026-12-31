@@ -187,6 +187,7 @@ def build_batch_summary(state: Mapping[str, Any]) -> BatchSummary:
         reconciled=reconciled,
         duplicates_discarded=sent - reconciled if sent is not None and reconciled is not None else None,
         enrichment=dict(state.get("enrichment_stats") or {}) if state.get("enrichment_enabled") else {},
+        suggestions=dict(state.get("suggestion_stats") or {}) if state.get("enrichment_enabled") else {},
     )
 
 
@@ -213,6 +214,16 @@ _ENRICHMENT_LABELS = {
     "omitted": "Sin enriquecer por decisión del operador",
 }
 
+# Etiquetas del bloque "Sugerencias para la revisión manual": claves de `suggestion_stats`
+_SUGGESTION_LABELS = {
+    "searched": "Filas buscadas por título",
+    "matched": "Con una obra que coincide",
+    "ambiguous": "Con obras parecidas",
+    "not_found": "Sin obras parecidas",
+    "errors": "No se pudieron buscar",
+    "omitted": "Sin buscar por decisión del operador",
+}
+
 
 def _batch_summary_blocks(summary: BatchSummary) -> list[KeyValueBlock]:
     """Bloques de evidencia del resumen; se omiten las etapas que no corrieron."""
@@ -226,6 +237,11 @@ def _batch_summary_blocks(summary: BatchSummary) -> list[KeyValueBlock]:
         blocks.append(KeyValueBlock(
             title="Enriquecimiento",
             items={_ENRICHMENT_LABELS.get(key, key): value for key, value in summary.enrichment.items()},
+        ))
+    if any(summary.suggestions.values()):
+        blocks.append(KeyValueBlock(
+            title="Sugerencias para la revisión manual",
+            items={_SUGGESTION_LABELS.get(key, key): value for key, value in summary.suggestions.items()},
         ))
     return blocks
 

@@ -109,7 +109,7 @@ celda nunca aparece con los dos: a una fila confirmada por `/enrich` no se le bu
 - Hoy la cuarentena se arma con el CSV fuente y **pierde lo que se enriqueció**: una fila a la que se le
   completó el autor aparece sin autor, y el motivo dice solo «Sin fecha». `enriquecido_*` lo corrige.
 - El candidato se elige por autor coincidente, después por título y después por diferencia de año.
-- Si el enriquecimiento está deshabilitado, no se agregan columnas.
+- Solo se agregan las columnas con algún valor en el lote. Si el enriquecimiento está deshabilitado, ninguna.
 - Si el revisor acepta una sugerencia con DOI o ISBN, alcanza con copiarlo a la columna de la fuente y
   volver a importar: los datos llegan por `/enrich`. Si solo tiene `openalex_id`, copia los valores.
 

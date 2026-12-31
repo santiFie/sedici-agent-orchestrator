@@ -378,6 +378,7 @@ async def test_approval_shows_the_batch_summary(export_flow, fake_dspace, base_s
         "reconciled_csv_path": _write_rows(tmp_path / "reconciled.csv", 6),
         "enrichment_enabled": True,
         "enrichment_stats": {"total": 10, "enriched": 4, "errors": 1},
+        "suggestion_stats": {"searched": 3, "matched": 1, "ambiguous": 2},
     }
 
     payload = _interrupt(await export_flow(state))
@@ -394,6 +395,9 @@ async def test_approval_shows_the_batch_summary(export_flow, fake_dspace, base_s
     assert blocks["Enriquecimiento"]["items"] == {
         "Filas del lote": 10, "Encontradas en los catálogos": 4, "No se pudieron consultar": 1,
     }
+    assert blocks["Sugerencias para la revisión manual"]["items"] == {
+        "Filas buscadas por título": 3, "Con una obra que coincide": 1, "Con obras parecidas": 2,
+    }
 
 
 def test_batch_summary_omits_the_stages_that_did_not_run(tmp_path):
@@ -402,10 +406,12 @@ def test_batch_summary_omits_the_stages_that_did_not_run(tmp_path):
         "input_source_type": "csv",
         "source_csv_path": _write_rows(tmp_path / "source.csv", 3),
         "enrichment_stats": {"errors": 0},
+        "suggestion_stats": {"searched": 1},
     })
 
     assert (summary.source_rows, summary.pdf_quarantined, summary.pending_review) == (3, None, 0)
     assert (summary.sent_to_dedup, summary.duplicates_discarded, summary.enrichment) == (None, None, {})
+    assert summary.suggestions == {}
     (block,) = import_node_module._batch_summary_blocks(summary)
     assert block.items == {"Filas de la fuente": 3, "Filas apartadas para revisión manual": 0}
 
