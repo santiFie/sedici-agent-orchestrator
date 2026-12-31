@@ -15,9 +15,10 @@ metadatos y proveedores de enriquecimiento. Los clientes se extraen de
 | `job_record.py` | Registro de jobs en disco para retomarlos (H7) | 018 |
 | `crosswalk.py` | `CrosswalkClient` y `CrosswalkRunner` | 018 |
 | `deduplicator.py` | `DeduplicatorClient` e interpretación de sus rechazos (`as_data_rejection`) | 018 |
+| `aira.py` | `AiraClient` (`/enrich` y `/resolve`) y `AiraEnricher`: datos confirmados por DOI o ISBN, y sugerencias por título | 019 |
 
 Los clientes reciben la URL y las credenciales como parámetros: no leen configuración. El
-pipeline los crea con las fábricas de `packages/bulk_import/clients/backend.py`.
+pipeline crea los de crosswalk y deduplicación con las fábricas de `packages/bulk_import/clients/backend.py`.
 
 ## Frontera
 

@@ -1,0 +1,28 @@
+{
+  "items": [
+    {
+      "item_id": "fila-1",
+      "title": "La música colosal del mundo: entre el nihilismo y la higiene de estado",
+      "authors": [
+        "Julio Schvartzman"
+      ],
+      "year": 2014
+    },
+    {
+      "item_id": "fila-2",
+      "title": "La música colosal del mundo: entre el nihilismo y la higiene de estado",
+      "authors": [
+        "Julio Schvartzman"
+      ],
+      "year": 2004
+    },
+    {
+      "item_id": "fila-3",
+      "title": "Un título inventado que ningún catálogo debería tener jamás",
+      "authors": [
+        "Pérez, J."
+      ],
+      "year": 2020
+    }
+  ]
+}

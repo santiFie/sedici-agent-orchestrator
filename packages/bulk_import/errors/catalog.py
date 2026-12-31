@@ -27,6 +27,7 @@ from packages.bulk_import.errors.context import (
     DedupContext,
     DspaceProcessContext,
     DspaceTargetContext,
+    EnrichmentContext,
     ErrorContext,
     InputCsvContext,
     MinioContext,
@@ -38,7 +39,7 @@ from packages.bulk_import.errors.context import (
     SediciTitleContext,
 )
 from packages.bulk_import.errors.contract import ErrorCategory
-from packages.bulk_import.errors.intent import RETRY, TERMINATE, Intent, resume_at
+from packages.bulk_import.errors.intent import CONTINUE, RETRY, TERMINATE, Intent, resume_at
 
 
 class ReviewSpec(BaseModel):
@@ -75,6 +76,13 @@ _JOB_FAILED_REVIEW = ReviewSpec(
     title="El servicio falló al procesar el pedido",
     severity="warning",
     options={"retry_later": RETRY, "abort": TERMINATE},
+)
+
+# Revisión de AIRA cuando reintentar no sirve: el lote se puede importar sin enriquecer (spec 019, D5)
+_CONTINUE_WITHOUT_AIRA_REVIEW = ReviewSpec(
+    title="No se pudo usar el servicio de enriquecimiento",
+    severity="warning",
+    options={"continue_without_aira": CONTINUE, "abort": TERMINATE},
 )
 
 # El destino de la importación se revalida siempre desde ValidateDspaceTarget (D21)
@@ -315,6 +323,41 @@ _CODES: dict[str, ErrorCodeSpec] = {
         category=ErrorCategory.FATAL,
         description="No existe el CSV genérico que hay que enriquecer.",
         context_model=PathContext,
+    ),
+    "ENRICHMENT_SERVICE_UNAVAILABLE": ErrorCodeSpec(
+        category=ErrorCategory.TRANSIENT,
+        description="AIRA, el servicio de enriquecimiento, no responde o no terminó a tiempo.",
+        context_model=EnrichmentContext,
+        review=ReviewSpec(
+            title="El servicio de enriquecimiento no responde",
+            severity="warning",
+            options={"retry_later": RETRY, "continue_without_aira": CONTINUE, "abort": TERMINATE},
+        ),
+    ),
+    "ENRICHMENT_SERVICE_FAILED": ErrorCodeSpec(
+        category=ErrorCategory.HUMAN_RECOVERABLE,
+        description="AIRA respondió con un error interno (500).",
+        context_model=EnrichmentContext,
+        review=ReviewSpec(
+            title="El servicio de enriquecimiento falló",
+            severity="warning",
+            options={"retry_later": RETRY, "continue_without_aira": CONTINUE, "abort": TERMINATE},
+        ),
+    ),
+    "ENRICHMENT_CONTRACT_ERROR": ErrorCodeSpec(
+        category=ErrorCategory.HUMAN_RECOVERABLE,
+        description=(
+            "AIRA rechazó la solicitud (422) o respondió algo inesperado: AIRA_API_URL apunta a otro servicio, o "
+            "la versión de AIRA no es compatible."
+        ),
+        context_model=EnrichmentContext,
+        review=_CONTINUE_WITHOUT_AIRA_REVIEW,
+    ),
+    "ENRICHMENT_NOT_CONFIGURED": ErrorCodeSpec(
+        category=ErrorCategory.HUMAN_RECOVERABLE,
+        description="El enriquecimiento está habilitado, pero falta la URL de AIRA (AIRA_API_URL en .env).",
+        context_model=EnrichmentContext,
+        review=_CONTINUE_WITHOUT_AIRA_REVIEW,
     ),
     # ------------------------------------------------------------------
     # Export

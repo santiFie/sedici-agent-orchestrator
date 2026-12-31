@@ -1,0 +1,22 @@
+{
+  "items": [
+    {
+      "item_id": "fila-1",
+      "openalex_id": "W2167506158",
+      "base_fields": {
+        "title": "La música colosal del mundo: entre el nihilismo y la higiene de estado",
+        "authors": [
+          "Julio Schvartzman"
+        ],
+        "year": 2014
+      }
+    },
+    {
+      "item_id": "fila-4",
+      "doi": "10.1234/no-existe-xyz",
+      "base_fields": {
+        "title": "Obra inexistente"
+      }
+    }
+  ]
+}

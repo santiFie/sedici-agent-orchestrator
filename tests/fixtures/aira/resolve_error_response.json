@@ -1,0 +1,16 @@
+{
+  "items": [
+    {
+      "item_id": "fila-1",
+      "status": "ERROR",
+      "match": null,
+      "candidates": [],
+      "sources_failed": [
+        "openalex"
+      ]
+    }
+  ],
+  "summary": {
+    "ERROR": 1
+  }
+}

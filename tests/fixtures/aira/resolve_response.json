@@ -1,0 +1,79 @@
+{
+  "items": [
+    {
+      "item_id": "fila-1",
+      "status": "MATCHED",
+      "match": {
+        "doi": null,
+        "isbn": null,
+        "openalex_id": "W2167506158",
+        "title": "La música colosal del mundo: Entre el nihilismo y la higiene de estado",
+        "authors": [
+          "Julio Schvartzman"
+        ],
+        "year": 2014,
+        "journal": "Orbis tertius",
+        "type": "article",
+        "source": "openalex",
+        "title_score": 1.0,
+        "author_match": true,
+        "year_diff": 0
+      },
+      "candidates": [
+        {
+          "doi": null,
+          "isbn": null,
+          "openalex_id": "W2167506158",
+          "title": "La música colosal del mundo: Entre el nihilismo y la higiene de estado",
+          "authors": [
+            "Julio Schvartzman"
+          ],
+          "year": 2014,
+          "journal": "Orbis tertius",
+          "type": "article",
+          "source": "openalex",
+          "title_score": 1.0,
+          "author_match": true,
+          "year_diff": 0
+        }
+      ],
+      "sources_failed": []
+    },
+    {
+      "item_id": "fila-2",
+      "status": "AMBIGUOUS",
+      "match": null,
+      "candidates": [
+        {
+          "doi": null,
+          "isbn": null,
+          "openalex_id": "W2167506158",
+          "title": "La música colosal del mundo: Entre el nihilismo y la higiene de estado",
+          "authors": [
+            "Julio Schvartzman"
+          ],
+          "year": 2014,
+          "journal": "Orbis tertius",
+          "type": "article",
+          "source": "openalex",
+          "title_score": 1.0,
+          "author_match": true,
+          "year_diff": 10
+        }
+      ],
+      "sources_failed": []
+    },
+    {
+      "item_id": "fila-3",
+      "status": "NOT_FOUND",
+      "match": null,
+      "candidates": [],
+      "sources_failed": []
+    }
+  ],
+  "summary": {
+    "MATCHED": 1,
+    "AMBIGUOUS": 1,
+    "NOT_FOUND": 1
+  }
+}

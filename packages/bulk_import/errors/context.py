@@ -139,6 +139,12 @@ class CrosswalkJobContext(ServiceJobContext):
     config_path: str
 
 
+class EnrichmentContext(PathContext):
+    """Falla de AIRA. `path` es el CSV genérico que se estaba enriqueciendo."""
+
+    http_status: Optional[int] = None
+
+
 class DedupContext(ServiceJobContext):
     output_path: Optional[str] = None
     # Datos de un `400` que señala un CSV (`DataRejected` del cliente): archivo, fila de datos y campo

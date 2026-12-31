@@ -73,6 +73,16 @@ _SERVICE_CODES: dict[str, ServiceCodes] = {
     "metadata_extractor": MappingProxyType({
         AuthRejected: "PDF_EXTRACTOR_AUTH_REJECTED",
     }),
+    # Ninguno es fatal: el lote se puede importar sin enriquecer.
+    "aira": MappingProxyType({
+        ServiceUnavailable: "ENRICHMENT_SERVICE_UNAVAILABLE",
+        ServiceFailed: "ENRICHMENT_SERVICE_FAILED",
+        RequestRejected: "ENRICHMENT_CONTRACT_ERROR",
+        ProtocolMismatch: "ENRICHMENT_CONTRACT_ERROR",
+        # AIRA no tiene autenticación: un 401 o 403 indica que la URL apunta a otro servicio
+        AuthRejected: "ENRICHMENT_CONTRACT_ERROR",
+        ServiceNotConfigured: "ENRICHMENT_NOT_CONFIGURED",
+    }),
 }
 
 # Vista de solo lectura, igual que el catálogo

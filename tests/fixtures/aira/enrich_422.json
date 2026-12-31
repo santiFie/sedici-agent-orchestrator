@@ -1,0 +1,22 @@
+{
+  "detail": [
+    {
+      "type": "value_error",
+      "loc": [
+        "body",
+        "items",
+        0
+      ],
+      "msg": "Value error, El ítem necesita DOI, ISBN u openalex_id",
+      "input": {
+        "item_id": "fila-6",
+        "base_fields": {
+          "title": "Sin identificador"
+        }
+      },
+      "ctx": {
+        "error": {}
+      }
+    }
+  ]
+}

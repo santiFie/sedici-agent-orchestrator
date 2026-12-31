@@ -1,0 +1,129 @@
+{
+  "items": [
+    {
+      "item_id": "fila-1",
+      "raw_text": "",
+      "extraction_confidence": null,
+      "enrichment_status": "ENRICHED",
+      "sources_matched": [
+        "openalex"
+      ],
+      "sources_failed": [],
+      "metadata": {
+        "title": "La música colosal del mundo: Entre el nihilismo y la higiene de estado",
+        "authors": [
+          "Julio Schvartzman"
+        ],
+        "year": 2014,
+        "publication_date": "2014-01-01",
+        "document_type": "article",
+        "language": "es",
+        "journal": "Orbis tertius",
+        "publisher": null,
+        "volume": "19",
+        "issue": "20",
+        "pages": "123-133",
+        "abstract": "El proclamado hastío del narrador de Potpourri, la distancia y el desdén con que contempla el acontecer contrastan con su extrema agilidad discursiva. A la vez, el escepticismo con que encara los valores consagrados por la sociedad contemporánea se trocará en una posición demiúrgica y estatal cuando vea peligrar esos valores. Una vez más, el adulterio pone en crisis sociedad y literatura. Lo único que matiza el giro abrupto del narrador es una lengua ubicua y proteica, que atraviesa críticamente un amplísimo abanico de registros, modismos y géneros discursivos",
+        "subjects": [
+          "Spanish Literature and Culture Studies",
+          "Latin American Literature Analysis",
+          "Latin American Literature Studies"
+        ],
+        "extent": null,
+        "funders": [],
+        "doi": null,
+        "isbn": null,
+        "issn": "0328-8188"
+      },
+      "access_info": {
+        "access_status": "open",
+        "is_oa": true,
+        "oa_status": "diamond",
+        "license_code": "cc-by-nc-sa",
+        "license_url": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+        "license_version": null,
+        "open_to_download": true,
+        "redistributable": true,
+        "pdf_candidates": [
+          {
+            "url": "https://www.orbistertius.unlp.edu.ar/article/download/OTv19n20a14/6296",
+            "source": "openalex",
+            "kind": "pdf"
+          },
+          {
+            "url": "https://www.orbistertius.unlp.edu.ar/article/view/OTv19n20a14",
+            "source": "openalex_landing",
+            "kind": "landing"
+          },
+          {
+            "url": "https://www.memoria.fahce.unlp.edu.ar/art_revistas/pr.6547/pr.6547.pdf",
+            "source": "openalex_landing",
+            "kind": "landing"
+          },
+          {
+            "url": "http://sedici.unlp.edu.ar/handle/10915/43474",
+            "source": "openalex_landing",
+            "kind": "landing"
+          },
+          {
+            "url": "http://americanae.aecid.es/americanae/es/registros/registro.do?tipoRegistro=MTD&idBib=3061180",
+            "source": "openalex_landing",
+            "kind": "landing"
+          },
+          {
+            "url": "https://doaj.org/article/014eaf7150334bd2a67af61b300a9980",
+            "source": "openalex_landing",
+            "kind": "landing"
+          }
+        ],
+        "landing_url": "https://www.orbistertius.unlp.edu.ar/article/view/OTv19n20a14"
+      },
+      "manually_edited_fields": []
+    },
+    {
+      "item_id": "fila-4",
+      "raw_text": "",
+      "extraction_confidence": null,
+      "enrichment_status": "NOT_FOUND",
+      "sources_matched": [],
+      "sources_failed": [],
+      "metadata": {
+        "title": "Obra inexistente",
+        "authors": [],
+        "year": null,
+        "publication_date": null,
+        "document_type": null,
+        "language": null,
+        "journal": null,
+        "publisher": null,
+        "volume": null,
+        "issue": null,
+        "pages": null,
+        "abstract": null,
+        "subjects": [],
+        "extent": null,
+        "funders": [],
+        "doi": "10.1234/no-existe-xyz",
+        "isbn": null,
+        "issn": null
+      },
+      "access_info": {
+        "access_status": "unavailable",
+        "is_oa": null,
+        "oa_status": null,
+        "license_code": null,
+        "license_url": null,
+        "license_version": null,
+        "open_to_download": false,
+        "redistributable": null,
+        "pdf_candidates": [],
+        "landing_url": null
+      },
+      "manually_edited_fields": []
+    }
+  ],
+  "summary": {
+    "ENRICHED": 1,
+    "NOT_FOUND": 1
+  }
+}

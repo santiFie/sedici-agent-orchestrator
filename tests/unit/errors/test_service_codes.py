@@ -16,15 +16,18 @@ import inspect
 import pkgutil
 
 import pytest
+from langgraph.errors import NodeTimeoutError
 
 import packages.clients
 import packages.transforms
 from packages.bulk_import.errors.catalog import ERROR_CODES
 from packages.bulk_import.errors.classifiers import (
     classify_deduplicate,
+    classify_enrichment,
     classify_pdf_ingest,
     crosswalk_classifier,
 )
+from packages.bulk_import.errors.intent import CONTINUE
 from packages.bulk_import.errors.report import build_error
 from packages.bulk_import.errors.service_codes import SERVICE_CODES, service_code
 from packages.clients.errors import (
@@ -119,6 +122,8 @@ def _classify(service: str, exc: ServiceError):
         return crosswalk_classifier("input", "config")(exc, {"input": "/r/in.csv", "config": "/r/cfg.json"})
     if service == "deduplicator":
         return classify_deduplicate(exc, {"dedup_output_csv_path": "/r/out.csv"})
+    if service == "aira":
+        return classify_enrichment(exc, {"generic_source_csv_path": "/r/generic.csv"})
     return classify_pdf_ingest(exc, {"minio_bucket": "sedici", "minio_prefix": "lote/"})
 
 
@@ -155,6 +160,30 @@ class TestClassifiers:
         assert classify_deduplicate(exc_class("crosswalk", "falla"), {}) is None
         assert crosswalk_classifier("a", "b")(exc_class("deduplicator", "falla"), {}) is None
         assert classify_pdf_ingest(exc_class("crosswalk", "falla"), {}) is None
+        assert classify_enrichment(exc_class("crosswalk", "falla"), {}) is None
+
+    def test_enrichment_context_and_node_timeout(self):
+        """AIRA no tiene jobs: el `context` no lleva `job_id`. El timeout del nodo cuenta como servicio caído."""
+        exc = ServiceUnavailable("aira", "caída", http_status=503, detail="Bad gateway")
+        assert _classify("aira", exc).context == {
+            "path": "/r/generic.csv", "http_status": 503, "detail": "Bad gateway",
+        }
+        timeout = NodeTimeoutError("EnrichMetadata", 360.0, kind="idle", idle_timeout=360.0)
+        result = _classify("aira", timeout)
+        assert result.code == "ENRICHMENT_SERVICE_UNAVAILABLE"
+        build_error(result.code, "EnrichMetadata", result.message, **result.context)
+
+    @pytest.mark.parametrize("code, options", [
+        ("ENRICHMENT_SERVICE_UNAVAILABLE", ["retry_later", "continue_without_aira", "abort"]),
+        ("ENRICHMENT_SERVICE_FAILED", ["retry_later", "continue_without_aira", "abort"]),
+        ("ENRICHMENT_CONTRACT_ERROR", ["continue_without_aira", "abort"]),
+        ("ENRICHMENT_NOT_CONFIGURED", ["continue_without_aira", "abort"]),
+    ])
+    def test_every_enrichment_failure_allows_importing_without_aira(self, code, options):
+        """Solo se ofrece reintentar cuando esperar puede resolverlo (spec 019, D5)."""
+        review = ERROR_CODES[code].review
+        assert list(review.options) == options
+        assert review.options["continue_without_aira"] == CONTINUE
 
     def test_exception_without_code_in_its_service_is_not_recognized(self):
         """El extractor solo tiene code para credenciales: un 400 suyo no se reconoce en el nodo."""

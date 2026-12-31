@@ -99,6 +99,23 @@ def classify_deduplicate(exc: BaseException, state: Mapping[str, Any]) -> Option
     return None
 
 
+def classify_enrichment(exc: BaseException, state: Mapping[str, Any]) -> Optional[Classification]:
+    """
+    Nodos que consultan AIRA (spec 019, D5):
+      - vence el `TimeoutPolicy` del nodo → `ENRICHMENT_SERVICE_UNAVAILABLE`;
+      - excepción de AIRA → su code en la tabla de `service_codes.py`;
+      - cualquier otra excepción no se reconoce: la ejecución falla (D7).
+    """
+    attrs = _service_attrs(exc)
+    attrs.pop("job_id", None)  # AIRA no tiene jobs
+    context = {"path": state.get("generic_source_csv_path") or "", **attrs}
+    if isinstance(exc, NodeTimeoutError):
+        return Classification("ENRICHMENT_SERVICE_UNAVAILABLE", f"AIRA superó el tiempo máximo de espera: {exc}", context)
+    if isinstance(exc, ServiceError):
+        return classify_service_error(exc, ("aira",), context)
+    return None
+
+
 def crosswalk_classifier(input_key: str, config_key: str) -> Classifier:
     """
     Clasificador de un nodo de crosswalk que lee `state[input_key]` con el config `state[config_key]`.

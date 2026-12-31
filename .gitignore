@@ -15,6 +15,7 @@ CLAUDE.md
 *.json
 !tests/evals/datasets/**/*.json
 !tests/evals/datasets/*.json
+!tests/fixtures/**/*.json
 *.bin
 site/
 docs/architecture/*

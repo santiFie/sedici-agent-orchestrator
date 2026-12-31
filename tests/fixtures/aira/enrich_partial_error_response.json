@@ -1,0 +1,110 @@
+{
+  "items": [
+    {
+      "item_id": "fila-5",
+      "raw_text": "",
+      "extraction_confidence": null,
+      "enrichment_status": "PARTIAL",
+      "sources_matched": [
+        "crossref"
+      ],
+      "sources_failed": [
+        "openalex"
+      ],
+      "metadata": {
+        "title": "Morfogénesis de la fase sexual de los helechos epífitos Microgramma mortoniana y Pleopeltis macrocarpa (Polypodiaceae) reserva Natural Punta Lara, Buenos Aires, Argentina",
+        "authors": [
+          "Daniel Alejandro Gorrer",
+          "Pedro Cayetano Berrueta",
+          "Juan Pablo Ramos Giacosa",
+          "Gabriela Elena Giudice",
+          "Marìa Luján Luna"
+        ],
+        "year": 2018,
+        "publication_date": "2018-07-04",
+        "document_type": "article",
+        "language": null,
+        "journal": "Revista de Biología Tropical",
+        "publisher": "Universidad de Costa Rica",
+        "volume": "66",
+        "issue": "3",
+        "pages": "1078",
+        "abstract": "The Punta Lara Natural Reserve is located on the riverside of the La Plata River in the province of Buenos Aires, Argentina. It is the Southern most relict in the world of subtropical riparian forest. The epiphytic ferns studied in this work belong to the Polypodiaceae family: Microgramma mortoniana and Pleopeltis macrocarpa. Plant communities are subject to high levels of anthropization and introduction of exotic species. The goals of this work are to provide information on the morphogenesis of epiphytic gametophytes and to extend knowledge of their life cycles, contributing to their conservation. Sowing was carried out in Dyer medium. In both species the spores are monolete, ellipsoidal, yellowish and with verrucate sculpture. The equatorial diameter is 60-61 μm, the polar diameter is 39-42 μm. The germination is the Vittaria type; in M. mortoniana occurs at 20 days, while in P. macrocarpa occurs at six days. The filaments are uniseriate of 3-6 cells in length. The gametophyte development is Drynaria type. The cordated form is given after 40 days. In M. mortoniana, buds originated after 40 days. In P. macrocarpa, after 120 days, clathrate trichomes scale-like appear mainly on the margins of the gametophyte. The gametangia are typical of leptosporangiate ferns. The sporophyte of M. mortoniana emerged after 120 days and that of P. macrocarpa arose after 500 days, its blades are simple, spatulate and unicellular and multicellular branching hairs were observed. The germination pattern, gametophyte development, the presence of a lipid globule in the prothalic cell and the formation of unicellular capitated hairs are relevant characters that could be considered for systematic group. The delay in the formation of sporophytes through sexual reproduction, allows us to infer that the success of their establishment in situ would be given by the vegetative reproduction through creeping rhizomes and buds of gametophytes.",
+        "subjects": [],
+        "extent": null,
+        "funders": [],
+        "doi": "10.15517/rbt.v66i3.31775",
+        "isbn": null,
+        "issn": "2215-2075"
+      },
+      "access_info": {
+        "access_status": "restricted",
+        "is_oa": null,
+        "oa_status": null,
+        "license_code": null,
+        "license_url": null,
+        "license_version": null,
+        "open_to_download": false,
+        "redistributable": null,
+        "pdf_candidates": [
+          {
+            "url": "https://revistas.ucr.ac.cr/index.php/rbt/article/viewFile/31775/33830",
+            "source": "crossref",
+            "kind": "pdf"
+          }
+        ],
+        "landing_url": null
+      },
+      "manually_edited_fields": []
+    },
+    {
+      "item_id": "fila-1",
+      "raw_text": "",
+      "extraction_confidence": null,
+      "enrichment_status": "ERROR",
+      "sources_matched": [],
+      "sources_failed": [
+        "openalex"
+      ],
+      "metadata": {
+        "title": "La música colosal del mundo: entre el nihilismo y la higiene de estado",
+        "authors": [
+          "Julio Schvartzman"
+        ],
+        "year": 2014,
+        "publication_date": null,
+        "document_type": null,
+        "language": null,
+        "journal": null,
+        "publisher": null,
+        "volume": null,
+        "issue": null,
+        "pages": null,
+        "abstract": null,
+        "subjects": [],
+        "extent": null,
+        "funders": [],
+        "doi": null,
+        "isbn": null,
+        "issn": null
+      },
+      "access_info": {
+        "access_status": "unavailable",
+        "is_oa": null,
+        "oa_status": null,
+        "license_code": null,
+        "license_url": null,
+        "license_version": null,
+        "open_to_download": false,
+        "redistributable": null,
+        "pdf_candidates": [],
+        "landing_url": null
+      },
+      "manually_edited_fields": []
+    }
+  ],
+  "summary": {
+    "PARTIAL": 1,
+    "ERROR": 1
+  }
+}

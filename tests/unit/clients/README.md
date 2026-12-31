@@ -11,6 +11,7 @@ El directorio `tests/unit/clients/` concentra las pruebas unitarias para los cli
 - `CrosswalkClient` y `CrosswalkRunner` (`packages/clients/crosswalk.py`): cliente del servicio de crosswalk y ejecución de punta a punta con escritura del resultado.
 - `DeduplicatorClient` (`packages/clients/deduplicator.py`): cliente del deduplicador, con polling por falta de progreso y la interpretación de sus rechazos `400` (`DataRejected`).
 - `error_for_response` y `network_errors` (`packages/clients/http.py`): traducción de las respuestas HTTP y de los errores de red a las excepciones de negocio.
+- `AiraClient` y `AiraEnricher` (`packages/clients/aira.py`): cliente del servicio de enriquecimiento, por tandas.
 
 Los clientes reciben la URL y las credenciales como parámetros. El pipeline los crea con las fábricas de `packages/bulk_import/clients/backend.py`, que las leen del `config`.
 
@@ -40,7 +41,12 @@ Estas pruebas aseguran que los clientes mantengan **resiliencia de red**, gestio
    - Los atributos que lee el `context` del `ErrorContract` (`service`, `http_status`, `job_id`, `detail`).
    - La marca `transient` de cada clase: solo `ServiceUnavailable` y `ServiceTimeout` se reintentan.
    - `is_transient` de `packages.clients` conserva el criterio para los errores de `requests`, `httpx`, `urllib3` y MinIO, y el grafo usa esa misma función (spec 018).
-6. **Serialización y Deserialización de Payloads:**
+6. **AIRA (spec 019):** `test_aira_client.py` y `test_aira_enricher.py`
+   - La forma exacta de cada request y la lectura de las respuestas reales de la guía de AIRA (`tests/fixtures/aira/`).
+   - La traducción de fallas: `422`, `500`, `503`, sin conexión, y respuestas con campos, obras o estados inesperados.
+   - El orden de búsqueda (DOI y después ISBN, nunca juntos) y que una obra no encontrada nunca devuelva datos.
+   - Que lo hallado por título sea siempre una sugerencia, aunque AIRA dé `MATCHED`.
+7. **Serialización y Deserialización de Payloads:**
    - Envío de archivos en formato `multipart/form-data` (CSVs de entrada y configuraciones JSON).
    - Parseo seguro de respuestas en streaming o binarias (CSVs reconciliados devueltos por el backend).
 

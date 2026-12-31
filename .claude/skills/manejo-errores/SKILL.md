@@ -114,7 +114,7 @@ Cada opción devuelve una intención (`RETRY`, `RESUME_AT(p)`, `CONTINUE`, `TERM
   `Classification`. Ante un `ServiceError`, el clasificador del nodo devuelve directo ese
   resultado (`None` si es de otro servicio), sin seguir con sus reglas de librería.
 - Mientras dure la F3 conviven dos estilos. Los clientes ya extraídos (crosswalk y deduplicador,
-  spec 018) lanzan la jerarquía. Los que siguen en `packages/bulk_import/clients/` todavía lanzan
+  spec 018) y el de AIRA (spec 019) lanzan la jerarquía. Los que siguen en `packages/bulk_import/clients/` todavía lanzan
   sus excepciones viejas.
 
 ## 2. Agregar un code nuevo al catálogo
