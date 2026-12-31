@@ -34,12 +34,7 @@ from packages.platform.artifacts import ArtifactStore
 from packages.platform.auth.service import load_current_user
 from packages.platform.checkpoint import open_checkpointer
 from packages.platform.db.session import session_scope
-from packages.platform.imports import (
-    NON_RESUMABLE_MESSAGE,
-    NON_RESUMABLE_NODES,
-    build_graph_input,
-    classify_final_state,
-)
+from packages.platform.imports import build_graph_input, classify_final_state
 from packages.platform.runs import service as runs
 from packages.platform.runs.models import RunEventType, RunStatus
 
@@ -48,9 +43,9 @@ logger = logging.getLogger(__name__)
 # Recibe el checkpointer y devuelve el grafo compilado.
 GraphFactory = Callable[[Any], Awaitable[Any]]
 
-# Loggers cuyos WARNING+ se copian a la bitácora del run: el pipeline, los paquetes de servicios
-# que usa (spec 018) y los MCP.
-CAPTURED_LOGGERS = ("packages.bulk_import", "packages.clients", "packages.transforms", "mcps")
+# Loggers cuyos WARNING+ se copian a la bitácora del run: el pipeline y los paquetes de servicios
+# que usa (spec 018).
+CAPTURED_LOGGERS = ("packages.bulk_import", "packages.clients", "packages.transforms")
 
 
 async def _still_running(session: Any, run: Any, outcome: str) -> bool:
@@ -233,18 +228,15 @@ async def run_segment(
                 await runs.fail_run(session, run, message or "El pipeline falló.", resumable=False)
     except Exception as exc:
         # 3a. Falla: no se miran los interrupts del snapshot (N1). Se puede
-        # retomar salvo que haya muerto dentro de un nodo no idempotente (N4).
+        # retomar aunque haya fallado en ImportToDspace: no reenvía un lote ya enviado (spec 020, D8).
         node = tracker.failed_node or tracker.current_node
-        resumable = node not in NON_RESUMABLE_NODES
         message = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
         if node:
             message = f"Falló el nodo {node}. {message}"
-        if not resumable:
-            message = f"{message}\n{NON_RESUMABLE_MESSAGE}"
         async with session_scope() as session:
             run = await runs.get_run_for_update(session, run_uuid)
             if run is not None and await _still_running(session, run, "falló"):
-                await runs.fail_run(session, run, message, resumable=resumable)
+                await runs.fail_run(session, run, message, resumable=True)
         raise
     finally:
         for name in CAPTURED_LOGGERS:

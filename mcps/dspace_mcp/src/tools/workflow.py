@@ -17,11 +17,13 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-import requests
+from packages.clients.errors import ServiceError
+
+from .errors import error_text
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
-    from dspace_client import DSpaceClient
+    from packages.clients.dspace import DSpaceClient
 
 logger = logging.getLogger(__name__)
 
@@ -110,8 +112,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
                 "/api/submission/workspaceitems",
                 params={"page": page, "size": size},
             )
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
         embedded = data.get("_embedded", {}).get("workspaceitems", [])
         page_info = data.get("page", {})
         return {
@@ -134,8 +136,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
         """
         try:
             data = client.get(f"/api/submission/workspaceitems/{workspace_item_id}")
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
         return _fmt_workspace(data)
 
     @mcp.tool()
@@ -155,10 +157,10 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
                 "/api/submission/workspaceitems/search/item",
                 params={"uuid": item_uuid},
             )
-        except requests.HTTPError as exc:
-            if exc.response.status_code == 204:
+        except ServiceError as exc:
+            if exc.http_status == 204:
                 return {"status": "not_found", "item_uuid": item_uuid}
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+            return {"error": f"DSpace API error: {error_text(exc)}"}
         return _fmt_workspace(data)
 
     @mcp.tool()
@@ -198,8 +200,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
                 f"/api/submission/workspaceitems?owningCollection={collection_uuid}",
                 json=body,
             )
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
         return _fmt_workspace(data)
 
     @mcp.tool()
@@ -244,8 +246,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
                 f"/api/submission/workspaceitems/{workspace_item_id}",
                 json=patch_ops,
             )
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} \u2014 {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
         return _fmt_workspace(data)
 
     @mcp.tool()
@@ -262,8 +264,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
         """
         try:
             client.delete(f"/api/submission/workspaceitems/{workspace_item_id}")
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
         return {"status": "deleted", "id": workspace_item_id}
 
     # -----------------------------------------------------------------------
@@ -294,8 +296,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
         workspace_uri = f"{base_url}/api/submission/workspaceitems/{workspace_item_id}"
         try:
             resp = client.post_uri_list("/api/workflow/workflowitems", uri=workspace_uri)
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
         # 201 with body → workflow item created; empty body → immediately published
         if not resp:
             return {"status": "published", "workspace_item_id": workspace_item_id}
@@ -320,8 +322,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
                 "/api/workflow/workflowitems",
                 params={"page": page, "size": size},
             )
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
         embedded = data.get("_embedded", {}).get("workflowitems", [])
         page_info = data.get("page", {})
         return {
@@ -344,8 +346,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
         """
         try:
             data = client.get(f"/api/workflow/workflowitems/{workflow_item_id}")
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
         return _fmt_workflow(data)
 
     @mcp.tool()
@@ -365,10 +367,10 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
                 "/api/workflow/workflowitems/search/item",
                 params={"uuid": item_uuid},
             )
-        except requests.HTTPError as exc:
-            if exc.response.status_code == 204:
+        except ServiceError as exc:
+            if exc.http_status == 204:
                 return {"status": "not_found", "item_uuid": item_uuid}
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+            return {"error": f"DSpace API error: {error_text(exc)}"}
         return _fmt_workflow(data)
 
     @mcp.tool()
@@ -392,8 +394,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
                 f"/api/workflow/workflowitems/{workflow_item_id}",
                 params=params,
             )
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
         status = "expunged" if expunge else "returned_to_workspace"
         return {"status": status, "id": workflow_item_id}
 
@@ -420,8 +422,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
                 "/api/workflow/pooltasks",
                 params={"page": page, "size": size},
             )
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
         embedded = data.get("_embedded", {}).get("pooltasks", [])
         page_info = data.get("page", {})
         return {
@@ -456,8 +458,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
         pool_task_uri = f"{base_url}/api/workflow/pooltasks/{pool_task_id}"
         try:
             data = client.post_uri_list("/api/workflow/claimedtasks", uri=pool_task_uri)
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
         return _fmt_claimed(data)
 
     # -----------------------------------------------------------------------
@@ -481,8 +483,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
                 "/api/workflow/claimedtasks/search/findByUser",
                 params={"page": page, "size": size},
             )
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
         embedded = data.get("_embedded", {}).get("claimedtasks", [])
         page_info = data.get("page", {})
         return {
@@ -511,8 +513,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
                 f"/api/workflow/claimedtasks/{claimed_task_id}",
                 data={"submit_approve": "true"},
             )
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
         return {"status": "approved", "id": claimed_task_id}
 
     @mcp.tool()
@@ -532,8 +534,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
                 f"/api/workflow/claimedtasks/{claimed_task_id}",
                 data={"submit_reject": "true", "reason": reason},
             )
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
         return {"status": "rejected", "id": claimed_task_id, "reason": reason}
 
     @mcp.tool()
@@ -550,6 +552,6 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
         """
         try:
             client.delete(f"/api/workflow/claimedtasks/{claimed_task_id}")
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
         return {"status": "unclaimed", "id": claimed_task_id}

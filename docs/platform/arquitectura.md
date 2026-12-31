@@ -13,7 +13,7 @@ La plataforma es un **monolito modular**: un solo código base del que salen var
 | **worker-pipeline** (imagen 2) | Ejecuta el pipeline de importación (`packages/bulk_import`) por tramos, hasta cada pausa HITL o el final. Escribe estado, eventos, solicitudes HITL y checkpoints. | No atiende HTTP. | `apps/worker/pipeline_main.py` |
 | **postgres** | Datos de la app (schema `app`), cola de jobs (`procrastinate`) y checkpoints de LangGraph (`langgraph`). También es el canal de señalización (`LISTEN/NOTIFY`). | — | `docker-compose.platform.yml` |
 
-La imagen 1 (`api`, `worker`, `migrate`) tiene solo `apps/` y `packages/`; la imagen 2 suma `packages/bulk_import/`, `mcps/`, `agent_prompts/` y las dependencias del pipeline (ver [ADR 0005](../adr/0005-pipeline-en-worker.md)).
+La imagen 1 (`api`, `worker`, `migrate`) tiene solo `apps/` y `packages/`; la imagen 2 suma `packages/bulk_import/`, `agent_prompts/` y las dependencias del pipeline (ver [ADR 0005](../adr/0005-pipeline-en-worker.md)).
 
 ```mermaid
 graph LR

@@ -3,7 +3,7 @@
 #   platform  →  imagen 1: `api`, `worker` liviano y `migrate`.
 #                Solo `apps/` y los paquetes de la plataforma: nunca lleva
 #                `packages/bulk_import` (el pipeline).
-#   pipeline  →  imagen 2: `worker-pipeline`. Suma `packages/bulk_import/`, `mcps/`,
+#   pipeline  →  imagen 2: `worker-pipeline`. Suma `packages/bulk_import/`,
 #                `agent_prompts/` y las dependencias de requirements.txt.
 #
 # Construir un target:  docker build -f deploy/docker/app.Dockerfile --target pipeline .
@@ -69,7 +69,6 @@ RUN mkdir -p apps packages \
 
 COPY apps ./apps
 COPY packages ./packages
-COPY mcps ./mcps
 COPY agent_prompts ./agent_prompts
 
 RUN chown -R app /app

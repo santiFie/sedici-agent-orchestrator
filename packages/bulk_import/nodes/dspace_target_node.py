@@ -25,18 +25,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping
 
-import requests
 from langsmith import traceable
 from pydantic import BaseModel, ConfigDict, Field
 
-from packages.bulk_import.clients.dspace_import_client import (
-    classify_dspace_error,
-    connect_dspace,
-    fetch_collection,
-    read_dspace_credentials,
-)
+from packages.bulk_import.clients.dspace import dspace_client
 from packages.bulk_import.errors.contract import ErrorContract
 from packages.bulk_import.errors.report import build_error, clear_error, report
 from packages.bulk_import.errors.review import FunctionOption
@@ -45,14 +39,6 @@ from packages.bulk_import.utils.hitl import HitlOption
 logger = logging.getLogger(__name__)
 
 _VALIDATE_NODE = "ValidateDspaceTarget"
-
-# Code del catálogo para cada resultado de `classify_dspace_error` que reporta el nodo. "unavailable"
-# no está: esa excepción escapa, la reintenta la `RetryPolicy` y la clasifica `dspace_classifier`
-_TARGET_CODES: dict[str, str] = {
-    "auth": "DSPACE_AUTH_REJECTED",
-    "not_found": "DSPACE_COLLECTION_NOT_FOUND",
-    "rejected": "DSPACE_COLLECTION_INVALID",
-}
 
 
 def is_valid_collection_uuid(value: str) -> bool:
@@ -63,27 +49,11 @@ def is_valid_collection_uuid(value: str) -> bool:
         return False
 
 
-def target_error(kind: str, node: str, message: str, collection: str, exc: Optional[BaseException] = None) -> dict[str, Any]:
-    """
-    Error del destino. La categoría sale del catálogo: las credenciales son fatales y una
-    colección inválida queda abierta en `node_errors` para que el operador la cambie.
-    """
-    return report(build_error(
-        _TARGET_CODES[kind], node, message,
-        collection=collection, http_status=_http_status(exc) if exc else None, detail=str(exc) if exc else None,
-    ))
-
-
-def _http_status(exc: BaseException) -> Optional[int]:
-    """Status HTTP de una excepción de `requests`, si lo tiene."""
-    response = getattr(exc, "response", None)
-    return getattr(response, "status_code", None)
-
-
 def _check_target(collection: str) -> None:
     """Login y GET de la colección (síncrono: el nodo lo corre en un hilo)."""
-    client = connect_dspace(read_dspace_credentials())
-    fetch_collection(client, collection)
+    client = dspace_client()
+    client.login()
+    client.get_collection(collection)
 
 
 @traceable(name="ValidateDspaceTarget", run_type="chain")
@@ -96,11 +66,9 @@ async def validate_dspace_target(state: dict) -> dict[str, Any]:
 
     Salida:
       - Validación correcta → borra su error (`clear_error`).
-      - Colección inexistente o inválida → `DSPACE_COLLECTION_NOT_FOUND` o
-        `DSPACE_COLLECTION_INVALID` abierto (va a su `ErrorReview`).
-      - Credenciales rechazadas → `DSPACE_AUTH_REJECTED` (fatal, D7 de H6).
-      - DSpace no disponible (50X, sin conexión) → la excepción escapa: la `RetryPolicy` reintenta
-        lo transitorio y, si se agota, queda `DSPACE_UNAVAILABLE` abierto (D12 de H6).
+      - La colección no es un UUID → `DSPACE_COLLECTION_INVALID` abierto (va a su `ErrorReview`).
+      - Falla de DSpace → la excepción del cliente escapa. La `RetryPolicy` reintenta lo transitorio
+        y el clasificador del perfil le asigna el code (`DSPACE_TARGET_CODES`).
 
     El cliente de DSpace es síncrono: se corre con `asyncio.to_thread` para no
     bloquear el event loop. El `TimeoutPolicy` del perfil corta la espera; si
@@ -110,22 +78,9 @@ async def validate_dspace_target(state: dict) -> dict[str, Any]:
     if not is_valid_collection_uuid(collection):
         message = f"'{collection}' no es un UUID de colección válido."
         logger.warning("[ValidateDspaceTarget] %s", message)
-        return target_error("rejected", _VALIDATE_NODE, message, collection)
+        return report(build_error("DSPACE_COLLECTION_INVALID", _VALIDATE_NODE, message, collection=collection))
 
-    try:
-        await asyncio.to_thread(_check_target, collection)
-    except (PermissionError, requests.RequestException) as exc:
-        kind = classify_dspace_error(exc)
-        if kind is None or kind == "unavailable":
-            raise
-        message = {
-            "auth": f"Problema de credenciales en DSpace: {exc}",
-            "not_found": f"La colección '{collection}' no existe en DSpace.",
-            "rejected": f"DSpace rechazó la colección '{collection}': {exc}",
-        }[kind]
-        logger.warning("[ValidateDspaceTarget] %s", message)
-        return target_error(kind, _VALIDATE_NODE, message, collection, exc)
-
+    await asyncio.to_thread(_check_target, collection)
     logger.info("[ValidateDspaceTarget] Credenciales y colección '%s' válidas.", collection)
     return clear_error(_VALIDATE_NODE)
 

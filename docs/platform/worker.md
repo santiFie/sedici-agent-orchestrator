@@ -152,17 +152,17 @@ async def diagnostic_run(run_id: str, user_id: str, steps: int = 5, fail: bool =
 - **El grafo se compila en cada job** con un pool chico al schema `langgraph` (`packages/platform/checkpoint.open_checkpointer`). Compilar es barato: no hay llamadas de red.
 - **Importar `packages.bulk_import.graph` en un hilo aparte:** `packages/bulk_import/graph.py` compila un grafo al importarse (`graph = load_graph()`, para `langgraph.json`) con `run_until_complete`. Procrastinate carga la app dentro de su event loop, que ya está corriendo, y ahí esa llamada falla. En un hilo sin loop funciona (`_import_core_graph()`).
 - **Nodos síncronos vs. `async def`:** LangGraph corre los nodos `def` en un thread pool, así que el event loop sigue libre y el worker sigue mandando heartbeats durante un nodo largo. Un nodo `async def` corre **dentro** del loop: si hace I/O síncrono (MinIO, `httpx.post`, `requests`, `time.sleep`) sin `await`, congela el proceso entero y deja de mandar heartbeats. Ese era el bug de `pdf_ingest_node`, corregido haciéndolo `def`. El test `tests/unit/test_async_blocking_calls.py` falla si un `async def` de `packages/bulk_import` vuelve a hacerlo. La revisión general está en el issue [santiFie/Bulk-Importation-Workflow#55](https://github.com/santiFie/Bulk-Importation-Workflow/issues/55).
-- **Logs:** un handler copia los `WARNING`+ de los loggers `packages/bulk_import` y `mcps` a `run_events` (máximo 200 por tramo).
+- **Logs:** un handler copia los `WARNING`+ de los loggers `packages/bulk_import`, `packages/clients` y `packages/transforms` a `run_events` (máximo 200 por tramo).
 
 ### Runs huérfanos
 
-`detect_orphan_runs` corre cada minuto (`@queue_app.periodic`) en el worker liviano. Busca jobs de `bulk_import` en `doing` cuyo worker no manda heartbeat hace más de `APP_STALLED_WORKER_SECONDS` (60): el run pasa a `interrupted` (retomable) o a `failed` si murió dentro de `ImportToDspace`, y el job se cierra como fallido. Lo usa la plataforma porque un worker que muere de golpe (OOMKilled) no puede marcar su propio run.
+`detect_orphan_runs` corre cada minuto (`@queue_app.periodic`) en el worker liviano. Busca jobs de `bulk_import` en `doing` cuyo worker no manda heartbeat hace más de `APP_STALLED_WORKER_SECONDS` (60): el run pasa a `interrupted` (retomable) y el job se cierra como fallido. Lo usa la plataforma porque un worker que muere de golpe (OOMKilled) no puede marcar su propio run.
 
 La regla está en `packages.platform.imports.orphan_outcome`:
 
 | Estado del run | ¿Hay otro job del run en cola (`todo`)? | Qué hace |
 |---|---|---|
-| `running` | — | `interrupted`, o `failed` si murió en `ImportToDspace` |
+| `running` | — | `interrupted` |
 | `queued` | No | `interrupted`: el worker tomó el job y murió antes de marcar el run como `running`. Sin esto el run quedaría en `queued` para siempre |
 | `queued` | Sí | Nada: el job colgado es uno viejo (el worker murió después de pausar el run y alguien ya respondió). El job nuevo corre cuando se libera el lock `run:{id}` |
 | Otro | — | Nada: el run ya está cerrado o en pausa |

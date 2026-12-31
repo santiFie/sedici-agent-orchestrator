@@ -28,23 +28,21 @@ Script parameters (from DSpace RestContract import.md):
 
 from __future__ import annotations
 
-import io
-import json
 import logging
 import os
-import time
-import zipfile
 from typing import TYPE_CHECKING, Any
 
-import requests
+from packages.clients.dspace_import import wait_for_process, zip_saf
+from packages.clients.errors import ServiceError
+
+from .errors import error_text, wait_error
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
-    from dspace_client import DSpaceClient
+    from packages.clients.dspace import DSpaceClient
 
 logger = logging.getLogger(__name__)
 
-_POLL_INTERVAL_SECONDS = 3
 _POLL_TIMEOUT_SECONDS = 600   # SAF imports can take several minutes
 
 
@@ -52,108 +50,16 @@ _POLL_TIMEOUT_SECONDS = 600   # SAF imports can take several minutes
 # Internal helpers
 # ---------------------------------------------------------------------------
 
-def _zip_saf_directory(saf_dir: str) -> bytes:
-    """
-    Zip the entire SAF directory into an in-memory bytes buffer.
-
-    The zip archive contains paths relative to saf_dir, e.g.:
-      item_001/dublin_core.xml
-      item_001/contents
-      item_001/document.pdf
-      item_002/dublin_core.xml
-      ...
-    """
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for root, _dirs, files in os.walk(saf_dir):
-            for fname in files:
-                abs_path = os.path.join(root, fname)
-                arcname = os.path.relpath(abs_path, saf_dir)
-                zf.write(abs_path, arcname)
-    buf.seek(0)
-    return buf.read()
-
-
-def _launch_import_process(
-    client: "DSpaceClient",
-    zip_bytes: bytes,
-    zip_filename: str,
-    parameters: list[dict],
-) -> dict[str, Any]:
-    """
-    POST to /api/system/scripts/import/processes with the SAF zip and parameters.
-
-    The multipart body must contain:
-      - 'file'       : the zip file (octet-stream)
-      - 'properties' : JSON array of parameter objects {"name": "-a", "value": ""}
-    """
-    url = f"{client.base_url}/api/system/scripts/import/processes"
-    csrf = client._csrf()
-
-    json_string = json.dumps(parameters)
-    files_payload = {
-        "file": (zip_filename, zip_bytes, "application/zip"),
-        "properties": (None, json_string, "application/json"),
-    }
-    resp = client.session.post(
-        url,
-        files=files_payload,
-        headers={"X-XSRF-TOKEN": csrf, "Content-Type": None},
-    )
-    if resp.status_code == 401:
-        client._relogin()
-        csrf = client._csrf()
-        resp = client.session.post(
-            url,
-            files=files_payload,
-            headers={"X-XSRF-TOKEN": csrf, "Content-Type": None},
-        )
-    resp.raise_for_status()
-    return resp.json()
-
-
-def _poll_until_done(
-    client: "DSpaceClient",
-    process_id: str,
-    timeout: int,
-) -> dict[str, Any]:
-    """Poll process status until COMPLETED or FAILED, or until timeout."""
-    deadline = time.time() + timeout
-    status = "RUNNING"
-    proc: dict[str, Any] = {}
-
-    while status in ("SCHEDULED", "RUNNING"):
-        if time.time() > deadline:
-            return {
-                "error": (
-                    f"Import timed out after {timeout}s. "
-                    f"Process {process_id} is still {status}. "
-                    "Use get_process_status() to check later."
-                ),
-                "process_id": process_id,
-                "status": status,
-            }
-        time.sleep(_POLL_INTERVAL_SECONDS)
-        try:
-            proc = client.get(f"/api/system/processes/{process_id}")
-            status = proc.get("processStatus", "RUNNING")
-        except requests.HTTPError as exc:
-            return {"error": f"Failed to poll process status: {exc}"}
-
-    return proc
-
-
 def _get_process_files(
     client: "DSpaceClient",
     process_id: str,
 ) -> list[dict]:
     """Return the list of output files produced by the process."""
     try:
-        files_data = client.get(f"/api/system/processes/{process_id}/files")
-    except requests.HTTPError as exc:
+        return client.process_files(process_id)
+    except ServiceError as exc:
         logger.warning("Could not retrieve process files: %s", exc)
         return []
-    return files_data.get("_embedded", {}).get("files", [])
 
 
 def _download_file_by_type(
@@ -165,17 +71,11 @@ def _download_file_by_type(
     Find a file by its 'type' field (e.g. 'mapfile', 'log') and download
     its text content. Returns None if the file is not found.
     """
-    for f_obj in files:
-        if f_obj.get("type") == file_type or file_type in f_obj.get("name", ""):
-            href = f_obj.get("_links", {}).get("content", {}).get("href", "")
-            if href:
-                rel = href.split("/server/")[-1]
-                try:
-                    raw = client.get_content(rel)
-                    return raw.decode("utf-8", errors="replace")
-                except Exception as exc:
-                    logger.warning("Failed to download %s: %s", file_type, exc)
-    return None
+    try:
+        return client.download_process_file(files, file_type)
+    except ServiceError as exc:
+        logger.warning("Failed to download %s: %s", file_type, exc)
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -269,7 +169,7 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
         # -- Step 2: Zip the SAF directory ------------------------------------
         logger.info("Zipping SAF directory: %s", saf_directory)
         try:
-            zip_bytes = _zip_saf_directory(saf_directory)
+            zip_bytes = zip_saf(saf_directory)
         except Exception as exc:
             return {"error": f"Failed to zip SAF directory: {exc}"}
         logger.info("SAF zip size: %d bytes", len(zip_bytes))
@@ -281,18 +181,16 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
             collection_handle_or_id,
         )
         try:
-            proc_data = _launch_import_process(
-                client, zip_bytes, zip_filename, parameters
-            )
-        except requests.HTTPError as exc:
+            proc_data = client.launch_script("import", parameters, upload=(zip_filename, zip_bytes))
+        except ServiceError as exc:
             return {
                 "error": (
                     f"Failed to start import process: "
-                    f"{exc.response.status_code} — {exc.response.text}"
+                    f"{error_text(exc)}"
                 )
             }
 
-        process_id = str(proc_data.get("processId", ""))
+        process_id = str(proc_data.get("processId") or "")
         if not process_id:
             return {
                 "error": "Import process started but no processId returned.",
@@ -302,10 +200,10 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
 
         # -- Step 4: Poll until COMPLETED or FAILED ---------------------------
         effective_timeout = min(timeout_seconds, _POLL_TIMEOUT_SECONDS)
-        final_proc = _poll_until_done(client, process_id, effective_timeout)
-
-        if "error" in final_proc:
-            return final_proc
+        try:
+            final_proc = wait_for_process(client, process_id, effective_timeout)
+        except ServiceError as exc:
+            return wait_error(exc, "Import", process_id, effective_timeout)
 
         final_status = final_proc.get("processStatus", "UNKNOWN")
 

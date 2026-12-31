@@ -10,15 +10,33 @@ metadatos y proveedores de enriquecimiento. Los clientes se extraen de
 |---|---|---|
 | `errors.py` | Jerarquía de excepciones de negocio (`ServiceError` y subclases) | 017, 018 |
 | `transient.py` | `is_transient`: qué se reintenta | 017 |
-| `http.py` | `error_for_response` y `network_errors`: traducción de respuestas HTTP y errores de red de `httpx` | 018 |
+| `http.py` | `error_for_response` y `network_errors`: traducción de respuestas HTTP y errores de red de `httpx` y `requests` | 018, 020 |
 | `jwt_rest.py` | `JwtRestClient`: login JWT (uno solo, la primera vez que se usa) y timeouts por request | 018 |
 | `job_record.py` | Registro de jobs en disco para retomarlos (H7) | 018 |
 | `crosswalk.py` | `CrosswalkClient` y `CrosswalkRunner` | 018 |
 | `deduplicator.py` | `DeduplicatorClient` e interpretación de sus rechazos (`as_data_rejection`) | 018 |
 | `aira.py` | `AiraClient` (`/enrich` y `/resolve`) y `AiraEnricher`: datos confirmados por DOI o ISBN, y sugerencias por título | 019 |
+| `dspace.py` | `DSpaceClient`: sesión (CSRF y JWT), métodos HTTP, scripts y procesos | 020 |
+| `dspace_import.py` | `SafImporter`: prueba en seco e importación definitiva, con el registro de envío que evita importar dos veces un lote | 020 |
 
 Los clientes reciben la URL y las credenciales como parámetros: no leen configuración. El
 pipeline crea los de crosswalk y deduplicación con las fábricas de `packages/bulk_import/clients/backend.py`.
+
+Los clientes de DSpace son síncronos, sobre `requests`: desde código async se corren en un hilo.
+
+### Importación en DSpace
+
+`SafImporter.import_batch` devuelve un `ImportResult` en lugar de lanzar `ServiceError`:
+
+| `status` | Significado |
+|---|---|
+| `COMPLETED` | DSpace informó que el proceso terminó bien |
+| `FAILED` | DSpace no procesó el pedido, o informó que el proceso falló |
+| `UNKNOWN` | No se sabe cómo terminó: hay que verificar en DSpace antes de reintentar |
+
+Antes de enviar deja `import_launch_<hash>.json` en el workspace, y después le agrega el id del
+proceso. Si la importación se repite, espera ese proceso en lugar de reenviar el lote. **Borrar ese
+archivo quita la protección contra duplicados.**
 
 ## Frontera
 

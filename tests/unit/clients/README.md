@@ -10,10 +10,12 @@ El directorio `tests/unit/clients/` concentra las pruebas unitarias para los cli
 - `JwtRestClient` (`packages/clients/jwt_rest.py`): cliente base con autenticación JWT, renovación del token y timeouts por request.
 - `CrosswalkClient` y `CrosswalkRunner` (`packages/clients/crosswalk.py`): cliente del servicio de crosswalk y ejecución de punta a punta con escritura del resultado.
 - `DeduplicatorClient` (`packages/clients/deduplicator.py`): cliente del deduplicador, con polling por falta de progreso y la interpretación de sus rechazos `400` (`DataRejected`).
+- `DSpaceClient` (`packages/clients/dspace.py`): sesión con CSRF y JWT, traducción de fallas y timeouts (spec 020).
+- `SafImporter` (`packages/clients/dspace_import.py`): prueba en seco e importación definitiva de un lote (spec 020).
 - `error_for_response` y `network_errors` (`packages/clients/http.py`): traducción de las respuestas HTTP y de los errores de red a las excepciones de negocio.
 - `AiraClient` y `AiraEnricher` (`packages/clients/aira.py`): cliente del servicio de enriquecimiento, por tandas.
 
-Los clientes reciben la URL y las credenciales como parámetros. El pipeline los crea con las fábricas de `packages/bulk_import/clients/backend.py`, que las leen del `config`.
+Los clientes reciben la URL y las credenciales como parámetros. El pipeline crea los de crosswalk y deduplicación con las fábricas de `packages/bulk_import/clients/backend.py`, que las leen del `config`.
 
 Estas pruebas aseguran que los clientes mantengan **resiliencia de red**, gestionen adecuadamente el ciclo de vida de autenticación JWT y cumplan los contratos de interfaz con los microservicios, sin interactuar con servidores reales.
 
@@ -46,7 +48,13 @@ Estas pruebas aseguran que los clientes mantengan **resiliencia de red**, gestio
    - La traducción de fallas: `422`, `500`, `503`, sin conexión, y respuestas con campos, obras o estados inesperados.
    - El orden de búsqueda (DOI y después ISBN, nunca juntos) y que una obra no encontrada nunca devuelva datos.
    - Que lo hallado por título sea siempre una sugerencia, aunque AIRA dé `MATCHED`.
-7. **Serialización y Deserialización de Payloads:**
+7. **DSpace (spec 020):** `test_dspace_client.py` y `test_dspace_import.py`
+   - DSpace se simula a nivel de la sesión HTTP (`dspace_server.py`, también lo usan el flujo de importación y el contrato del MCP), con un guion por paso y reloj falso.
+   - Un solo envío por lote aunque el worker muera en cualquier paso, y el resultado real al repetir.
+   - Cada respuesta al envío da «falló» o «no se sabe», y el resultado trae el id del proceso si se conoce.
+   - La espera tolera cortes breves y, junto con las descargas, termina antes del plazo del nodo.
+   - Un mapfile que no se puede bajar o guardar es un aviso y no cambia el resultado.
+8. **Serialización y Deserialización de Payloads:**
    - Envío de archivos en formato `multipart/form-data` (CSVs de entrada y configuraciones JSON).
    - Parseo seguro de respuestas en streaming o binarias (CSVs reconciliados devueltos por el backend).
 

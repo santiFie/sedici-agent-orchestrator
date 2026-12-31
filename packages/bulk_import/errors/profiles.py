@@ -39,6 +39,7 @@ from packages.bulk_import.errors.classifiers import (
     first_match,
 )
 from packages.bulk_import.errors.intent import Intent, IntentKind
+from packages.bulk_import.errors.service_codes import DSPACE_DRY_RUN_CODES, DSPACE_TARGET_CODES
 from packages.bulk_import.errors.transient import is_transient
 from packages.bulk_import.utils.config import config
 
@@ -115,7 +116,7 @@ _ENRICHMENT_TIMEOUT = TimeoutPolicy(idle_timeout=2 * config.AIRA_REQUEST_TIMEOUT
 # DSpace (F4, opción A): el cliente es síncrono y corre en un hilo con
 # `asyncio.to_thread`. Al vencer el deadline el nodo termina, pero el hilo sigue
 # hasta que vuelva su request; cada request tiene su propio timeout
-# (`DEFAULT_TIMEOUT` de `mcps/dspace_mcp/src/dspace_client.py`, H5), así que el hilo no queda colgado.
+# (`DEFAULT_TIMEOUT` de `packages/clients/dspace.py`, H5), así que el hilo no queda colgado.
 _DSPACE_VALIDATE_TIMEOUT = TimeoutPolicy(run_timeout=60)   # login + GET de la colección
 _DSPACE_PROCESS_TIMEOUT = TimeoutPolicy(run_timeout=420)   # zip + lanzamiento + polling (300 s) + archivos
 _DSPACE_TARGET = MappingProxyType({"dspace_target": "ValidateDspaceTarget"})
@@ -196,14 +197,14 @@ _PROFILES: dict[str, NodeProfile] = {
     "ValidateDspaceTarget":          NodeProfile(
         _EXPORT, NodeKind.EXTERNAL, review=True, resume_points=_DSPACE_TARGET,
         classifier=dspace_classifier(
-            "DSPACE_UNAVAILABLE", "DSpace no respondió a tiempo al validar el destino", service_errors=True,
+            "DSPACE_UNAVAILABLE", "DSpace no respondió a tiempo al validar el destino", DSPACE_TARGET_CODES,
         ),
         timeout=_DSPACE_VALIDATE_TIMEOUT,
     ),
     "DryRunImport":                  NodeProfile(
         _EXPORT, NodeKind.EXTERNAL, review=True, resume_points=_DSPACE_TARGET,
         classifier=dspace_classifier(
-            "DRY_RUN_FAILED", "El dry-run no terminó dentro del tiempo máximo del nodo", service_errors=True,
+            "DRY_RUN_FAILED", "El dry-run no terminó dentro del tiempo máximo del nodo", DSPACE_DRY_RUN_CODES,
         ),
         timeout=_DSPACE_PROCESS_TIMEOUT,
     ),

@@ -30,15 +30,13 @@ from unittest.mock import patch
 import httpx
 import pytest
 import pytest_asyncio
-import requests
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import TimeoutPolicy
 
 import packages.bulk_import.errors.profiles as profiles_module
 import packages.bulk_import.subgraphs.export as export_module
-import mcps.dspace_mcp.src.dspace_client as dspace_client_module
-from packages.bulk_import.clients.dspace_import_client import DSpaceCredentials, classify_dspace_error
+import packages.clients.dspace as dspace_client_module
 from packages.bulk_import.errors.transient import is_transient
 from packages.bulk_import.errors.wiring import add_error_edges, add_node
 from packages.bulk_import.nodes.crosswalk_nodes import map_source_to_generic
@@ -123,7 +121,7 @@ def test_default_http_timeout_is_bounded():
 
 
 @pytest.mark.asyncio
-async def test_node_timeout_policy_on_hung_crosswalk(hung_server, monkeypatch):
+async def test_node_timeout_policy_on_hung_crosswalk(hung_server, monkeypatch, tmp_path):
     """
     `MapSourceToGeneric` real en un grafo compilado, con el servicio colgado y un `TimeoutPolicy`
     corto: el error queda como `CROSSWALK_JOB_TIMEOUT` y el nodo **no se reintenta** (una sola
@@ -141,12 +139,17 @@ async def test_node_timeout_policy_on_hung_crosswalk(hung_server, monkeypatch):
     add_error_edges(graph, "MapSourceToGeneric", END)
     compiled = graph.compile()
 
+    # El nodo lee la fuente y el config para separar autores y temas antes de llamar al servicio
+    source, crosswalk_config = tmp_path / "source.csv", tmp_path / "config.json"
+    source.write_text("title\nUn título\n", encoding="utf-8")
+    crosswalk_config.write_text(json.dumps([[], {}]), encoding="utf-8")
+
     started = time.monotonic()
     with patch_credentials(), _config_url(hung_server.url):
         result = await compiled.ainvoke({
-            "source_csv_path": "/tmp/no-se-lee.csv",
-            "source_crosswalk_config": "/tmp/no-se-lee.json",
-            "generic_source_csv_path": "/tmp/no-se-escribe.csv",
+            "source_csv_path": str(source),
+            "source_crosswalk_config": str(crosswalk_config),
+            "generic_source_csv_path": str(tmp_path / "generic.csv"),
             "node_errors": {},
         })
 
@@ -167,11 +170,11 @@ async def test_dspace_client_times_out_on_hung_server(hung_server, monkeypatch):
     client = dspace_client_module.DSpaceClient(hung_server.url, "a@b.c", "x")
 
     started = time.monotonic()
-    with pytest.raises(requests.exceptions.Timeout) as info:
+    with pytest.raises(ServiceTimeout) as info:
         await asyncio.to_thread(client.login)
 
     assert time.monotonic() - started < 3
-    assert classify_dspace_error(info.value) == "unavailable"
+    assert is_transient(info.value)
 
 
 @pytest.mark.asyncio
@@ -179,12 +182,12 @@ async def test_validate_dspace_target_on_hung_dspace_raises(hung_server, monkeyp
     """`ValidateDspaceTarget` con DSpace colgado libera el hilo y deja escapar el timeout, para su RetryPolicy (H6)."""
     monkeypatch.setattr(dspace_client_module, "DEFAULT_TIMEOUT", (0.5, 0.5))
     monkeypatch.setattr(
-        "packages.bulk_import.nodes.dspace_target_node.read_dspace_credentials",
-        lambda: DSpaceCredentials(base_url=hung_server.url, email="a@b.c", password="x"),
+        "packages.bulk_import.nodes.dspace_target_node.dspace_client",
+        lambda: dspace_client_module.DSpaceClient(hung_server.url, "a@b.c", "x"),
     )
 
     started = time.monotonic()
-    with pytest.raises(requests.exceptions.Timeout):
+    with pytest.raises(ServiceTimeout):
         await validate_dspace_target({"dspace_collection": VALID_COLLECTION})
 
     assert time.monotonic() - started < 3
@@ -203,8 +206,8 @@ async def test_export_subgraph_node_timeout_on_hung_dspace(hung_server, monkeypa
     )
     monkeypatch.setattr(dspace_client_module, "DEFAULT_TIMEOUT", (2.0, 2.0))  # el hilo termina solo a los 2 s
     monkeypatch.setattr(
-        "packages.bulk_import.nodes.dspace_target_node.read_dspace_credentials",
-        lambda: DSpaceCredentials(base_url=hung_server.url, email="a@b.c", password="x"),
+        "packages.bulk_import.nodes.dspace_target_node.dspace_client",
+        lambda: dspace_client_module.DSpaceClient(hung_server.url, "a@b.c", "x"),
     )
 
     async def noop(state: dict) -> dict:

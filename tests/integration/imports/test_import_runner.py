@@ -4,7 +4,7 @@ Runner de importaciones contra PostgreSQL real (apps/worker/pipeline_runner.py).
 Ejercita lo que no se puede probar sin base: el checkpointer en el schema
 `langgraph`, la pausa en un HITL dentro de un subgrafo y su registro en
 `approval_requests`, la reanudación en otro "job", «Retomar» después de una
-falla y el bloqueo de N4. El grafo es de prueba (sin LLM, DSpace ni deduplicador).
+falla, también dentro de `ImportToDspace`. El grafo es de prueba (sin LLM, DSpace ni deduplicador).
 """
 
 from __future__ import annotations
@@ -168,7 +168,7 @@ async def test_failed_node_can_be_resumed_from_checkpoint(make_import_run, user,
     assert len(pending) == 1
 
 
-async def test_failure_inside_import_to_dspace_is_not_resumable(make_import_run, user, store):
+async def test_failure_inside_import_to_dspace_can_be_resumed(make_import_run, user, store):
     factory = _fake_graph(fail_once_in="ImportToDspace")
     run = await make_import_run()
     await _segment(run.id, user.id, store, factory, start=True)
@@ -178,10 +178,18 @@ async def test_failure_inside_import_to_dspace_is_not_resumable(make_import_run,
         await _segment(run.id, user.id, store, factory, start=False, resume=resume)
     failed, _, pending = await _state(run.id)
     assert failed.status == RunStatus.FAILED
-    assert not failed.resumable  # N4: retomar importaría dos veces
-    assert "Verificá en DSpace" in failed.error
+    assert failed.resumable  # el nodo real no reenvía un lote ya enviado (spec 020, D8)
+    assert "ImportToDspace" in failed.error
+    # `work/` guarda el registro de envío: sin él, retomar importaría dos veces
+    assert store.paths(run.id).work.exists()
     # El HITL ya respondido no reaparece como pendiente (N1)
     assert all(a.status != ApprovalStatus.PENDING for a in pending)
+
+    async with session_scope() as session:
+        await runs.requeue(session, await runs.get_run(session, run.id), reason="Retomar")
+    await _segment(run.id, user.id, store, factory, start=False, resume=None)
+    done, _, _ = await _state(run.id)
+    assert done.status == RunStatus.SUCCEEDED
 
 
 async def test_job_for_a_run_that_is_not_queued_is_discarded(make_import_run, user, store):

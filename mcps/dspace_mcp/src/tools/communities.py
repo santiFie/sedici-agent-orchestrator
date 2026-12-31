@@ -11,11 +11,13 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any
 
-import requests
+from packages.clients.errors import ServiceError
+
+from .errors import error_status, error_text
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
-    from dspace_client import DSpaceClient
+    from packages.clients.dspace import DSpaceClient
 
 logger = logging.getLogger(__name__)
 
@@ -48,8 +50,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
         """
         try:
             data = client.get("/api/core/communities", params={"page": page, "size": size})
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
 
         embedded = data.get("_embedded", {}).get("communities", [])
         page_info = data.get("page", {})
@@ -77,8 +79,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
                 "/api/core/communities/search/top",
                 params={"page": page, "size": size},
             )
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
 
         embedded = data.get("_embedded", {}).get("communities", [])
         page_info = data.get("page", {})
@@ -102,8 +104,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
         """
         try:
             data = client.get(f"/api/core/communities/{uuid}")
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
         return _format_community(data)
 
     @mcp.tool()
@@ -124,8 +126,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
                 f"/api/core/communities/{uuid}/collections",
                 params={"page": page, "size": size},
             )
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
 
         embedded = data.get("_embedded", {}).get("collections", [])
         page_info = data.get("page", {})
@@ -162,8 +164,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
                 f"/api/core/communities/{uuid}/subcommunities",
                 params={"page": page, "size": size},
             )
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
 
         embedded = data.get("_embedded", {}).get("communities", [])
         page_info = data.get("page", {})
@@ -217,8 +219,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
 
         try:
             data = client.post(path, json=body)
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
         return _format_community(data)
 
     @mcp.tool()
@@ -246,8 +248,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
         # Fetch current state first to avoid overwriting fields we're not updating
         try:
             current = client.get(f"/api/core/communities/{uuid}")
-        except requests.HTTPError as exc:
-            return {"error": f"Could not fetch current community: {exc.response.status_code}"}
+        except ServiceError as exc:
+            return {"error": f"Could not fetch current community: {error_status(exc)}"}
 
         metadata: dict = current.get("metadata", {})
 
@@ -273,6 +275,6 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
 
         try:
             data = client.put(f"/api/core/communities/{uuid}", json=body)
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
         return _format_community(data)

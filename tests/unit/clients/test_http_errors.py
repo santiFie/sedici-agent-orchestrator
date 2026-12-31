@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import httpx
 import pytest
+import requests
 
 from packages.clients.errors import (
     AuthRejected,
@@ -107,3 +108,34 @@ def test_network_errors_does_not_wrap_configuration_errors():
     with pytest.raises(httpx.UnsupportedProtocol):
         with network_errors("crosswalk", "el servicio de crosswalk"):
             raise httpx.UnsupportedProtocol("ftp://")
+
+
+# ─── `requests` y 404 de un recurso (spec 020, D2) ────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "error, expected",
+    [
+        (requests.ConnectTimeout("timeout"), ServiceTimeout),
+        (requests.ReadTimeout("timeout"), ServiceTimeout),
+        (requests.ConnectionError("refused"), ServiceUnavailable),
+        # La respuesta se cortó a la mitad: el pedido pudo haberse procesado
+        (requests.exceptions.ChunkedEncodingError("cut"), ServiceUnavailable),
+    ],
+)
+def test_requests_network_errors_are_wrapped(error, expected):
+    with pytest.raises(expected) as info:
+        with network_errors("dspace", "DSpace"):
+            raise error
+    assert type(info.value) is expected and info.value.__cause__ is error
+
+
+def test_requests_configuration_errors_are_not_wrapped():
+    with pytest.raises(requests.exceptions.MissingSchema):
+        with network_errors("dspace", "DSpace"):
+            raise requests.exceptions.MissingSchema("dspace.test/server")
+
+
+def test_missing_resource_turns_404_into_resource_not_found():
+    exc = error_for_response("dspace", _response(404), "Error al leer la colección", missing_resource=True)
+    assert type(exc) is ResourceNotFound

@@ -99,13 +99,13 @@ async def cancel_run(session: AsyncSession, run: Run, message: str) -> None:
     await _set_status(session, run, RunStatus.CANCELLED)
 
 
-async def interrupt_run(session: AsyncSession, run: Run, message: str, *, resumable: bool) -> None:
-    """El worker murió en medio del run (lo detecta el worker liviano)."""
+async def interrupt_run(session: AsyncSession, run: Run, message: str) -> None:
+    """El worker murió en medio del run (lo detecta el worker liviano). Se puede «Retomar»."""
     run.error = message
     run.finished_at = _now()
-    run.resumable = resumable
+    run.resumable = True
     await append_event(session, run.id, RunEventType.ERROR, {"message": message})
-    await _set_status(session, run, RunStatus.INTERRUPTED if resumable else RunStatus.FAILED)
+    await _set_status(session, run, RunStatus.INTERRUPTED)
 
 
 async def requeue(session: AsyncSession, run: Run, *, reason: str) -> None:

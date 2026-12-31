@@ -18,6 +18,14 @@ tests/
 │   ├── run_crosswalk_agent.py            (opcional)
 │   └── run_pipeline.py                   ← Ejecución paso a paso del pipeline
 ├── unit/                                 ← Tests unitarios (aislados, rápidos, sin dependencias de red obligatorias)
+│   ├── clients/                          ← Clientes de servicios (`packages/clients`) con respuestas HTTP simuladas
+│   │   ├── test_aira_client.py           ← Requests, respuestas y fallas de AIRA
+│   │   ├── test_aira_enricher.py         ← Tandas, orden de búsqueda y sugerencias por título
+│   │   ├── dspace_server.py              ← DSpace simulado, compartido con los dos tests de abajo
+│   │   ├── test_dspace_client.py         ← Sesión, timeouts y traducción de fallas
+│   │   └── test_dspace_import.py         ← Dry-run e importación con un solo envío por lote
+│   ├── test_dspace_import_flow.py        ← Fase de exportación compilada: validación, dry-run, aprobación e importación
+│   ├── test_dspace_mcp_contract.py       ← Tools del MCP de DSpace: nombres, parámetros y respuestas
 │   ├── test_deduplicator.py              ← Motor de crosswalk (Crosswalk, CsvHandler)
 │   ├── test_heuristic_detectors.py       ← Detección heurística de anomalías en PDFs
 │   └── test_text_fixers.py               ← Correctores deterministas de texto

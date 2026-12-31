@@ -41,7 +41,7 @@ from langgraph.types import Command
 from packages.bulk_import.clients.backend import crosswalk_client
 from packages.bulk_import.state import State
 from packages.bulk_import.subgraphs.export import build_export_subgraph
-from mcps.dspace_mcp.src.dspace_client import DSpaceClient
+from packages.clients.dspace import DSpaceClient
 
 
 # ---------------------------------------------------------------------------

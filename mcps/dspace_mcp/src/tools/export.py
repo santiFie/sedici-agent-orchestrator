@@ -13,20 +13,20 @@ The export flow is asynchronous:
 from __future__ import annotations
 
 import logging
-import time
-import json
 import os
 from typing import TYPE_CHECKING, Any
 
-import requests
+from packages.clients.dspace_import import wait_for_process
+from packages.clients.errors import ServiceError
+
+from .errors import error_text, wait_error
 
 if TYPE_CHECKING:
     from fastmcp import FastMCP
-    from dspace_client import DSpaceClient
+    from packages.clients.dspace import DSpaceClient
 
 logger = logging.getLogger(__name__)
 
-_POLL_INTERVAL_SECONDS = 2
 _POLL_TIMEOUT_SECONDS = 120
 
 
@@ -46,8 +46,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
         """
         try:
             data = client.get(f"/api/system/processes/{process_id}")
-        except requests.HTTPError as exc:
-            return {"error": f"DSpace API error: {exc.response.status_code} — {exc.response.text}"}
+        except ServiceError as exc:
+            return {"error": f"DSpace API error: {error_text(exc)}"}
 
         return {
             "process_id": data.get("processId"),
@@ -83,45 +83,15 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
         # The script accepts -i <collection-uuid> as the collection identifier.
         # Parameters are sent as multipart/form-data fields.
         try:
-            csrf = client._csrf()
-            url = f"{client.base_url}/api/system/scripts/metadata-export/processes"
-            # Construct multipart/form-data payload with -i parameter
-            data=[
-                {"name": "-i", "value": str(collection_uuid)}
-            ]
-            json_string_data = json.dumps(data)
-            payload = {
-                "properties": (None, json_string_data, "application/json"),
-            }
-            # Send POST
-            resp = client.session.post(
-                url,
-                files=payload,
-                headers={
-                    "X-XSRF-TOKEN": csrf,
-                    "Content-Type": None,
-                },
+            process_data = client.launch_script(
+                "metadata-export", [{"name": "-i", "value": str(collection_uuid)}],
             )
-            # Retry once if we get a 401
-            if resp.status_code == 401:
-                client._relogin()
-                csrf = client._csrf()
-                resp = client.session.post(
-                    url,
-                    files=payload,
-                    headers={
-                        "X-XSRF-TOKEN": csrf,
-                        "Content-Type": None,
-                    },
-                )
-            resp.raise_for_status()
-        except requests.HTTPError as exc:
+        except ServiceError as exc:
             return {
-                "error": f"Failed to start export process: {exc.response.status_code} — {exc.response.text}"
+                "error": f"Failed to start export process: {error_text(exc)}"
             }
 
-        process_data = resp.json()
-        process_id = str(process_data.get("processId", ""))
+        process_id = str(process_data.get("processId") or "")
         if not process_id:
             return {"error": "Export process started but no processId returned.", "raw": process_data}
 
@@ -129,24 +99,11 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
 
         # Step 2: Poll until COMPLETED or FAILED
         effective_timeout = min(timeout_seconds, _POLL_TIMEOUT_SECONDS)
-        deadline = time.time() + effective_timeout
-        status = process_data.get("processStatus", "RUNNING")
-
-        while status in ("SCHEDULED", "RUNNING"):
-            if time.time() > deadline:
-                return {
-                    "error": f"Export timed out after {effective_timeout}s. "
-                             f"Process {process_id} is still {status}. "
-                             "Use get_process_status() to check later.",
-                    "process_id": process_id,
-                    "status": status,
-                }
-            time.sleep(_POLL_INTERVAL_SECONDS)
-            try:
-                proc = client.get(f"/api/system/processes/{process_id}")
-                status = proc.get("processStatus", "RUNNING")
-            except requests.HTTPError as exc:
-                return {"error": f"Failed to poll process status: {exc}"}
+        try:
+            process = wait_for_process(client, process_id, effective_timeout)
+        except ServiceError as exc:
+            return wait_error(exc, "Export", process_id, effective_timeout)
+        status = process.get("processStatus")
 
         if status == "FAILED":
             return {
@@ -157,11 +114,10 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
 
         # Step 3: Find the exportCSV bitstream in the process files
         try:
-            files_data = client.get(f"/api/system/processes/{process_id}/files")
-        except requests.HTTPError as exc:
-            return {"error": f"Could not retrieve process files: {exc}"}
+            files_list = client.process_files(process_id)
+        except ServiceError as exc:
+            return {"error": f"Could not retrieve process files: {error_text(exc)}"}
 
-        files_list = files_data.get("_embedded", {}).get("files", [])
         download_url = None
         file_name = None
 
@@ -194,8 +150,8 @@ def register(mcp: "FastMCP", client: "DSpaceClient") -> None:
                 f.write(csv_bytes)
 
             line_count = len(csv_bytes.split(b'\n')) - 1
-        except requests.HTTPError as exc:
-            return {"error": f"Failed to download CSV content: {exc}"}
+        except ServiceError as exc:
+            return {"error": f"Failed to download CSV content: {error_text(exc)}"}
 
         return {
             "process_id": process_id,

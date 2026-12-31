@@ -23,10 +23,9 @@ from langchain_core.exceptions import OutputParserException
 from langgraph.errors import NodeTimeoutError
 from minio.error import S3Error, ServerError
 
-from packages.bulk_import.clients.dspace_import_client import classify_dspace_error
 from packages.bulk_import.clients.metadata_extractor_client import MetadataExtractorError
 from packages.bulk_import.errors.artifacts import ArtifactReadError
-from packages.bulk_import.errors.service_codes import service_code
+from packages.bulk_import.errors.service_codes import ServiceCodes, code_for, service_code
 from packages.bulk_import.errors.transient import MINIO_NETWORK_ERRORS, is_transient
 from packages.bulk_import.utils.llm_errors import LLM_ERRORS
 from packages.clients.errors import DataRejected, ServiceError
@@ -282,35 +281,33 @@ def first_match(*classifiers: Classifier) -> Classifier:
     return classify
 
 
-def dspace_classifier(code: str, message: str, service_errors: bool = False) -> Classifier:
+def dspace_classifier(timeout_code: str, message: str, codes: Optional[ServiceCodes] = None) -> Classifier:
     """
     Clasificador de un nodo de DSpace (`ValidateDspaceTarget`, `DryRunImport`, `ImportToDspace`).
 
-    Esos nodos reportan sus errores de dominio ellos mismos (camino 1 de D9).
-    Acá se reconocen:
-      - el vencimiento de su `TimeoutPolicy`: la excepción se lanza fuera del nodo
-        y el nodo no la puede capturar → `code`;
-      - solo si `service_errors=True`, DSpace caído (`50X`, sin conexión, timeout de
-        red) → `DSPACE_UNAVAILABLE`. El nodo deja escapar esos errores para que
-        corra su `RetryPolicy` (D12).
-    Cualquier otra excepción no se reconoce y la ejecución falla (D7).
+      - vence el `TimeoutPolicy` del nodo → `timeout_code`;
+      - excepción de DSpace de `packages.clients` → su code en `codes`, la tabla del nodo
+        (`service_codes.py`);
+      - cualquier otra excepción no se reconoce: la ejecución falla (D7).
 
     Args:
-        code:    code del catálogo para el timeout.
-        message: texto del error; se le agrega el detalle del timeout.
-        service_errors: si el nodo deja escapar los errores de DSpace caído. En `ImportToDspace`
-            (*pivot*) es False: el nodo decide si la importación pudo haber tenido efecto.
+        timeout_code: code del catálogo para el timeout.
+        message: texto del error de timeout; se le agrega el detalle.
+        codes: tabla del nodo. `ImportToDspace` (*pivot*) no tiene: `SafImporter` decide si la
+            importación pudo haber tenido efecto y nunca deja escapar esas excepciones.
     """
     def classify(exc: BaseException, state: Mapping[str, Any]) -> Optional[Classification]:
-        context = {"collection": state.get("dspace_collection") or "", "detail": str(exc)}
+        context: dict[str, Any] = {"collection": state.get("dspace_collection") or "", "detail": str(exc)}
         if isinstance(exc, NodeTimeoutError):
-            return Classification(code, f"{message} ({exc})", context)
-        if service_errors and classify_dspace_error(exc) == "unavailable":
-            response = getattr(exc, "response", None)
-            return Classification(
-                "DSPACE_UNAVAILABLE", f"DSpace no está disponible: {exc}",
-                {**context, "http_status": getattr(response, "status_code", None)},
-            )
-        return None
+            return Classification(timeout_code, f"{message} ({exc})", context)
+        if codes is None or not isinstance(exc, ServiceError) or exc.service != "dspace":
+            return None
+        code = code_for(exc, codes)
+        if code is None:
+            return None
+        context["detail"] = exc.detail or str(exc)
+        if code != "DRY_RUN_FAILED":  # su `DspaceProcessContext` no tiene status
+            context["http_status"] = exc.http_status
+        return Classification(code, str(exc), context)
 
     return classify

@@ -5,8 +5,9 @@ services:
   # ─────────────────────────────────────────
   dspace-mcp:
     build:
-      context: ./mcps/dspace_mcp
-      dockerfile: Dockerfile
+      # Desde la raíz: la imagen copia packages/clients (spec 020)
+      context: .
+      dockerfile: mcps/dspace_mcp/Dockerfile
     ports:
       - "5000:5000"
     env_file:
