@@ -35,6 +35,7 @@ from packages.bulk_import.errors.context import (
     SafContext,
     SanitizerPreflightContext,
     SanitizerSchemaContext,
+    SediciTitleContext,
 )
 from packages.bulk_import.errors.contract import ErrorCategory
 from packages.bulk_import.errors.intent import RETRY, TERMINATE, Intent, resume_at
@@ -318,6 +319,14 @@ _CODES: dict[str, ErrorCodeSpec] = {
     # ------------------------------------------------------------------
     # Export
     # ------------------------------------------------------------------
+    "SEDICI_TITLE_MISSING": ErrorCodeSpec(
+        category=ErrorCategory.FATAL,
+        description=(
+            "Con el enriquecimiento habilitado, hay filas que llegaron al CSV de SEDICI sin título. El sanitizer ya "
+            "apartó las que no lo tenían, así que se perdió después: hay que revisar el config hacia SEDICI."
+        ),
+        context_model=SediciTitleContext,
+    ),
     "SAF_GENERATION_FAILED": ErrorCodeSpec(
         category=ErrorCategory.FATAL,
         description="No se pudo generar el paquete SAF.",

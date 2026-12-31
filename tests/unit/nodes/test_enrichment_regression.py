@@ -15,17 +15,28 @@ Todas las filas que se enriquecen tienen DOI o ISBN: la búsqueda por título ca
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
+from xml.etree import ElementTree
 
 import pandas as pd
 import pytest
 
+from packages.bulk_import.nodes.correction_node import metadata_corrections
+from packages.bulk_import.nodes.crosswalk_nodes import map_to_sedici_format
 from packages.bulk_import.nodes.enrichment_nodes import enrich_metadata_node
 from packages.bulk_import.nodes.reconciliation_node import metadata_reconciliation
+from packages.bulk_import.nodes.saf_node import generate_saf_to_import
 from packages.bulk_import.nodes.sanitizer_node import pre_dedup_sanitizer
+from packages.bulk_import.nodes.target_crosswalk_agent.node import (
+    TargetSediciCrosswalkGenerator,
+    generate_sedici_target_crosswalk_config,
+)
 from packages.bulk_import.subgraphs.enrichment import build_enrichment_subgraph
 
 
@@ -294,13 +305,14 @@ class Batch:
 
 @pytest.fixture
 def batch(tmp_path):
-    def build(*rows: dict[str, str]) -> Batch:
-        source = pd.DataFrame(rows, columns=list(_MAPPING)).fillna("")
+    def build(*rows: dict[str, str], mapping: dict[str, str] = _MAPPING, extra: tuple[str, ...] = ()) -> Batch:
+        """`mapping`: columnas de la fuente y su campo genérico. `extra`: columnas vacías que nadie mapea."""
+        source = pd.DataFrame(rows, columns=[*mapping, *extra]).fillna("")
         source.to_csv(tmp_path / "source.csv", index=False)
-        generic = source.rename(columns=_MAPPING).reindex(columns=COLUMNS, fill_value="")
+        generic = source[list(mapping)].rename(columns=mapping).reindex(columns=COLUMNS, fill_value="")
         generic.to_csv(tmp_path / "generic_source.csv", index=False)
         config = [
-            [{"left": left, "replace": right, "default": "", "required": False} for left, right in _MAPPING.items()],
+            [{"left": left, "replace": right, "default": "", "required": False} for left, right in mapping.items()],
             {"original_separator": "||", "replace_separator": "||", "file_delimiter": ","},
         ]
         (tmp_path / "config.json").write_text(json.dumps(config), encoding="utf-8")
@@ -313,6 +325,8 @@ def batch(tmp_path):
             "source_crosswalk_config": str(tmp_path / "config.json"),
             "dedup_output_csv_path": str(tmp_path / "dedup.csv"),
             "reconciled_csv_path": str(tmp_path / "reconciled.csv"),
+            "sedici_ready_csv_path": str(tmp_path / "sedici_ready.csv"),
+            "saf_output_path": str(tmp_path / "saf"),
         })
 
     return build
@@ -359,3 +373,99 @@ async def test_r11_quarantined_rows_keep_the_source_columns(catalog, batch, tmp_
         "dedup_row_id": "b", "quarantine_reason": "Sin fecha",
     }
     assert {key: rows[1][key] for key in expected} == expected
+
+
+# --- R12: el título completado llega a SEDICI -----------------------------------
+
+def _run_engine(csv_path: str, config_path: str) -> bytes:
+    """
+    Crosswalk con la regla del motor del backend: cada mapeo escribe su destino, así que si dos
+    columnas van al mismo metadato gana la última, aunque esté vacía.
+    """
+    mappings, _ = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    rows = []
+    for row in csv.DictReader(io.StringIO(Path(csv_path).read_text(encoding="utf-8"), newline="")):
+        out: dict[str, str] = {}
+        for mapping in mappings:
+            values = [row.get(left.strip(), "") for left in mapping["left"].split("+")]
+            out[mapping["replace"]] = "||".join(value for value in values if value) or mapping.get("default") or ""
+        rows.append(out)
+    buffer = io.StringIO(newline="")
+    writer = csv.DictWriter(buffer, fieldnames=list(rows[0]))
+    writer.writeheader()
+    writer.writerows(rows)
+    return buffer.getvalue().encode("utf-8")
+
+
+@pytest.fixture
+def export(catalog):
+    """Del CSV reconciliado al SAF con los nodos reales. Devuelve los títulos de cada `dublin_core.xml`."""
+    client = AsyncMock()
+    client.run_crosswalk.side_effect = lambda csv_path, config_path, job_store: _run_engine(csv_path, config_path)
+
+    async def run(state: dict[str, Any]) -> list[str]:
+        with patch("packages.bulk_import.nodes.crosswalk_nodes.crosswalk_client", return_value=client), \
+             patch.object(TargetSediciCrosswalkGenerator, "map_with_llm", AsyncMock(return_value=[])):
+            state.update(await generate_sedici_target_crosswalk_config(state))
+            state.update(await map_to_sedici_format(state))
+        assert "termination" not in state, state["termination"]
+        state.update(metadata_corrections(state))
+        state.update(generate_saf_to_import(state))
+        assert "termination" not in state, state["termination"]
+        return [
+            "".join(
+                node.text or "" for node in ElementTree.parse(path).iter("dcvalue")
+                if (node.get("element"), node.get("qualifier") or "none") == ("title", "none")
+            )
+            for path in sorted(Path(state["saf_output_path"]).glob("*/dublin_core.xml"))
+        ]
+
+    return run
+
+
+_NO_TITLE = {"Clave": "id", "Tipo": "type", "DOI": "doi", "ISBN": "isbn"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mapping, extra", [
+    (_NO_TITLE, ()),                              # la fuente no tiene título, como un export de Unpaywall
+    ({**_NO_TITLE, "title": "title"}, ()),        # tiene la columna, con el nombre genérico
+    ({**_NO_TITLE, "Titulo": "title"}, ()),       # con otro nombre
+    ({**_NO_TITLE, "Titulo": "title"}, ("title",)),  # dos columnas de título: la segunda, vacía, no gana
+    ({**_NO_TITLE, "Titulo+Subtitulo": "title"}, ()),
+], ids=["sin columna", "title", "otro nombre", "dos columnas", "columna compuesta"])
+async def test_r12_completed_title_reaches_the_saf(catalog, batch, export, mapping, extra):
+    catalog.works = [HARRIS, GELMAN]
+    lote = _compound(batch, mapping, extra) if any("+" in left for left in mapping) else batch(
+        {"Clave": "a", "Tipo": "Articulo", "DOI": HARRIS.doi},
+        {"Clave": "b", "Tipo": "Libro", "ISBN": GELMAN.isbn},
+        mapping=mapping, extra=extra,
+    )
+    state = await lote.run()
+    assert await export(state) == [HARRIS.title, GELMAN.title]
+    assert list(_read(state["sedici_ready_csv_path"])["dc.title[es]"]) == [HARRIS.title, GELMAN.title]
+
+
+def _compound(batch, mapping: dict[str, str], extra: tuple[str, ...]) -> Batch:
+    """Lote cuyo título sale de dos columnas de la fuente (`left` con `+`), las dos vacías."""
+    lote = batch(
+        {"Clave": "a", "Tipo": "Articulo", "DOI": HARRIS.doi},
+        {"Clave": "b", "Tipo": "Libro", "ISBN": GELMAN.isbn},
+        mapping={**_NO_TITLE, "Titulo": "title"}, extra=("Subtitulo", *extra),
+    )
+    config_path = Path(lote.state["source_crosswalk_config"])
+    config_path.write_text(config_path.read_text(encoding="utf-8").replace('"Titulo"', '"Titulo+Subtitulo"'), encoding="utf-8")
+    return lote
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("title_column", ["title", "Titulo"])
+async def test_r12_titles_of_the_source_do_not_change(catalog, batch, export, title_column):
+    """Completar un título no toca los que ya estaban, aunque el catálogo tenga otro."""
+    catalog.works = [HARRIS, GELMAN]
+    state = await batch(
+        {"Clave": "a", title_column: "Mi título", "Tipo": "Articulo", "DOI": HARRIS.doi},
+        {"Clave": "b", "Tipo": "Libro", "ISBN": GELMAN.isbn},
+        mapping={**_NO_TITLE, title_column: "title"},
+    ).run()
+    assert await export(state) == ["Mi título", GELMAN.title]

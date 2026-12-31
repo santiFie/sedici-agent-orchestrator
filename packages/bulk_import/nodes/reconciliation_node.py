@@ -26,7 +26,7 @@ from packages.bulk_import.nodes.crosswalk_base.helpers import (
 
 logger = logging.getLogger(__name__)
 
-# Columnas que pueden ser propagadas desde el CSV genérico enriquecido
+# Columnas que pueden ser propagadas desde el CSV genérico enriquecido. `title` va aparte (`_fill_title`)
 _ENRICHABLE_COLUMNS = ["author", "date", "doi", "issn", "isbn", "citation", "subject", "type"]
 
 # Valores que pandas interpreta como vacíos pero debemos tratar como tales
@@ -145,6 +145,8 @@ class MetadataReconciler:
             df_out = self._fill_column(df_out, col, mapped_values)
             df_out = self._fill_source_column(df_out, col, mapped_values)
 
+        if "title" in df_generic_indexed.columns:
+            df_out = self._fill_title(df_out, df_out[id_col_source].map(df_generic_indexed["title"]))
         return df_out
 
     # ------------------------------------------------------------------
@@ -282,6 +284,19 @@ class MetadataReconciler:
         mask_empty = df[col].isna() | df[col].astype(str).str.strip().isin(_EMPTY_VALUES)
         df.loc[mask_empty, col] = mapped_values[mask_empty]
         return df
+
+    def _fill_title(self, df: pd.DataFrame, titles: pd.Series) -> pd.DataFrame:
+        """
+        Completa el título en todas las columnas de título que ya tenga la fuente, y solo crea `title`
+        si no hay ninguna.
+
+        Dos columnas de título van al mismo metadato de SEDICI y el motor de crosswalk no las combina:
+        gana la última, aunque esté vacía. Por eso no puede quedar una completa y la otra no.
+        """
+        source_col = self._generic_to_source.get("title")
+        if "title" in df.columns or source_col not in df.columns:
+            df = self._fill_column(df, "title", titles)
+        return self._fill_source_column(df, "title", titles)
 
     def _fill_source_column(
         self,

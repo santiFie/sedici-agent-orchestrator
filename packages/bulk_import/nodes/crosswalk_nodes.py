@@ -24,15 +24,19 @@ import logging
 import os
 from typing import Any
 
+import pandas as pd
 from langsmith import traceable
 
 from packages.bulk_import.clients.backend import crosswalk_client
+from packages.bulk_import.errors.context import MAX_SAMPLE_ROWS
+from packages.bulk_import.errors.report import build_error, report
 from packages.bulk_import.nodes.crosswalk_base.helpers import (
     build_value_joiner,
     multi_value_source_columns,
     read_crosswalk_config,
     save_crosswalk_config_json,
 )
+from packages.bulk_import.nodes.dedup_input_rules import is_missing
 from packages.clients.crosswalk import CrosswalkRunner
 
 logger = logging.getLogger(__name__)
@@ -161,6 +165,9 @@ async def map_to_sedici_format(state: dict) -> dict[str, Any]:
 
     Aplica el crosswalk del repositorio origen al formato de metadatos
     de SEDICI sobre el CSV reconciliado (metadatos originales completos).
+
+    Si el enriquecimiento está habilitado, verifica que ninguna fila haya perdido el título
+    (`SEDICI_TITLE_MISSING`, spec 019, D14).
     """
     result = await _runner.run(
         csv_input_path=state["reconciled_csv_path"],
@@ -168,4 +175,33 @@ async def map_to_sedici_format(state: dict) -> dict[str, Any]:
         csv_output_path=state["sedici_ready_csv_path"],
     )
     logger.info("[MapToSediciFormat] %s", result)
+    if state.get("enrichment_enabled", False):
+        return await asyncio.to_thread(_check_titles, state)
     return {}
+
+
+def _check_titles(state: dict) -> dict[str, Any]:
+    """
+    Error fatal si alguna fila del CSV de SEDICI no tiene título; `{}` si todas lo tienen.
+
+    El `PreDedupSanitizer` ya apartó las filas sin título, así que acá todas tienen que tenerlo. El
+    que completó el enriquecimiento es el que se puede perder: no está en la fuente.
+    """
+    path = state["sedici_ready_csv_path"]
+    df = pd.read_csv(path, dtype=str, keep_default_na=False)
+    titles = df[[column for column in df.columns if column.split("[")[0].strip() == "dc.title"]]
+    # Sin ninguna columna `dc.title`, `all` da True en todas las filas
+    missing = [position for position, lost in enumerate(titles.map(is_missing).all(axis=1), 1) if lost]
+    if not missing:
+        return {}
+    message = (
+        f"{len(missing)} de {len(df)} filas llegaron al CSV de SEDICI sin título (primeras: "
+        f"{', '.join(map(str, missing[:MAX_SAMPLE_ROWS]))}). No se importa el lote. Revisá que el config hacia SEDICI "
+        "mapee la columna del título."
+    )
+    logger.error("[MapToSediciFormat] %s", message)
+    return report(build_error(
+        "SEDICI_TITLE_MISSING", "MapToSediciFormat", message,
+        path=path, config_path=state.get("sedici_target_crosswalk_config"),
+        rows=len(df), missing=len(missing), sample_rows=missing[:MAX_SAMPLE_ROWS],
+    ))

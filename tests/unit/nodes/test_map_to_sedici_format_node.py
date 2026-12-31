@@ -8,6 +8,7 @@ Verifica:
   - Invocación exitosa de map_to_sedici_format delegando en CrosswalkRunner (de `packages.clients.crosswalk`).
   - Creación automática de directorios de salida.
   - Propagación de excepciones sin envolver (D7 de H4).
+  - Con enriquecimiento, el run se corta si una fila llega a SEDICI sin título (D14 de la spec 019).
   - Manejo de columnas espurias ('Unnamed: 0') junto con el filtro de saf_node.
   - Resiliencia del filtrado en Crosswalk ante claves None (campos no delimitados).
 """
@@ -20,6 +21,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, patch
 import pandas as pd
 import pytest
 
+import packages.bulk_import.subgraphs.export as export_module
 from packages.bulk_import.nodes.crosswalk_nodes import (
     _save_csv,
     map_to_sedici_format,
@@ -147,6 +149,83 @@ async def test_map_to_sedici_format_propagates_unexpected_exception(mock_crosswa
 
         with pytest.raises(IOError, match="Error de disco simulado"):
             await map_to_sedici_format(mock_crosswalk_state)
+
+
+# ===========================================================================
+# Validación del título (spec 019, D14)
+# ===========================================================================
+
+@pytest.fixture
+def run_with_output(mock_crosswalk_state):
+    """Corre `target` (el nodo, por defecto) con un crosswalk que devuelve `output`."""
+    async def run(output: str, target=map_to_sedici_format, **state) -> dict:
+        client = AsyncMock()
+        client.run_crosswalk.return_value = output.encode("utf-8")
+        with patch("packages.bulk_import.nodes.crosswalk_nodes.crosswalk_client", return_value=client):
+            return await target({**mock_crosswalk_state, "enrichment_enabled": True, **state})
+
+    return run
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("output, rows, missing, sample", [
+    ("dc.title[es],dc.type\nA,x\n,x\nC,x\n", 3, 1, [2]),
+    ("dc.title[es],dc.type\nA,x\n   ,x\nnan,x\n", 3, 2, [2, 3]),
+    # El config no mapea el título: ninguna columna `dc.title` (`dc.title.alternative` no es el título)
+    ("dc.title.alternative,dc.type\nA,x\nB,x\n", 2, 2, [1, 2]),
+    ("dc.title,dc.type\n" + ",x\n" * 9, 9, 9, [1, 2, 3, 4, 5]),
+], ids=["una fila", "marcadores de vacío", "sin columna", "muestra acotada"])
+async def test_missing_titles_stop_the_run(run_with_output, mock_crosswalk_state, output, rows, missing, sample):
+    result = await run_with_output(output)
+    termination = result["termination"]
+    assert (termination["code"], termination["kind"], termination["node"]) == (
+        "SEDICI_TITLE_MISSING", "fatal", "MapToSediciFormat",
+    )
+    assert termination["cause"].context == {
+        "path": mock_crosswalk_state["sedici_ready_csv_path"],
+        "config_path": mock_crosswalk_state["sedici_target_crosswalk_config"],
+        "rows": rows, "missing": missing, "sample_rows": sample,
+    }
+    assert f"{missing} de {rows} filas" in termination["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("output", [
+    "dc.title[es],dc.type\nA,x\nB,x\n",
+    "dc.title,dc.type\nA,x\n",
+    "dc.title[es],dc.title[en]\nA,\n,B\n",  # alcanza con el título en un idioma
+    "dc.title[es],dc.type\n",               # todo el lote eran duplicados
+])
+async def test_complete_titles_pass_the_check(run_with_output, output):
+    assert await run_with_output(output) == {}
+
+
+@pytest.mark.asyncio
+async def test_title_check_only_runs_with_enrichment(run_with_output):
+    """Sin enriquecimiento el comportamiento no cambia."""
+    assert await run_with_output("dc.type\nx\n", enrichment_enabled=False) == {}
+
+
+@pytest.mark.asyncio
+async def test_missing_title_stops_the_compiled_graph_before_the_saf(run_with_output, monkeypatch):
+    """La finalización corta la exportación: no se genera el SAF ni se llega a DSpace."""
+    visited: list[str] = []
+
+    def stub(name: str):
+        async def node(state) -> dict:
+            visited.append(name)
+            return {}
+        return node
+
+    for name in ("generate_sedici_target_crosswalk_config", "metadata_corrections", "generate_saf_to_import",
+                 "validate_dspace_target", "dry_run_import"):
+        monkeypatch.setattr(export_module, name, stub(name))
+    graph = await export_module.build_export_subgraph()
+
+    result = await run_with_output("dc.title[es],dc.type\n,x\n", target=graph.ainvoke)
+
+    assert result["termination"]["code"] == "SEDICI_TITLE_MISSING"
+    assert visited == ["generate_sedici_target_crosswalk_config"]
 
 
 # ===========================================================================

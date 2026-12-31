@@ -157,6 +157,15 @@ class DedupContext(ServiceJobContext):
 # Export
 # ---------------------------------------------------------------------------
 
+class SediciTitleContext(PathContext):
+    """Filas del CSV de SEDICI sin título: cuántas y cuáles (las primeras, contando desde 1)."""
+
+    config_path: Optional[str] = None
+    rows: int
+    missing: int
+    sample_rows: list[int] = Field(default_factory=list, max_length=MAX_SAMPLE_ROWS)
+
+
 class SafContext(ErrorContext):
     csv_path: str
     saf_path: str
