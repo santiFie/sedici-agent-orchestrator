@@ -53,7 +53,6 @@ from packages.bulk_import.nodes.crosswalk_base.models import CrosswalkColumnMapp
 from packages.bulk_import.errors.report import build_error, report
 from packages.bulk_import.nodes.crosswalk_base.base import BaseCrosswalkGenerator, CrosswalkConfigInvalidError
 from packages.bulk_import.nodes.crosswalk_base.helpers import DiscardedMapping, build_mapping_entry, detect_delimiter
-from packages.bulk_import.nodes.source_to_generic import separators
 from packages.bulk_import.nodes.source_to_generic.helpers import (
     GENERIC_COLUMNS,
     _read_csv_head,
@@ -68,6 +67,7 @@ from packages.bulk_import.nodes.source_to_generic.helpers import (
     read_column_values,
     save_custom_regex,
 )
+from packages.transforms import separators
 
 logger = logging.getLogger(__name__)
 

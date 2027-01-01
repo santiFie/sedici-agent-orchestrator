@@ -65,7 +65,7 @@ config que lo usa pasa la Fase 4.
 |---|---|
 | `node.py` | Nodos `GenerateSourceCrosswalkConfig`, `SeparatorRegexReview` y `FinalizeSourceCrosswalkConfig` |
 | `helpers.py` | `detect_separator()`, `_validate_config_deterministic()`, caché de configs y drift |
-| `separators.py` | Lógica determinista: muestras, candidatos y heurística de 3 señales |
+| `packages/transforms/separators.py` | Lógica determinista: muestras, candidatos y heurística de 3 señales |
 | `agent_prompts/crosswalk_agent.md` | Prompt de la Fase 1 |
 | `agent_prompts/separator_selector.md` | Prompt de la Fase 2a |
 | `agent_prompts/regex_react_agent.md` | Prompt de la Fase 2b |
