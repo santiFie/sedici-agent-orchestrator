@@ -1,0 +1,4 @@
+<dublin_core schema="sedici">
+<dcvalue element="creator"  qualifier="person"  language="es" >Ñandú, Ana</dcvalue>
+<dcvalue element="identifier"  qualifier="other" >doi:10.1000/xyz</dcvalue>
+</dublin_core>

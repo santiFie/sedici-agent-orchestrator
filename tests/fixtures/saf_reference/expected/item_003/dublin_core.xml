@@ -1,0 +1,7 @@
+<dublin_core>
+<dcvalue element="title"  language="es" >Con &amp;amp; ya escapado, comas; y punto y coma</dcvalue>
+<dcvalue element="title"  language="en" >Third, title</dcvalue>
+<dcvalue element="description"  qualifier="abstract"  language="es" >—guion largo y “comillas”</dcvalue>
+<dcvalue element="date"  qualifier="issued" >1999</dcvalue>
+<dcvalue element="type" >Libro</dcvalue>
+</dublin_core>

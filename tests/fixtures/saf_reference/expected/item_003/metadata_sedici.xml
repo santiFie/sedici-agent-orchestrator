@@ -1,0 +1,4 @@
+<dublin_core schema="sedici">
+<dcvalue element="creator"  qualifier="person"  language="es" >Müller, Jörg</dcvalue>
+<dcvalue element="identifier"  qualifier="other" >issn-x</dcvalue>
+</dublin_core>

@@ -1,0 +1,6 @@
+<dublin_core>
+<dcvalue element="title"  language="es" >Título con espacios</dcvalue>
+<dcvalue element="date"  qualifier="issued" >2023</dcvalue>
+<dcvalue element="type" >Tesis</dcvalue>
+<dcvalue element="subject"  language="es" >Única</dcvalue>
+</dublin_core>

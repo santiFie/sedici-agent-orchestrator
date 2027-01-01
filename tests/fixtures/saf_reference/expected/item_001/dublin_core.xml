@@ -1,0 +1,11 @@
+<dublin_core>
+<dcvalue element="title"  language="es" >Bioinformática &amp; Algoritmos &lt;v2.0&gt; 'Especial' "2024"</dcvalue>
+<dcvalue element="title"  language="en" >Bioinformatics</dcvalue>
+<dcvalue element="description"  qualifier="abstract"  language="es" >Primera línea
+segunda línea: 10 &lt; 20 &amp; 30 &gt; 25</dcvalue>
+<dcvalue element="date"  qualifier="issued" >2024</dcvalue>
+<dcvalue element="type" >Articulo</dcvalue>
+<dcvalue element="subject"  language="es" >Genética</dcvalue>
+<dcvalue element="subject"  language="es" >Algoritmos</dcvalue>
+<dcvalue element="subject"  language="es" >Redes</dcvalue>
+</dublin_core>

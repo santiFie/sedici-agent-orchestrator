@@ -2,11 +2,15 @@
 Tests unitarios para el nodo MetadataCorrections (packages/bulk_import/nodes/correction_node.py).
 """
 
-import os
+import shutil
+from pathlib import Path
+
 import pandas as pd
 import pytest
 
 from packages.bulk_import.nodes.correction_node import metadata_corrections
+
+_REFERENCE = Path(__file__).parents[2] / "fixtures" / "metadata_corrections"
 
 
 class TestMetadataCorrectionsNode:
@@ -73,3 +77,16 @@ class TestMetadataCorrectionsNode:
         autores_finales = df_corrected.iloc[0]["sedici.creator.person[es]"]
         assert "Autor 1" in autores_finales
         assert "Autor 34" not in autores_finales
+
+
+class TestCorrectorsReference:
+    """Los correctores dan lo mismo que antes de la spec 021 (FR-010). La referencia no se regenera."""
+
+    @pytest.mark.parametrize("source_name", ["generic", "scopus"])
+    def test_same_output_as_before(self, source_name: str, tmp_path: Path):
+        csv_path = tmp_path / "sedici_ready.csv"
+        shutil.copy(_REFERENCE / "input.csv", csv_path)
+
+        metadata_corrections({"sedici_ready_csv_path": str(csv_path), "source_name": source_name})
+
+        assert csv_path.read_bytes() == (_REFERENCE / f"expected_{source_name}.csv").read_bytes()
