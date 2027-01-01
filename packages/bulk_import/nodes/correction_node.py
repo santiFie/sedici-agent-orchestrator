@@ -14,6 +14,8 @@ from typing import Any
 import pandas as pd
 from langsmith import traceable
 
+from packages.transforms.metadata_corrections import get_corrector
+
 logger = logging.getLogger(__name__)
 
 
@@ -37,8 +39,6 @@ def metadata_corrections(state: dict) -> dict[str, Any]:
     Entrada:  state["sedici_ready_csv_path"]  — CSV en formato SEDICI (Paso 5)
     Salida:   mismo archivo sobreescrito con las correcciones aplicadas
     """
-    from packages.bulk_import.scripts.metadata_corrections import get_corrector
-
     csv_path = state["sedici_ready_csv_path"]
     source_name = state.get("source_name", "")
 
