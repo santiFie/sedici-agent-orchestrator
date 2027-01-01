@@ -31,7 +31,7 @@ Los motivos y las alternativas están en [research.md](./research.md); las regla
 
 **Performance Goals**: ninguno nuevo
 
-**Constraints**: no cambiar el grafo, `PIPELINE_STEPS`, el `State` ni el catálogo de codes; paquete
+**Constraints**: no cambiar los nodos del grafo, `PIPELINE_STEPS`, el `State` ni el catálogo de codes; paquete
 idéntico byte a byte fuera de los casos de la spec
 
 **Scale/Scope**: 3 módulos y un subpaquete en `packages/transforms`, 3 nodos, 1 clasificador, 1 tabla de codes
@@ -41,7 +41,7 @@ idéntico byte a byte fuera de los casos de la spec
 | Principio | Antes | Después del diseño |
 |---|---|---|
 | I. Aprobación humana | ✅ | ✅ el plan se aprueba antes de tocar código |
-| II. Pipeline modular | ✅ | ✅ mismos nodos, aristas y `State`; la extracción está en el alcance de la spec |
+| II. Pipeline modular | ✅ | ✅ mismos nodos y `State`, y una salida con router de errores (D9); la extracción está en el alcance de la spec |
 | III. Contrato de errores | ❌ el nodo captura `Exception` | ✅ solo se traduce la excepción prevista; lo demás escapa |
 | IV. Tests por niveles | ✅ | ✅ unitarios offline; `make test-flow` solo con permiso |
 | V. Frontera de los paquetes | ✅ | ✅ `packages/transforms` usa solo la biblioteca estándar y pandas |
@@ -60,7 +60,7 @@ Sin violaciones después del diseño.
   biblioteca estándar.
 - `packages/transforms/metadata_corrections/`: `base.py` y `scopus_corrector.py`, movidos con `git mv`. Conservan
   las clases, `get_corrector` y el registro por repositorio. La lectura y escritura del CSV queda en el nodo.
-- `packages/transforms/errors.py`: `SafGenerationError`. Es la única excepción pública, sin clase base.
+- `packages/transforms/errors.py`: `SafGenerationError` y `CsvReadError` (D9), sin clase base.
 
 **D2. El generador se reescribe, no se mueve.** El original trabaja con bytes, arma los nombres a mano y
 necesita un CSV temporal. El nuevo lee el CSV con el módulo `csv` y escribe los mismos bytes. La prueba de
@@ -77,7 +77,8 @@ Una columna sin elemento (`id`, `collection`) se omite, con un solo `WARNING` qu
 
 1. Armar el paquete en `<output_dir>.tmp`, al lado del destino.
 2. Si algo falla, borrar el temporal. El destino queda como estaba y el run termina.
-3. Si sale bien, borrar el paquete anterior y renombrar el temporal.
+3. Si sale bien, apartar el paquete anterior como `<output_dir>.old`, renombrar el temporal y borrar el
+   anterior. Si el cambio falla, el anterior vuelve a su lugar.
 
 El destino solo se borra si está vacío o si todo lo que tiene son carpetas `item_NNN`. Si hay otra cosa, es un
 error y no se borra nada: la ruta puede venir configurada a mano.
@@ -88,11 +89,13 @@ error y no se borra nada: la ruta puede venir configurada a mano.
   incluidos, tiene que quedar adentro.
 - El nombre final es el actual: el nombre del archivo, sin la carpeta y sin acentos.
 - Si el nombre ya está usado en el ítem, o es el de un archivo del paquete (`contents`, `dublin_core.xml`,
-  `metadata_*.xml`), se agrega un sufijo: `ano_2.pdf`.
+  `metadata_*.xml`), se agrega un sufijo: `ano_2.pdf`. Un `metadata_*.xml` lleva el prefijo `adjunto_`: con un
+  sufijo, DSpace lo seguiría leyendo como metadatos.
 - El mismo archivo mencionado dos veces en una fila se copia una sola vez.
 
 **D6. XML.** Cada columna va al archivo de su esquema exacto: lo que está antes del primer punto. Los
-caracteres que XML 1.0 no admite se quitan, también del encabezado, y las comillas de un encabezado se escapan. Se avisa con un `WARNING` por ítem y campo. El worker ya copia los
+caracteres que XML 1.0 no admite se quitan, también del encabezado, con un `WARNING` por ítem y campo. Las
+comillas de un encabezado se escapan. El worker ya copia los
 avisos de `packages/transforms` a los eventos del run, hasta 200 por tramo.
 
 **D7. Errores.**
@@ -128,7 +131,10 @@ La salida actual de los tres primeros se guarda como una lista de archivos con s
 excepción para la fixture nueva. Los CSV de fuentes externas (DOAJ, Scopus, PubMed) no sirven acá: no están en
 formato SEDICI, y pasarlos requiere el servicio de crosswalk y el LLM.
 
-**D9. `MetadataCorrections`.** Lee con `dtype=str, keep_default_na=False`. En `MetadataCorrector` se quita el
+**D9. `MetadataCorrections`.** Lee con `read_csv_text` (`packages/transforms/csv_text.py`), la misma lectura que
+el generador de SAF. Cambio aprobado después de la revisión: pandas, aun leyendo como texto, descarta la primera
+columna si todas las filas tienen una celda de más, y corta los textos en un NUL. Un CSV ilegible termina el run
+con `CSV_UNREADABLE`, así que la salida del nodo pasa a usar el router de errores, como los demás. En `MetadataCorrector` se quita el
 reemplazo de `"nan"` por vacío: compensaba la conversión que ya no ocurre y borraría un valor real. Por lo mismo se quitan
 las comparaciones con `"nan"` de `ScopusCorrector`. Las reglas de corrección no cambian.
 
@@ -160,6 +166,7 @@ specs/021-local-transforms/
 ```text
 packages/transforms/
 ├── README.md, __init__.py         # se actualizan
+├── csv_text.py                    # nuevo (D9)
 ├── errors.py                      # nuevo
 ├── metadata_corrections/          # viene de scripts/
 ├── saf.py                         # nuevo

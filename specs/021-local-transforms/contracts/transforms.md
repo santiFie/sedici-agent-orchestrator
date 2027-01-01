@@ -38,4 +38,10 @@ DataFrame MUST traer texto y usar `""` para los valores ausentes. La ruta anteri
 
 ## `packages.transforms.errors`
 
-`SafGenerationError(Exception)`. Code: `SAF_GENERATION_FAILED`.
+- `SafGenerationError(Exception)`. Code: `SAF_GENERATION_FAILED`.
+- `CsvReadError(Exception)`, con `path`. Code: `CSV_UNREADABLE`. `write_saf` la convierte en `SafGenerationError`.
+
+## `packages.transforms.csv_text`
+
+`read_csv_text(path) -> (encabezado, filas)`: todo como texto, filas cortas completadas con `""` y sin líneas en
+blanco. Lanza `CsvReadError` si el archivo falta, está vacío, no es UTF-8 o tiene una fila con celdas de más.

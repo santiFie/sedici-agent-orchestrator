@@ -151,7 +151,7 @@ separador o corrige metadatos sin cargar LangGraph ni el pipeline.
   correctores de metadatos MUST vivir en `packages/transforms` y cumplir su frontera. MUST NOT quedar otra copia en
   `packages/bulk_import`.
 - **FR-002**: Los nodos `GenerateSafToImport` y `MetadataCorrections` MUST limitarse a leer el estado y los
-  archivos, llamar a la transformación y dejar que el grafo traduzca sus errores. El grafo, sus pasos y el `State` MUST NOT cambiar.
+  archivos, llamar a la transformación y dejar que el grafo traduzca sus errores. Los nodos del grafo, sus pasos y el `State` MUST NOT cambiar.
 - **FR-003**: La elección del separador con LLM, los regex aprobados por el operador y las revisiones
   humanas MUST seguir en el grafo y usar las reglas de `packages/transforms`.
 
@@ -178,7 +178,8 @@ separador o corrige metadatos sin cargar LangGraph ni el pipeline.
 
 - **FR-011**: Las fallas previstas (CSV inexistente, ilegible o sin filas, adjunto inexistente o fuera de
   la carpeta, error de disco) MUST informarse con una excepción propia de `packages/transforms`, que el
-  grafo traduce a `SAF_GENERATION_FAILED`. Sigue siendo fatal y no se agregan codes.
+  grafo traduce a `SAF_GENERATION_FAILED`. Si el CSV ya no se puede leer al corregir los metadatos, el code es
+  `CSV_UNREADABLE`. Los dos son fatales y no se agregan codes.
 - **FR-012**: Una excepción no prevista MUST NOT convertirse en `SAF_GENERATION_FAILED`: el run falla
   como ante cualquier otro bug.
 - **FR-013**: Si la deduplicación no deja ítems para importar, `MetadataReconciliation` MUST finalizar el

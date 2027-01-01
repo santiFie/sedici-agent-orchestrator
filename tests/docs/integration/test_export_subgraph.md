@@ -19,7 +19,7 @@ graph LR
 A diferencia de las pruebas unitarias aisladas por nodo, esta suite evalúa la **integración de extremo a extremo conectándose a servicios reales**:
 - **Agente LLM:** `TargetSediciCrosswalkGenerator` (modelo configurado vía OpenRouter, e.g. `openai/gpt-oss-120b`).
 - **Servicio REST de Crosswalk:** Backend en `http://localhost:8000` con autenticación JWT.
-- **Generador de Simple Archive Format (SAF):** Script programático `dspace-csv-archive`.
+- **Generador de Simple Archive Format (SAF):** `write_saf` (`packages/transforms/saf.py`).
 - **DSpace 7+ Scripts API:** Instancia real de DSpace (`http://localhost:8080/server`), ejecutando el script `/api/system/scripts/import/processes` sobre la colección de pruebas designada.
 
 ---
@@ -117,7 +117,7 @@ Caused by: java.sql.SQLException: bad_dublin_core schema=Unnamed:#lang#0..null. 
    - En **modo real persistente**, DSpace valida contra el `MetadataRegistry` de la base de datos. Al no existir el esquema `Unnamed`, la base de datos lanza `SQLException`, aborta la transacción y no genera el mapfile.
 
 ### Solución Verificada para [packages/bulk_import/nodes/saf_node.py](file:///home/santi/Documentos/LangGraph/Modulo-Marta/core/nodes/saf_node.py)
-En la función `_prepare_dataframe`:
+Desde la spec 021 el SAF lo genera `packages/transforms/saf.py`, que también descarta esas columnas y las que no tienen elemento. El ajuste original fue en la función `_prepare_dataframe`, que ya no existe:
 ```python
 def _prepare_dataframe(csv_path: str) -> pd.DataFrame:
     """
