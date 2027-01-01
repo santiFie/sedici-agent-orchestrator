@@ -19,6 +19,9 @@ CLAUDE.md
 # Referencia de las tools del MCP de DSpace (spec 020) y su copia para el test
 !specs/020-dspace-import-client/contracts/mcp-tools-baseline.json
 !tests/fixtures/dspace_mcp_tools.json
+# CSV de referencia del SAF y de los correctores (spec 021)
+!tests/fixtures/saf_reference/*.csv
+!tests/fixtures/metadata_corrections/*.csv
 *.bin
 site/
 docs/architecture/*

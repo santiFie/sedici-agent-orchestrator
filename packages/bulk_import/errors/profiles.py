@@ -34,6 +34,7 @@ from packages.bulk_import.errors.classifiers import (
     classify_enrichment,
     classify_llm,
     classify_pdf_ingest,
+    classify_saf,
     crosswalk_classifier,
     dspace_classifier,
     first_match,
@@ -192,8 +193,8 @@ _PROFILES: dict[str, NodeProfile] = {
         classifier=_crosswalk_with_artifacts("reconciled_csv_path", "sedici_target_crosswalk_config"), review=True,
         timeout=_CROSSWALK_TIMEOUT,
     ),
-    "MetadataCorrections":           NodeProfile(_EXPORT, NodeKind.LOCAL),
-    "GenerateSafToImport":           NodeProfile(_EXPORT, NodeKind.LOCAL),
+    "MetadataCorrections":           NodeProfile(_EXPORT, NodeKind.LOCAL, classifier=classify_artifact),
+    "GenerateSafToImport":           NodeProfile(_EXPORT, NodeKind.LOCAL, classifier=classify_saf),
     "ValidateDspaceTarget":          NodeProfile(
         _EXPORT, NodeKind.EXTERNAL, review=True, resume_points=_DSPACE_TARGET,
         classifier=dspace_classifier(

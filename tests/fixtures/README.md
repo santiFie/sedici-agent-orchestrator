@@ -29,6 +29,12 @@ Su propósito arquitectónico es:
 4. **Respuestas reales de AIRA (`aira/`):**
    - Solicitudes y respuestas de `/enrich` y `/resolve`, copiadas de la guía para clientes de AIRA: una por cada estado posible, y un `422`.
    - `fake_aira.py`: AIRA simulada sobre `httpx.MockTransport`. Valida la entrada como el servicio y permite programar fallas.
+5. **Referencia del SAF (`saf_reference/`, spec 021):**
+   - `input.csv` y `expected/`: un CSV en formato SEDICI y el paquete que generaba el código anterior (`dspace-csv-archive`).
+   - `real_packages.json`: el hash de cada archivo que ese código generaba para tres CSV reales de `tests/data/`. `real_csvs.py` indica cuáles son y qué columnas se quitan de cada uno.
+6. **Referencia de los correctores (`metadata_corrections/`, spec 021):** un CSV y lo que entregaban el corrector genérico y el de SCOPUS.
+
+Las dos referencias se generaron el 2027-01-01 con el código anterior, que ya no está en el repo. **No se regeneran:** hacerlo con el código actual las deja sin nada que comprobar.
 
 ---
 

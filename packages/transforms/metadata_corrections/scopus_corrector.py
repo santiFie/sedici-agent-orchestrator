@@ -82,10 +82,10 @@ class ScopusCorrector(MetadataCorrector):
 
         def _fill_place(row: pd.Series) -> str:
             current = str(row[place_col]).strip() if pd.notna(row[place_col]) else ""
-            if current and current not in ("", "nan"):
+            if current:
                 return current
             affil = str(row[affil_col]).strip() if pd.notna(row[affil_col]) else ""
-            if affil and affil not in ("", "nan"):
+            if affil:
                 # Normalizar separadores en la afiliación antes de usarla
                 affil = re.sub(r"\|\|\|", SEP, affil)
                 affil = re.sub(r"(?<!\|)\|(?!\|)", SEP, affil)
@@ -147,7 +147,7 @@ class ScopusCorrector(MetadataCorrector):
             authors_raw = str(row[author_col]) if pd.notna(row[author_col]) else ""
             unlp_raw = str(row[unlp_col]) if pd.notna(row[unlp_col]) else ""
 
-            if not authors_raw or authors_raw == "nan":
+            if not authors_raw:
                 return authors_raw
 
             # Separar lista de autores (|| es el separador normalizado)
@@ -158,7 +158,7 @@ class ScopusCorrector(MetadataCorrector):
                 return SEP.join(authors)
 
             # Más de MAX_AUTHORS: usar solo los de la UNLP
-            if not unlp_raw or unlp_raw == "nan":
+            if not unlp_raw:
                 logger.warning(
                     "[ScopusCorrector] Ítem con %d autores pero sin autores "
                     "UNLP definidos. Se conservan todos los autores.",

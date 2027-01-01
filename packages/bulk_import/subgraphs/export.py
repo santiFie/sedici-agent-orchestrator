@@ -73,7 +73,7 @@ async def build_export_subgraph(checkpointer=None):
     graph.add_edge(START,                        "GenerateSediciTargetConfig")
     add_error_edges(graph, "GenerateSediciTargetConfig", "MapToSediciFormat")
     add_error_edges(graph, "MapToSediciFormat",    "MetadataCorrections")
-    graph.add_edge("MetadataCorrections",        "GenerateSafToImport")
+    add_error_edges(graph, "MetadataCorrections",  "GenerateSafToImport")
     # Un SAF que no se pudo generar corta antes de tocar DSpace (H4)
     add_error_edges(graph, "GenerateSafToImport",  "ValidateDspaceTarget")
     add_error_edges(graph, "ValidateDspaceTarget", "DryRunImport")

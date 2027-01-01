@@ -19,6 +19,7 @@ import packages.bulk_import.subgraphs.crosswalk_dedup as crosswalk_dedup_module
 from packages.clients.errors import ServiceFailed
 from packages.bulk_import.errors.contract import ErrorCategory
 from packages.bulk_import.errors.report import build_error
+from packages.bulk_import.nodes.reconciliation_node import metadata_reconciliation
 from packages.bulk_import.nodes.termination_node import build_termination
 from packages.bulk_import.state import State
 
@@ -213,6 +214,27 @@ async def test_crosswalk_dedup_termination_skips_export(build_pipeline, kind, ex
 
     assert calls == ["Ingest", "CrosswalkDedup", "Finalize"]
     assert final_state["pipeline_status"] == expected_status
+
+
+@pytest.mark.asyncio
+async def test_fully_duplicated_batch_completes_without_export(build_pipeline, tmp_path):
+    """
+    Spec 021, FR-013 — Con `MetadataReconciliation` real y todo el lote duplicado, el run no entra a la
+    exportación y cierra en "completed".
+    """
+    (tmp_path / "source.csv").write_text("id,title\nitem_A,Paper A\n")
+    (tmp_path / "dedup.csv").write_text("id_document1,id_document2,similarity\nsedici_1,item_A,99.0\n")
+    update = metadata_reconciliation({
+        "source_csv_path": str(tmp_path / "source.csv"),
+        "dedup_output_csv_path": str(tmp_path / "dedup.csv"),
+        "reconciled_csv_path": str(tmp_path / "reconciled.csv"),
+    })
+
+    final_state, calls = await build_pipeline(crosswalk=update)
+
+    assert calls == ["Ingest", "CrosswalkDedup", "Finalize"]
+    assert final_state["pipeline_status"] == "completed"
+    assert final_state["termination"]["kind"] == "empty_batch"
 
 
 @pytest.mark.asyncio

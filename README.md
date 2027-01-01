@@ -140,7 +140,7 @@ Modulo-Marta/
 │   ├── agent/                 # Agentes especializados (curador, extractor, dspace, minio, etc.)
 │   ├── clients/               # Fábricas de los clientes de `packages/clients`, configuradas desde el entorno
 │   ├── nodes/                 # Nodos de LangGraph (pipeline_nodes, crosswalk_agent, etc.)
-│   ├── scripts/               # Scripts legacy y librerías auxiliares (crosswalk, SAF packager)
+│   ├── scripts/               # Scripts legacy y librerías auxiliares (crosswalk)
 │   ├── subgraphs/             # Subgrafos modulares (ingest, crosswalk_dedup, enrichment, export)
 │   └── utils/                 # Configuración general y utilidades auxiliares
 ├── docs/                      # Documentación técnica de arquitectura y subsistemas

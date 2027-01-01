@@ -132,7 +132,7 @@ stateDiagram-v2
 | Fin del grafo | Estado del run | ¿Se puede retomar? |
 |---|---|---|
 | `pipeline_status = completed`, sin finalización | `succeeded` | — |
-| Finalización `empty_batch` | `succeeded` (resultado «nada para importar») | — |
+| Finalización `empty_batch`: la fuente no tenía registros, todos fueron a cuarentena o la deduplicación descartó los que quedaban | `succeeded` (resultado «nada para importar») | — |
 | Finalización `human_abort` | `cancelled` | No |
 | Finalización `fatal` o errores sin resolver | `failed` | No: el grafo llegó a `END` |
 | Excepción en un nodo | `failed` | **Sí** |

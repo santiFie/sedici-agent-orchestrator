@@ -59,6 +59,7 @@ nav:
       - Introducción y Principios: unit/README.md
       - Clientes y Resiliencia HTTP: unit/clients/README.md
       - Nodos LangGraph: unit/nodes/README.md
+      - Transformaciones Locales: unit/transforms/README.md
       - Herramientas y Motores Locales: unit/tools/README.md
       - Utilidades y Heurísticas: unit/utils/README.md
       - Agente Curador de Metadatos: unit/agent/README.md

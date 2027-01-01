@@ -7,7 +7,7 @@ obtener la instancia adecuada según `source_name`.
 
 Uso
 ---
-    from packages.bulk_import.scripts.metadata_corrections import get_corrector
+    from packages.transforms.metadata_corrections import get_corrector
 
     corrector = get_corrector("scopus")
     df_corregido = corrector.correct(df)

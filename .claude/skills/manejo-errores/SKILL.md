@@ -154,7 +154,9 @@ Cada opción devuelve una intención (`RETRY`, `RESUME_AT(p)`, `CONTINUE`, `TERM
    - No le agregues flags que la clasificación tenga que leer: si cambia el code, es otra clase.
    - `transient` se hereda; redefinilo solo si cambia.
 2. Agregala como clave en la tabla de cada servicio que la lanza, en `errors/service_codes.py`. Si
-   la lanza DSpace, en las dos tablas de sus nodos.
+   la lanza DSpace, en las dos tablas de sus nodos. Si es de `packages/transforms`, en
+   `TRANSFORM_CODES`: no hay servicio, y el clasificador del nodo (`classify_saf`) la reconoce por su
+   clase.
    - Si el code no existe, seguí la sección 2.
    - Si un servicio no la distingue, puede resolverse por la clase base: no hace falta repetirla
      en todas las tablas.

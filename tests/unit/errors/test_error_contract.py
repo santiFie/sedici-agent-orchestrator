@@ -396,10 +396,15 @@ _NOT_EMITTED_YET: dict[str, str] = {}
 
 
 def _emitted_codes() -> set[str]:
-    from packages.bulk_import.errors.service_codes import DSPACE_DRY_RUN_CODES, DSPACE_TARGET_CODES, SERVICE_CODES
+    from packages.bulk_import.errors.service_codes import (
+        DSPACE_DRY_RUN_CODES,
+        DSPACE_TARGET_CODES,
+        SERVICE_CODES,
+        TRANSFORM_CODES,
+    )
 
     # Los codes de las tablas de servicios también se emiten: los usa `classify_service_error` (spec 018)
-    tables = [*SERVICE_CODES.values(), DSPACE_TARGET_CODES, DSPACE_DRY_RUN_CODES]
+    tables = [*SERVICE_CODES.values(), DSPACE_TARGET_CODES, DSPACE_DRY_RUN_CODES, TRANSFORM_CODES]
     codes = {code for table in tables for code in table.values()}
     for path in _CORE.rglob("*.py"):
         codes.update(_EMITTERS.findall(path.read_text(encoding="utf-8")))

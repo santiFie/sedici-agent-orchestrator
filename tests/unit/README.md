@@ -28,7 +28,8 @@ La suite unitaria abarca los siguientes dominios arquitectónicos:
 - **Transformaciones de Metadatos (`test_source_to_generic.py`, `test_target_crosswalk_agent.py`):** Mapeo de columnas fuente al esquema canónico y al formato SEDICI mediante funciones locales y heurísticas.
 - **Componentes Especializados (Subdirectorios):**
   - **[clients/](clients/README.md):** Manejo de resiliencia HTTP, parsing de respuestas, manejo de JWT y pruebas aisladas de clientes de deduplicación y crosswalk (`test_crosswalk_client.py`, `test_deduplicator_client.py`).
-  - **[nodes/](nodes/README.md):** Aislamiento de cada uno de los 13+ nodos LangGraph mediante inyección de mocks, validación de invariantes del paquete SAF (`test_saf_invariants.py`) y comportamiento de `test_target_crosswalk_agent.py`.
+  - **[nodes/](nodes/README.md):** Aislamiento de cada uno de los 13+ nodos LangGraph mediante inyección de mocks y comportamiento de `test_target_crosswalk_agent.py`.
+  - **[transforms/](transforms/README.md):** Transformaciones locales de `packages/transforms` (spec 021): generación del paquete SAF, comparada byte a byte con una referencia, y separadores de autores y temas.
   - **[tools/](tools/README.md):** Motores locales de crosswalk y transformaciones CSV (`CsvHandler`, `Crosswalk`, deduplicador).
   - **[utils/](utils/README.md):** Text fixers deterministas, detectores heurísticos de anomalías OCR, validación temprana Fail-Fast de CSVs y contrato único de HITL.
   - **[agent/](agent/README.md):** Helpers y parsing del agente curador de metadatos y su arnés con tools simuladas (`test_metadata_curator_harness.py`).

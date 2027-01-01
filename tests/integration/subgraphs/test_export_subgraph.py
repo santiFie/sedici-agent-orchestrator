@@ -13,7 +13,7 @@ a servicios reales:
   1. Agente LLM en Nivel 2 y Guardrail Nivel 3 (GenerateSediciTargetConfig).
   2. API REST del servicio de Crosswalk (MapToSediciFormat).
   3. Normalizador programático de metadatos (MetadataCorrections).
-  4. Generador de Simple Archive Format via dspace-csv-archive (GenerateSafToImport).
+  4. Generador de Simple Archive Format de `packages.transforms.saf` (GenerateSafToImport).
   5. API REST de DSpace 7+ Scripts API para ingesta y validación (ImportToDspace).
 
 Los casos de prueba están ordenados secuencialmente:

@@ -314,15 +314,17 @@ Aplica correcciones **programáticas** al CSV en formato SEDICI generado en el P
 
 ### Qué hace
 
-Genera el **Simple Archive Format (SAF)** de DSpace a partir del CSV SEDICI-ready. Usa el script `dspace-csv-archive` para crear un directorio con subdirectorios `item_001/`, `item_002/`, etc., cada uno con:
-- `dublin_core.xml` — metadatos en XML
+Genera el **Simple Archive Format (SAF)** de DSpace a partir del CSV SEDICI-ready. Usa `write_saf` (`packages/transforms/saf.py`) para crear un directorio con subdirectorios `item_001/`, `item_002/`, etc., cada uno con:
+- `dublin_core.xml` y un `metadata_<esquema>.xml` por cada otro esquema — metadatos en XML
 - `contents` — lista de bitstreams
 
 **Lógica interna:**
-1. Agrega columna `files` (vacía) si no existe en el CSV.
-2. Escribe un CSV temporal en el directorio de salida.
-3. Instancia `DspaceArchive` y llama a `write()`.
-4. Elimina el CSV temporal.
+1. Lee el CSV como texto, sin convertir tipos.
+2. Descarta las columnas de índice (`Unnamed:`) y las que no tienen elemento (`id`, `collection`).
+3. Arma el paquete en `<saf_output_path>.tmp`. Los adjuntos de `files` se buscan en la carpeta que contiene al SAF.
+4. Reemplaza el paquete anterior recién cuando el nuevo está completo.
+
+Una falla prevista (CSV sin filas, adjunto inexistente, disco) termina el run con `SAF_GENERATION_FAILED`.
 
 ---
 

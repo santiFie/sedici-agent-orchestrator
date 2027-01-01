@@ -1,0 +1,5 @@
+<dublin_core schema="sedici">
+<dcvalue element="creator"  qualifier="person"  language="es" >García Márquez, Gabriel</dcvalue>
+<dcvalue element="creator"  qualifier="person"  language="es" >Peña, José</dcvalue>
+<dcvalue element="identifier"  qualifier="other" >http://sedici.unlp.edu.ar/handle/10915/9999</dcvalue>
+</dublin_core>

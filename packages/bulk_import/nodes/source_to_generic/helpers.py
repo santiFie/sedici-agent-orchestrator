@@ -8,7 +8,7 @@ Este módulo agrupa las funciones de soporte utilizadas por el nodo
   - Ejecución del crosswalk sobre un subconjunto de filas para validación
     (vía API REST, usando CrosswalkClient).
   - Descripción de las columnas del formato genérico destino.
-  - Selección del separador multivalor entre candidatos (con LLM; la parte determinista está en `separators.py`).
+  - Selección del separador multivalor entre candidatos (con LLM; la parte determinista está en `packages/transforms/separators.py`).
   - Validación determinista del config generado (sin LLM).
   - [Legado] Validación del separador con LLM secundario (deprecado).
 """
@@ -39,9 +39,9 @@ from packages.bulk_import.clients.aira import aira_client
 from packages.bulk_import.clients.backend import crosswalk_client
 from packages.bulk_import.nodes.crosswalk_base.helpers import detect_delimiter
 from packages.bulk_import.nodes.enrichment_rules import ENRICHABLE_COLUMNS, generic_columns
-from packages.bulk_import.nodes.source_to_generic import separators
-from packages.bulk_import.nodes.source_to_generic.separators import SeparatorEvaluation, SeparatorKind
 from packages.clients.aira import AiraEnricher, WorkRecord
+from packages.transforms import separators
+from packages.transforms.separators import SeparatorEvaluation, SeparatorKind
 
 
 # ---------------------------------------------------------------------------
