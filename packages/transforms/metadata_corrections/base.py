@@ -107,7 +107,8 @@ class MetadataCorrector(ABC):
         Parameters
         ----------
         df : pd.DataFrame
-            CSV en formato SEDICI (salida del Paso 5).
+            CSV en formato SEDICI (salida del Paso 5), leído con `read_csv_text`: los valores
+            ausentes son "", no NaN.
 
         Returns
         -------
@@ -151,8 +152,6 @@ class MetadataCorrector(ABC):
                 df[col] = df[col].astype(str).str.replace(
                     pattern, replacement, regex=True
                 )
-                # Limpiar "nan" que puede haber quedado tras astype(str)
-                df[col] = df[col].replace("nan", "")
 
         return df
 

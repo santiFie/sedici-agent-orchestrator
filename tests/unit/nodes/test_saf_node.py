@@ -26,7 +26,7 @@ def state(tmp_path: Path) -> dict:
 @pytest.fixture
 def run_export(monkeypatch, state: dict):
     """Ejecuta el subgrafo de exportación con `GenerateSafToImport` real y los demás nodos como dobles."""
-    async def run() -> tuple[dict, list[str]]:
+    async def run(real_corrections: bool = False) -> tuple[dict, list[str]]:
         calls: list[str] = []
 
         def stub(name: str, update: dict | None = None):
@@ -35,7 +35,8 @@ def run_export(monkeypatch, state: dict):
                 return update or {}
             return node
 
-        for attr in ("generate_sedici_target_crosswalk_config", "map_to_sedici_format", "metadata_corrections"):
+        stubs = ["generate_sedici_target_crosswalk_config", "map_to_sedici_format"]
+        for attr in stubs if real_corrections else [*stubs, "metadata_corrections"]:
             monkeypatch.setattr(export_module, attr, stub(attr))
         # Corta acá: lo que sigue (dry-run, aprobación) no es parte de este test
         stop = {"termination": {"kind": "human_abort", "code": "FIN_DEL_TEST"}}
@@ -76,6 +77,23 @@ async def test_expected_failure_ends_the_run_before_dspace(run_export, state: di
     assert (termination["kind"], termination["code"]) == ("fatal", "SAF_GENERATION_FAILED")
     assert expected in termination["message"]
     assert termination["cause"].context["csv_path"] == state["sedici_ready_csv_path"]
+    assert "validate_dspace_target" not in calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [None, "dc.title,dc.type\nA,Libro,sobra\n"])
+async def test_unreadable_csv_ends_the_run_in_the_corrections(run_export, state: dict, content):
+    """Con `MetadataCorrections` real, un CSV que no se puede leer corta antes de generar el SAF."""
+    if content is not None:
+        Path(state["sedici_ready_csv_path"]).write_text(content, encoding="utf-8")
+
+    result, calls = await run_export(real_corrections=True)
+
+    termination = result["termination"]
+    assert (termination["kind"], termination["code"]) == ("fatal", "CSV_UNREADABLE")
+    assert termination["node"] == "MetadataCorrections"
+    assert termination["cause"].context["path"] == state["sedici_ready_csv_path"]
+    assert not Path(state["saf_output_path"]).exists()
     assert "validate_dspace_target" not in calls
 
 

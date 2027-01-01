@@ -193,7 +193,7 @@ _PROFILES: dict[str, NodeProfile] = {
         classifier=_crosswalk_with_artifacts("reconciled_csv_path", "sedici_target_crosswalk_config"), review=True,
         timeout=_CROSSWALK_TIMEOUT,
     ),
-    "MetadataCorrections":           NodeProfile(_EXPORT, NodeKind.LOCAL),
+    "MetadataCorrections":           NodeProfile(_EXPORT, NodeKind.LOCAL, classifier=classify_artifact),
     "GenerateSafToImport":           NodeProfile(_EXPORT, NodeKind.LOCAL, classifier=classify_saf),
     "ValidateDspaceTarget":          NodeProfile(
         _EXPORT, NodeKind.EXTERNAL, review=True, resume_points=_DSPACE_TARGET,
