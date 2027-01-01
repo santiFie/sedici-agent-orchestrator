@@ -24,8 +24,11 @@ from packages.bulk_import.nodes.crosswalk_base.helpers import (
     read_crosswalk_config,
 )
 from packages.bulk_import.nodes.enrichment_rules import CATALOG_ONLY_COLUMNS
+from packages.bulk_import.nodes.termination_node import build_termination, phase_of
 
 logger = logging.getLogger(__name__)
+
+_NODE = "MetadataReconciliation"
 
 # Columnas que pueden ser propagadas desde el CSV genérico enriquecido
 _ENRICHABLE_COLUMNS = ["author", "date", "doi", "issn", "isbn", "citation", "subject", "type", *CATALOG_ONLY_COLUMNS]
@@ -450,6 +453,9 @@ def metadata_reconciliation(state: dict) -> dict[str, Any]:
     Con el CSV de resultado del deduplicador, filtra los ítems del repositorio
     origen que no son duplicados y realiza un JOIN con el CSV original para
     recuperar sus metadatos completos sin mapear.
+
+    Si no queda ningún ítem, el lote finaliza con `empty_batch`: no es un error, y seguir consumiría el
+    LLM y los servicios de la exportación para nada.
     """
     umbral_seguro = state.get("umbral_seguro") or 10
 
@@ -517,4 +523,13 @@ def metadata_reconciliation(state: dict) -> dict[str, Any]:
         "[MetadataReconciliation] %d ítems seleccionados → '%s'",
         len(df_reconciled), state["reconciled_csv_path"],
     )
+    if len(df_reconciled) == 0:
+        # No afirma que ya estén publicados: superar el umbral es una coincidencia posible, y puede
+        # haber registros en cuarentena
+        message = (
+            f"La deduplicación no dejó registros para importar (umbral de similitud: {umbral_seguro} %). "
+            "Los que estén en cuarentena siguen pendientes de revisión."
+        )
+        logger.warning("[MetadataReconciliation] %s", message)
+        return {"termination": build_termination("empty_batch", "EMPTY_BATCH", phase_of(_NODE), _NODE, message)}
     return {}

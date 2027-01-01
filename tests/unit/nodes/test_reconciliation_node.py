@@ -108,6 +108,30 @@ class TestMetadataReconciliationNode:
         assert len(df_res) == 1
         assert df_res.iloc[0]["id"] == "item_B"
 
+    def test_batch_without_new_items_finishes_as_empty(self, tmp_path):
+        """Todo el lote estaba duplicado: no es un error y no sigue hacia la exportación (FR-013)."""
+        source_csv = tmp_path / "source.csv"
+        source_csv.write_text("id,title\nitem_A,Paper A\nitem_B,Paper B\n")
+        dedup_csv = tmp_path / "dedup.csv"
+        dedup_csv.write_text(
+            "id_document1,id_document2,similarity\nsedici_1,item_A,99.0\nsedici_2,item_B,80.0\n"
+        )
+        reconciled_csv = tmp_path / "reconciled.csv"
+
+        res = metadata_reconciliation({
+            "source_csv_path": str(source_csv),
+            "dedup_output_csv_path": str(dedup_csv),
+            "reconciled_csv_path": str(reconciled_csv),
+            "umbral_seguro": 10,
+        })
+
+        termination = res["termination"]
+        assert (termination["kind"], termination["code"]) == ("empty_batch", "EMPTY_BATCH")
+        assert (termination["phase"], termination["node"]) == ("CrosswalkDedup", "MetadataReconciliation")
+        assert "10 %" in termination["message"] and "cuarentena" in termination["message"]
+        # El CSV queda escrito, sin filas, para poder revisar el lote
+        assert reconciled_csv.read_text() == "id,title\n"
+
     def test_load_crosswalk_mappings_helper(self, tmp_path):
         cfg = tmp_path / "test_cfg.json"
         content = [
