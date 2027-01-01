@@ -9,7 +9,7 @@ Verifica:
   - Creación automática de directorios de salida.
   - Propagación de excepciones sin envolver (D7 de H4).
   - Con enriquecimiento, el run se corta si una fila llega a SEDICI sin título (D14 de la spec 019).
-  - Manejo de columnas espurias ('Unnamed: 0') junto con el filtro de saf_node.
+  - Manejo de columnas espurias ('Unnamed: 0') hasta el paquete SAF.
   - Resiliencia del filtrado en Crosswalk ante claves None (campos no delimitados).
 """
 
@@ -28,7 +28,7 @@ from packages.bulk_import.nodes.crosswalk_nodes import (
 )
 from packages.clients.crosswalk import CrosswalkRunner
 from packages.clients.errors import RequestRejected
-from packages.bulk_import.nodes.saf_node import _prepare_dataframe
+from packages.bulk_import.nodes.saf_node import generate_saf_to_import
 
 
 @pytest.fixture
@@ -245,33 +245,26 @@ def test_save_csv_helper(tmp_path):
 
 
 # ===========================================================================
-# 4. Tests de detección y neutralización de columnas espurias ('Unnamed: 0')
+# 4. Columnas espurias ('Unnamed: 0') y claves None
 # ===========================================================================
 
-def test_sedici_output_with_unnamed_cleaned_by_saf_preparation(tmp_path):
+def test_unnamed_column_of_the_crosswalk_does_not_reach_the_saf(tmp_path):
     """
-    Verifica que si el output del crosswalk contiene una columna 'Unnamed: 0'
-    (producto de serializaciones con índice o de comas excedentes),
-    la función _prepare_dataframe del nodo SAF la descarte exitosamente.
+    Si el output del crosswalk trae una columna 'Unnamed: 0' (un índice serializado o comas de más),
+    no llega al paquete SAF.
     """
-    csv_with_unnamed = tmp_path / "sedici_with_unnamed.csv"
-    # Simula un CSV generado con índice residual y columna válida
-    csv_with_unnamed.write_text(
+    csv_path = tmp_path / "sedici_with_unnamed.csv"
+    csv_path.write_text(
         "Unnamed: 0,dc.title[es],sedici.creator.person[es]\n"
         "0,Titulo de prueba,Autor de prueba\n",
         encoding="utf-8",
     )
+    saf_path = tmp_path / "saf"
 
-    df_prepared = _prepare_dataframe(str(csv_with_unnamed))
+    generate_saf_to_import({"sedici_ready_csv_path": str(csv_path), "saf_output_path": str(saf_path)})
 
-    # 'Unnamed: 0' debe haber sido descartada
-    assert "Unnamed: 0" not in df_prepared.columns
-    # La columna 'files' debe estar presente al inicio
-    assert df_prepared.columns[0] == "files"
-    # Las columnas legítimas deben mantenerse
-    assert "dc.title[es]" in df_prepared.columns
-    assert "sedici.creator.person[es]" in df_prepared.columns
-    assert len(df_prepared) == 1
+    files = {path.name for path in (saf_path / "item_001").iterdir()}
+    assert files == {"contents", "dublin_core.xml", "metadata_sedici.xml"}
 
 
 def test_crosswalk_script_delete_absent_cols_handles_none_key():

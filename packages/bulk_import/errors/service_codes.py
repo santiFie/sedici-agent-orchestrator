@@ -37,6 +37,7 @@ from packages.clients.errors import (
     ServiceTimeout,
     ServiceUnavailable,
 )
+from packages.transforms.errors import CsvReadError, SafGenerationError
 
 ServiceCodes = Mapping[type[ServiceError], str]
 
@@ -111,6 +112,12 @@ DSPACE_DRY_RUN_CODES: ServiceCodes = MappingProxyType({
     ProtocolMismatch: "DRY_RUN_FAILED",
 })
 """`DryRunImport`."""
+
+TRANSFORM_CODES: Mapping[type[Exception], str] = MappingProxyType({
+    SafGenerationError: "SAF_GENERATION_FAILED",
+    CsvReadError: "CSV_UNREADABLE",
+})
+"""Excepciones de `packages.transforms` (spec 021): no dependen de un servicio, así que es una sola tabla."""
 
 
 def service_code(exc: BaseException, services: Iterable[str]) -> Optional[str]:

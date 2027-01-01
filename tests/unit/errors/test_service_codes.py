@@ -3,7 +3,7 @@ Tests de la traducción excepción de `packages.clients` → code del catálogo 
 
 Dos guardas y el comportamiento de los clasificadores:
   - toda excepción pública de `packages.clients` y `packages.transforms` tiene code en al menos
-    una tabla de `SERVICE_CODES`, y todos los codes de las tablas existen en el catálogo;
+    una tabla de `service_codes.py`, y todos los codes de las tablas existen en el catálogo;
   - el `context` que arma cada clasificador con una excepción de la jerarquía es válido para el
     modelo del code (si no, `build_error` fallaría en el `error_handler`);
   - la búsqueda sigue la jerarquía y respeta el servicio de la excepción.
@@ -22,9 +22,11 @@ import packages.clients
 import packages.transforms
 from packages.bulk_import.errors.catalog import ERROR_CODES
 from packages.bulk_import.errors.classifiers import (
+    classify_artifact,
     classify_deduplicate,
     classify_enrichment,
     classify_pdf_ingest,
+    classify_saf,
     crosswalk_classifier,
 )
 from packages.bulk_import.errors.intent import CONTINUE
@@ -34,6 +36,7 @@ from packages.bulk_import.errors.service_codes import (
     DSPACE_DRY_RUN_CODES,
     DSPACE_TARGET_CODES,
     SERVICE_CODES,
+    TRANSFORM_CODES,
     service_code,
 )
 from packages.clients.errors import (
@@ -45,6 +48,7 @@ from packages.clients.errors import (
     ServiceTimeout,
     ServiceUnavailable,
 )
+from packages.transforms.errors import CsvReadError, SafGenerationError
 
 # Bases que no se lanzan directo: no necesitan code propio
 _ABSTRACT_ERRORS: frozenset[type[BaseException]] = frozenset({ServiceError})
@@ -85,7 +89,7 @@ class TestCatalogCoverage:
 
     @pytest.mark.parametrize("exc_class", _public_exceptions(), ids=lambda cls: cls.__qualname__)
     def test_every_public_exception_has_a_code(self, exc_class: type[BaseException]):
-        mapped = {cls for codes in SERVICE_CODES.values() for cls in codes}
+        mapped = {cls for codes in (*SERVICE_CODES.values(), TRANSFORM_CODES) for cls in codes}
         assert exc_class in mapped, (
             f"{exc_class.__module__}.{exc_class.__qualname__} no tiene code en ninguna tabla de "
             "packages/bulk_import/errors/service_codes.py"
@@ -94,6 +98,10 @@ class TestCatalogCoverage:
     @pytest.mark.parametrize("service, exc_class, code", _SERVICE_CASES)
     def test_every_table_code_is_in_the_catalog(self, service, exc_class, code):
         assert code in ERROR_CODES, f"La tabla de '{service}' usa el code '{code}', que no está en el catálogo"
+
+    @pytest.mark.parametrize("code", TRANSFORM_CODES.values())
+    def test_every_transform_code_is_in_the_catalog(self, code: str):
+        assert code in ERROR_CODES
 
     def test_tables_are_read_only(self):
         with pytest.raises(TypeError):
@@ -131,6 +139,38 @@ def _classify(service: str, exc: ServiceError):
     if service == "aira":
         return classify_enrichment(exc, {"generic_source_csv_path": "/r/generic.csv"})
     return classify_pdf_ingest(exc, {"minio_bucket": "sedici", "minio_prefix": "lote/"})
+
+
+class TestSafClassifier:
+    """`GenerateSafToImport` traduce solo la falla prevista de `packages.transforms` (spec 021, D7)."""
+
+    _STATE = {"sedici_ready_csv_path": "/r/sedici.csv", "saf_output_path": "/r/saf"}
+
+    def test_saf_error_has_its_code_and_a_valid_context(self):
+        result = classify_saf(SafGenerationError("item_002: no existe el adjunto 'a.pdf'."), self._STATE)
+        assert result is not None and result.code == "SAF_GENERATION_FAILED"
+        assert result.message == "item_002: no existe el adjunto 'a.pdf'."
+        contract = build_error(result.code, "GenerateSafToImport", result.message, **result.context)
+        assert (contract.context["csv_path"], contract.context["saf_path"]) == ("/r/sedici.csv", "/r/saf")
+
+    def test_detail_keeps_the_original_error(self):
+        exc = SafGenerationError("No se pudo escribir.")
+        exc.__cause__ = OSError(28, "No space left on device")
+        assert "No space left" in classify_saf(exc, self._STATE).context["detail"]
+
+    @pytest.mark.parametrize("exc", [ValueError("bug"), OSError("disco"), ServiceUnavailable("dspace", "caído")])
+    def test_other_exceptions_are_not_recognized(self, exc: Exception):
+        assert classify_saf(exc, self._STATE) is None
+
+    def test_node_profile_uses_it(self):
+        assert get_profile("GenerateSafToImport").classifier is classify_saf
+
+
+def test_csv_read_error_is_an_unreadable_artifact():
+    """`MetadataCorrections` lee el CSV con `packages.transforms` (spec 021, D9)."""
+    result = classify_artifact(CsvReadError("/r/a.csv", "No existe el CSV '/r/a.csv'."), {})
+    assert result is not None and result.code == "CSV_UNREADABLE"
+    assert build_error(result.code, "MetadataCorrections", result.message, **result.context).context["path"] == "/r/a.csv"
 
 
 class TestClassifiers:

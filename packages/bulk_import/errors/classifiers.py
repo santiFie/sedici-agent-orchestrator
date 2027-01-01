@@ -25,10 +25,11 @@ from minio.error import S3Error, ServerError
 
 from packages.bulk_import.clients.metadata_extractor_client import MetadataExtractorError
 from packages.bulk_import.errors.artifacts import ArtifactReadError
-from packages.bulk_import.errors.service_codes import ServiceCodes, code_for, service_code
+from packages.bulk_import.errors.service_codes import TRANSFORM_CODES, ServiceCodes, code_for, service_code
 from packages.bulk_import.errors.transient import MINIO_NETWORK_ERRORS, is_transient
 from packages.bulk_import.utils.llm_errors import LLM_ERRORS
 from packages.clients.errors import DataRejected, ServiceError
+from packages.transforms.errors import CsvReadError, SafGenerationError
 
 
 @dataclass(frozen=True)
@@ -260,14 +261,32 @@ def classify_artifact(exc: BaseException, state: Mapping[str, Any]) -> Optional[
     """
     Un artefacto interno (config o CSV del workspace) que no se pudo leer: siempre es fatal.
       - config → `CONFIG_UNREADABLE`;
-      - CSV    → `CSV_UNREADABLE`.
+      - CSV    → `CSV_UNREADABLE`, también si lo leyó `packages.transforms`.
     """
+    if isinstance(exc, CsvReadError):
+        return Classification(TRANSFORM_CODES[CsvReadError], str(exc), {"path": exc.path, "detail": str(exc)})
     if not isinstance(exc, ArtifactReadError):
         return None
     context = {"path": exc.path, "detail": exc.detail}
     if exc.kind == "config":
         return Classification("CONFIG_UNREADABLE", str(exc), context)
     return Classification("CSV_UNREADABLE", str(exc), context)
+
+
+def classify_saf(exc: BaseException, state: Mapping[str, Any]) -> Optional[Classification]:
+    """
+    `GenerateSafToImport`: falla prevista al generar el paquete → `SAF_GENERATION_FAILED` (fatal).
+
+    Cualquier otra excepción no se reconoce: es un bug y la ejecución falla (D7).
+    """
+    if not isinstance(exc, SafGenerationError):
+        return None
+    context = {
+        "csv_path": state.get("sedici_ready_csv_path") or "",
+        "saf_path": state.get("saf_output_path") or "",
+        "detail": repr(exc.__cause__ or exc),
+    }
+    return Classification(TRANSFORM_CODES[SafGenerationError], str(exc), context)
 
 
 def first_match(*classifiers: Classifier) -> Classifier:
